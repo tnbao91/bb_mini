@@ -20,6 +20,7 @@ from worker_health import health_notices, monitor_command, new_runtime, read_run
 
 ROOT = Path(__file__).resolve().parent
 BOARD_REFRESH_SECONDS = 60
+INSTALL_FILES = ("workflow.py", "worker_health.py", "sync_models.py", "board_template.html", "README.md")
 TICKET_ID = re.compile(r"[A-Z][A-Z0-9]*-\d+")
 ATTEMPT_FILE = re.compile(r"\d{3,}\.md")
 STATES = ("Ready", "In Progress", "In Review", "Needs Work", "Blocked", "Done")
@@ -397,11 +398,10 @@ def init_project(project):
     destination = project / ".workflow"
     if destination.exists() or destination.is_symlink():
         raise WorkflowError(f"{destination} already exists. The existing workflow was left intact.")
-    files = ("workflow.py", "worker_health.py", "sync_models.py", "board_template.html", "README.md")
     with tempfile.TemporaryDirectory(prefix=".workflow-init-", dir=project) as staging:
         prepared = Path(staging) / ".workflow"
         prepared.mkdir()
-        for filename in files:
+        for filename in INSTALL_FILES:
             shutil.copy2(ROOT / filename, prepared / filename)
         for folder in ("tickets", "handoffs"):
             (prepared / folder).mkdir()
@@ -419,6 +419,57 @@ def init_project(project):
                 pass
             raise
     print(f"Initialized {destination}")
+
+
+def update_project(project):
+    destination = project.resolve() / ".workflow"
+    if destination.is_symlink() or not (destination / "workflow.py").is_file():
+        raise WorkflowError(f"No installed workflow found in {destination}. Run init first.")
+    if destination == ROOT:
+        raise WorkflowError("Run update from a newer checkout or use install.sh --update.")
+
+    with write_lock(destination):
+        changes = []
+        for name in INSTALL_FILES:
+            source = ROOT / name
+            target = destination / name
+            if target.is_symlink() or (target.exists() and not target.is_file()):
+                raise WorkflowError(f"Cannot update a managed file at {target}. Expected a regular file.")
+            existed = target.exists()
+            if not existed or source.read_bytes() != target.read_bytes():
+                changes.append((name, existed))
+        if not changes:
+            print(f"Workflow is already up to date in {destination}")
+            return
+
+        backups = destination / "backups"
+        if backups.is_symlink():
+            raise WorkflowError(f"Expected a local backup directory at {backups}.")
+        backups.mkdir(exist_ok=True)
+        backup = Path(tempfile.mkdtemp(prefix="update-", dir=backups))
+        with tempfile.TemporaryDirectory(prefix=".update-", dir=destination) as staging:
+            prepared = Path(staging)
+            for name, existed in changes:
+                shutil.copy2(ROOT / name, prepared / name)
+                if existed:
+                    shutil.copy2(destination / name, backup / name)
+
+            installed = []
+            try:
+                for name, existed in changes:
+                    installed.append((name, existed))
+                    (prepared / name).replace(destination / name)
+            except (OSError, KeyboardInterrupt):
+                for name, existed in reversed(installed):
+                    target = destination / name
+                    if existed:
+                        shutil.copy2(backup / name, prepared / name)
+                        (prepared / name).replace(target)
+                    else:
+                        target.unlink(missing_ok=True)
+                raise
+    print(f"Updated {destination}")
+    print(f"Previous tool files were saved in {backup}")
 
 
 def serve_board(root, port):
@@ -462,6 +513,9 @@ def main():
 
     init = commands.add_parser("init", help="Install a clean workflow into an existing project.")
     init.add_argument("project", type=Path, nargs="?", default=Path.cwd())
+
+    update = commands.add_parser("update", help="Update an installed workflow from this checkout.")
+    update.add_argument("project", type=Path, nargs="?", default=Path.cwd())
 
     new = commands.add_parser("new", help="Create a ticket.")
     new.add_argument("ticket")
@@ -523,6 +577,8 @@ def main():
                 actions[args.command](root, args)
         elif args.command == "init":
             init_project(args.project)
+        elif args.command == "update":
+            update_project(args.project)
         elif args.command == "monitor":
             ticket_id(args.ticket)
             return monitor_attempt(root, args)

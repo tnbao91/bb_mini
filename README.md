@@ -35,6 +35,18 @@ Initialization installs the scripts, template, documentation, empty ticket and h
 
 In the commands below, use `python3 .workflow/workflow.py` from the root of an initialized project. Pass paths such as `.workflow/tickets/T-001.md` and `.workflow/handoffs/T-001/001.md` to workers. Worker commands use the directory from which you run the monitor.
 
+## Update an installed workflow
+
+From the target project's root, run:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/tnbao91/bb_mini/main/install.sh | sh -s -- --update
+```
+
+Append a project path after `--update` to update another project. For a local source checkout, use `python3 /path/to/updated/bb_mini/workflow.py update .` from the target project.
+
+The updater replaces changed tool scripts, the board template, and the installed README. It saves previous copies of the changed files in `.workflow/backups/`. It preserves ticket and handoff files, runtime records, the local model catalog, and any exported board snapshot. Restart any running board server to load the new code. Run `board` again if you also want to regenerate a snapshot.
+
 ## Create a ticket and assign a worker
 
 ```sh
@@ -157,6 +169,7 @@ The default output is `provider_models.json` next to the script. If a provider f
 | Command | Purpose |
 | --- | --- |
 | `workflow.py init [PROJECT]` | Install a clean workflow into an existing project. Defaults to the current directory. |
+| `workflow.py update [PROJECT]` | Update an installed workflow from a newer source checkout. Defaults to the current directory. |
 | `workflow.py new ID` | Create a Markdown ticket. |
 | `workflow.py start ID` | Record an assignment and create a numbered handoff. |
 | `workflow.py monitor ID ATTEMPT -- COMMAND` | Launch one headless command and record worker health. |

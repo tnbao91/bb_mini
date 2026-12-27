@@ -1,15 +1,20 @@
 #!/bin/sh
 set -eu
 
+mode=init
 case "${1-}" in
+    --update)
+        mode=update
+        shift
+        ;;
     -h|--help)
-        printf '%s\n' 'Usage: install.sh [PROJECT]' 'Install bb_mini into .workflow/ in an existing project.'
+        printf '%s\n' 'Usage: install.sh [--update] [PROJECT]' 'Install or update bb_mini in an existing project.'
         exit 0
         ;;
 esac
 
 if [ "$#" -gt 1 ]; then
-    printf '%s\n' 'Usage: install.sh [PROJECT]' >&2
+    printf '%s\n' 'Usage: install.sh [--update] [PROJECT]' >&2
     exit 2
 fi
 
@@ -18,8 +23,13 @@ if [ ! -d "$project" ]; then
     printf 'Project directory does not exist: %s\n' "$project" >&2
     exit 1
 fi
-if [ -e "$project/.workflow" ] || [ -L "$project/.workflow" ]; then
-    printf '%s\n' 'This project already has a .workflow directory. Its contents were left intact.' >&2
+if [ "$mode" = init ]; then
+    if [ -e "$project/.workflow" ] || [ -L "$project/.workflow" ]; then
+        printf '%s\n' 'This project already has a .workflow directory. Its contents were left intact.' >&2
+        exit 1
+    fi
+elif [ -L "$project/.workflow" ] || [ ! -f "$project/.workflow/workflow.py" ]; then
+    printf '%s\n' 'No installed workflow found. Run the installer without --update first.' >&2
     exit 1
 fi
 
@@ -66,5 +76,9 @@ with tarfile.open(archive, mode="r:gz") as source:
             shutil.copyfileobj(content, target)
 PY
 
-python3 -B "$staging/workflow.py" init "$project"
-printf '%s\n' 'From the project root, open the board with python3 .workflow/workflow.py serve.'
+python3 -B "$staging/workflow.py" "$mode" "$project"
+if [ "$mode" = update ]; then
+    printf '%s\n' 'Restart any running board server to load the updated workflow.'
+else
+    printf '%s\n' 'From the project root, open the board with python3 .workflow/workflow.py serve.'
+fi
