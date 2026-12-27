@@ -59,7 +59,7 @@ if sys.version_info < (3, 10):
     raise SystemExit("Python 3.10 or later is required.")
 
 archive, staging = map(Path, sys.argv[1:])
-files = {"workflow.py", "worker_health.py", "sync_models.py", "board_template.html", "README.md"}
+files = {"bb", "AI.md", "workflow.py", "worker_health.py", "sync_models.py", "board_template.html", "README.md"}
 with tarfile.open(archive, mode="r:gz") as source:
     members = {}
     for member in source:
@@ -74,11 +74,12 @@ with tarfile.open(archive, mode="r:gz") as source:
     for name, member in members.items():
         with source.extractfile(member) as content, (staging / name).open("wb") as target:
             shutil.copyfileobj(content, target)
+(staging / "bb").chmod(0o755)
 PY
 
 python3 -B "$staging/workflow.py" "$mode" "$project"
 if [ "$mode" = update ]; then
     printf '%s\n' 'Restart any running board server to load the updated workflow.'
 else
-    printf '%s\n' 'From the project root, open the board with python3 .workflow/workflow.py serve.'
+    printf '%s\n' 'From the project root, open the board with ./.workflow/bb serve.'
 fi

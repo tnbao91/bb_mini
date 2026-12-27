@@ -20,7 +20,7 @@ from worker_health import health_notices, monitor_command, new_runtime, read_run
 
 ROOT = Path(__file__).resolve().parent
 BOARD_REFRESH_SECONDS = 60
-INSTALL_FILES = ("workflow.py", "worker_health.py", "sync_models.py", "board_template.html", "README.md")
+INSTALL_FILES = ("bb", "AI.md", "workflow.py", "worker_health.py", "sync_models.py", "board_template.html", "README.md")
 TICKET_ID = re.compile(r"[A-Z][A-Z0-9]*-\d+")
 ATTEMPT_FILE = re.compile(r"\d{3,}\.md")
 STATES = ("Ready", "In Progress", "In Review", "Needs Work", "Blocked", "Done")
@@ -436,7 +436,11 @@ def update_project(project):
             if target.is_symlink() or (target.exists() and not target.is_file()):
                 raise WorkflowError(f"Cannot update a managed file at {target}. Expected a regular file.")
             existed = target.exists()
-            if not existed or source.read_bytes() != target.read_bytes():
+            if (
+                not existed
+                or source.read_bytes() != target.read_bytes()
+                or (source.stat().st_mode & 0o111) != (target.stat().st_mode & 0o111)
+            ):
                 changes.append((name, existed))
         if not changes:
             print(f"Workflow is already up to date in {destination}")

@@ -26,7 +26,7 @@ From the root of an existing project, install the workflow and open the board:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/tnbao91/bb_mini/main/install.sh | sh
-python3 .workflow/workflow.py serve
+./.workflow/bb serve
 ```
 
 The installer requires `curl` and Python 3.10 or later. You can target another existing directory by appending `-s -- /path/to/project` to `sh`. To install from a local checkout, run `python3 /path/to/bb_mini/workflow.py init .` from the target project.
@@ -34,6 +34,24 @@ The installer requires `curl` and Python 3.10 or later. You can target another e
 Initialization installs the scripts, template, documentation, empty ticket and handoff directories, and an empty HTML snapshot under `.workflow/`. If `.workflow/` already exists, installation exits without overwriting it. The example workspace is available in the source repository. Build a provider catalog for the current machine with `python3 .workflow/sync_models.py`.
 
 In the commands below, use `python3 .workflow/workflow.py` from the root of an initialized project. Pass paths such as `.workflow/tickets/T-001.md` and `.workflow/handoffs/T-001/001.md` to workers. Worker commands use the directory from which you run the monitor.
+
+## Use the short command from any session
+
+The installed `./.workflow/bb` entry point works in a regular terminal and in AI sessions with a terminal tool. From the source checkout, use `./bb`.
+
+```sh
+./.workflow/bb assign T-001 worker-1
+./.workflow/bb models --provider codex
+./.workflow/bb serve
+```
+
+For a terminal alias scoped to your current shell, run `alias bb='./.workflow/bb'` from the project root. Then run `bb assign T-001 worker-1`. Use the explicit path in AI prompts so the command does not depend on an interactive shell alias.
+
+Use this prompt in another AI session:
+
+> Read `.workflow/AI.md`. From this project root, assign ticket T-001 to worker-1 and tell me the handoff path.
+
+The [AI session guide](AI.md) describes assignment, monitoring, test results, review, and merge recording. An AI session needs access to the project and a terminal tool. To record a result concisely, use `./.workflow/bb result T-001 1 PASS --summary "Summary" --check "Check and outcome" --reference "PR #12"`.
 
 ## Update an installed workflow
 
@@ -45,7 +63,7 @@ curl -fsSL https://raw.githubusercontent.com/tnbao91/bb_mini/main/install.sh | s
 
 Append a project path after `--update` to update another project. For a local source checkout, use `python3 /path/to/updated/bb_mini/workflow.py update .` from the target project.
 
-The updater replaces changed tool scripts, the board template, and the installed README. It saves previous copies of the changed files in `.workflow/backups/`. It preserves ticket and handoff files, runtime records, the local model catalog, and any exported board snapshot. Restart any running board server to load the new code. Run `board` again if you also want to regenerate a snapshot.
+The updater maintains the tool scripts, `bb` launcher, board template, and installed guides. It saves previous copies of changed files in `.workflow/backups/`. It preserves ticket and handoff files, runtime records, the local model catalog, and any exported board snapshot. Restart any running board server to load the new code. Run `board` again if you also want to regenerate a snapshot.
 
 ## Create a ticket and assign a worker
 
@@ -148,6 +166,7 @@ The live board uses a dark theme and shows **Ready**, **In Progress**, **In Revi
 | `board_template.html` | The layout and refresh behavior used by the live board and snapshot export. |
 | `board.html` | An optional generated snapshot. The live server renders from the template and current records. |
 | `provider_models.json` | The local CLI model catalog with model IDs, effort options, and source metadata. |
+| `bb`, `AI.md` | The short terminal entry point and instructions that can be read by an AI session. |
 | `workflow.py`, `worker_health.py`, `sync_models.py` | Workflow and board commands, worker monitoring, and model catalog sync. |
 
 Ticket and handoff files start with a single-line JSON metadata object between two `---` lines. Use the CLI for state changes. The Markdown body can be edited and is visible on the board. The board derives state from the ticket and its latest handoff and displays handoff history from newest to oldest.
