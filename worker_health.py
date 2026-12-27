@@ -1,0 +1,251 @@
+"""Observe local worker processes and summarize health without querying models."""
+
+from datetime import datetime
+import json
+import os
+import re
+from selectors import DefaultSelector, EVENT_READ
+import signal
+import subprocess
+import sys
+from time import monotonic, time
+
+HEARTBEAT_SECONDS = 5
+STALE_SECONDS = 30
+QUIET_SECONDS = 180
+LONG_SECONDS = 1800
+MAX_EVENT_BYTES = 1024 * 1024
+RATE_CODES = {"rate_limit_error", "rate_limit_exceeded", "rate_limited", "usage_limit_reached",
+              "insufficient_quota", "quota_exhausted", "resource_exhausted", "too_many_requests"}
+RATE_MESSAGE = re.compile(
+    r"^(?:error:\s*)?(?:rate limit(?: exceeded| reached| hit)\b|usage limit reached\b"
+    r"|you(?:'ve| have) (?:hit|reached) (?:your|the) (?:usage|rate|quota) limit\b"
+    r"|resource_exhausted\b|(?:http(?: status)?\s+)?429\b|too many requests\b)",
+    re.IGNORECASE,
+)
+
+
+def runtime_path(handoff):
+    return handoff.with_suffix(".runtime.json")
+
+
+def read_runtime(handoff):
+    try:
+        data = json.loads(runtime_path(handoff).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    if not isinstance(data, dict):
+        raise ValueError("Worker runtime must be a JSON object.")
+    return data
+
+
+def new_runtime():
+    now = time()
+    return {
+        "phase": "starting",
+        "started_at": now,
+        "last_heartbeat_at": now,
+        "last_output_at": None,
+        "issue": None,
+        "exit_code": None,
+        "finished_at": None,
+    }
+
+
+def rate_limited(value):
+    if isinstance(value, dict):
+        if any(str(value.get(key, "")).lower() in RATE_CODES | {"429"}
+               for key in ("type", "code", "status", "status_code", "statusCode")):
+            return True
+        return rate_limited(value.get("message")) or rate_limited(value.get("error"))
+    return isinstance(value, str) and bool(RATE_MESSAGE.match(value.strip()))
+
+
+def worker_event(line):
+    """Read provider metadata only. Tool and assistant text is not diagnostic evidence."""
+    prefix = b"AGY_ERROR "
+    marked_error = line.startswith(prefix)
+    if marked_error:
+        line = line[len(prefix):].lstrip(b": ")
+    if not line.startswith(b"{"):
+        return None
+    try:
+        event = json.loads(line)
+    except (ValueError, UnicodeError):
+        return None
+    if not isinstance(event, dict):
+        return None
+
+    if event.get("event") == "result":
+        event = event.get("result")
+        if not isinstance(event, dict):
+            return None
+    event_type = event.get("type")
+    status = event.get("status")
+    if event_type == "rate_limit_event":
+        info = event.get("rate_limit_info")
+        if isinstance(info, dict):
+            return {"rejected": "rate_limited", "allowed": "clear",
+                    "allowed_warning": "clear"}.get(info.get("status"))
+    if status in ("CANCELED", "INTERRUPTED") and "conversation_id" in event:
+        return "interrupted"
+    if status == "WAITING" and "conversation_id" in event:
+        return "waiting"
+    if status == "SUCCESS" and "conversation_id" in event:
+        return "clear"
+    if event_type == "turn.completed" or (event_type == "result" and event.get("is_error") is False):
+        return "clear"
+    if event_type == "assistant" and rate_limited({"code": event.get("error")}):
+        return "rate_limited"
+    if (marked_error or event_type in ("error", "turn.failed")
+            or (status == "ERROR" and "conversation_id" in event)
+            or (event_type == "result" and event.get("is_error") is True)):
+        errors = event.get("errors")
+        if rate_limited(event) or (
+            isinstance(errors, list) and any(rate_limited(detail) for detail in errors)
+        ):
+            return "rate_limited"
+    return None
+
+
+def read_output(process, command_state, publish):
+    with DefaultSelector() as selector:
+        selector.register(process.stdout, EVENT_READ, sys.stdout.buffer)
+        selector.register(process.stderr, EVENT_READ, sys.stderr.buffer)
+        pending = {process.stdout: b"", process.stderr: b""}
+        finished_at = None
+        next_publish = monotonic() + HEARTBEAT_SECONDS
+        while selector.get_map() or process.poll() is None:
+            if process.poll() is not None:
+                # A detached child may keep a pipe open after the monitored process exits.
+                finished_at = monotonic() if finished_at is None else finished_at
+                if monotonic() - finished_at >= 1:
+                    break
+            dirty = False
+            for key, _ in selector.select(timeout=0.25):
+                chunk = os.read(key.fd, 65536)
+                if chunk:
+                    if key.data is not None:
+                        try:
+                            key.data.write(chunk)
+                            key.data.flush()
+                        except BrokenPipeError:
+                            selector.modify(key.fileobj, EVENT_READ, None)
+                    command_state["last_output_at"] = time()
+                    lines = chunk.split(b"\n")
+                else:
+                    selector.unregister(key.fileobj)
+                    lines = [b"", b""]
+                stream = key.fileobj
+                for part in lines[:-1]:
+                    previous = pending[stream]
+                    if previous is not None and len(previous) + len(part) <= MAX_EVENT_BYTES:
+                        event = worker_event((previous + part).strip())
+                        if event:
+                            command_state["issue"] = None if event == "clear" else event
+                            dirty = True
+                    pending[stream] = b""
+                previous = pending[stream]
+                tail = lines[-1]
+                pending[stream] = (
+                    previous + tail
+                    if previous is not None and len(previous) + len(tail) <= MAX_EVENT_BYTES
+                    else None
+                )
+            if dirty or monotonic() >= next_publish:
+                publish()
+                next_publish = monotonic() + HEARTBEAT_SECONDS
+
+
+def monitor_command(argv, state, save):
+    """Run one caller-selected headless command and return its shell exit status."""
+    def publish():
+        state["last_heartbeat_at"] = time()
+        save(state)
+
+    process = None
+    interrupted_by = None
+
+    def forward_signal(signum, _frame):
+        nonlocal interrupted_by
+        interrupted_by = signum
+        state["interrupt_requested"] = True
+        if process is not None and process.poll() is None:
+            try:
+                os.killpg(process.pid, signum)
+            except ProcessLookupError:
+                pass
+
+    previous_handlers = {
+        signum: signal.signal(signum, forward_signal) for signum in (signal.SIGINT, signal.SIGTERM)
+    }
+    try:
+        with subprocess.Popen(
+            argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True
+        ) as process:
+            if interrupted_by is not None:
+                forward_signal(interrupted_by, None)
+            state["phase"] = "running"
+            publish()
+            read_output(process, state, publish)
+            status = process.wait()
+    except OSError:
+        if process is None:
+            state.update(phase="launch_failed", finished_at=time())
+            publish()
+        raise
+    finally:
+        for signum, handler in previous_handlers.items():
+            signal.signal(signum, handler)
+
+    issue = state["issue"]
+    if status < 0 or status in (130, 143) or interrupted_by is not None or issue == "interrupted":
+        phase = "interrupted"
+    elif issue == "rate_limited":
+        phase = "rate_limited"
+    elif issue == "waiting":
+        phase = issue
+    else:
+        phase = "failed" if status else "exited"
+    state.update(phase=phase, exit_code=status, finished_at=time())
+    publish()
+    return 128 - status if status < 0 else status
+
+
+TERMINAL_HEALTH = {
+    "exited": ("Worker exited", "Waiting for the handoff result."),
+    "failed": ("Worker exited with an error", "Review the output before recording the handoff."),
+    "launch_failed": ("Worker could not start", "Check the worker command."),
+    "interrupted": ("Interrupted", "Review the session and record the handoff."),
+    "rate_limited": ("Rate limit reported", "Check provider availability before retrying."),
+    "waiting": ("Waiting for input", "Review what the session needs before continuing."),
+}
+
+
+def health_notices(attempt, runtime, *, now=None):
+    now = time() if now is None else now
+    if runtime and runtime.get("phase") in TERMINAL_HEALTH:
+        return [TERMINAL_HEALTH[runtime["phase"]]]
+    if attempt.get("result") is not None:
+        return []
+
+    notices = []
+    if runtime is None:
+        notices.append(("Not monitored", "This assignment has no worker monitor."))
+    else:
+        heartbeat = runtime["last_heartbeat_at"]
+        activity = runtime.get("last_output_at") or runtime["started_at"]
+        issue = runtime.get("issue")
+        if now - heartbeat >= STALE_SECONDS:
+            notices.append(("Monitor offline", "No heartbeat for 30 seconds. Worker state is unknown."))
+        elif runtime.get("interrupt_requested"):
+            notices.append(("Interrupt requested", "Waiting for the worker to exit."))
+        elif now - activity >= QUIET_SECONDS:
+            notices.append(("Worker may be stalled", "No CLI output for 3 minutes. The worker may still be active."))
+        if issue in TERMINAL_HEALTH:
+            notices.append(TERMINAL_HEALTH[issue])
+
+    started = runtime["started_at"] if runtime else datetime.fromisoformat(attempt["started_at"]).timestamp()
+    if now - started >= LONG_SECONDS:
+        notices.append(("Long-running session", "The session has been active for at least 30 minutes."))
+    return notices

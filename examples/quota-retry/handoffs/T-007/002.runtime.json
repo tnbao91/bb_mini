@@ -1,0 +1,9 @@
+{
+  "phase": "rate_limited",
+  "started_at": 1798357112.036864,
+  "last_heartbeat_at": 1798357112.0581849,
+  "last_output_at": 1798357112.056395,
+  "issue": "rate_limited",
+  "exit_code": 1,
+  "finished_at": 1798357112.058184
+}
