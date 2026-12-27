@@ -6,8 +6,8 @@ from urllib.parse import urlsplit
 
 from worker_health import health_notices, read_runtime
 from workflow_store import (
-    ROOT, STATES, WorkflowError, attempt_path, load_attempts, pending_dependencies,
-    ticket_records, ticket_state, timestamp,
+    ROOT, STATES, WorkflowError, attempt_path, load_attempts, load_ticket, pending_dependencies,
+    ticket_paths, ticket_state, timestamp,
 )
 
 BOARD_REFRESH_SECONDS = 60
@@ -61,11 +61,21 @@ def render_ticket(root, ticket, body, attempts, tickets):
 
 
 def render_board(root, *, live=False):
-    records = ticket_records(root)
+    records = {}
+    skipped = []
+    for path in ticket_paths(root):
+        try:
+            records[path.stem] = load_ticket(root, path.stem)
+        except (OSError, WorkflowError):
+            skipped.append(path.stem)
     tickets = {identifier: pair[0] for identifier, pair in records.items()}
     groups = {state: [] for state in STATES}
     for identifier, (ticket, body) in records.items():
-        state, card = render_ticket(root, ticket, body, load_attempts(root, identifier), tickets)
+        try:
+            state, card = render_ticket(root, ticket, body, load_attempts(root, identifier), tickets)
+        except (OSError, WorkflowError, KeyError, TypeError, ValueError):
+            skipped.append(identifier)
+            continue
         groups[state].append(card)
 
     columns = []
@@ -76,6 +86,8 @@ def render_board(root, *, live=False):
             f"<section class='column {slug}'><h2>{state} <span>{len(cards)}</span></h2>{content}</section>"
         )
     empty = "" if tickets else "No tickets yet. Create a ticket to add it to the board."
+    if skipped:
+        empty = f"Could not read the ticket or handoffs for {', '.join(skipped)}. Check the Markdown records."
     mode = (
         '<button id="refresh-board" type="button">Refresh board</button>'
         if live else ""

@@ -67,9 +67,23 @@ def write_record(path, data, body):
 @contextmanager
 def write_lock(root):
     root.mkdir(parents=True, exist_ok=True)
-    with (root / ".workflow.lock").open("a", encoding="utf-8") as lock:
+    with (root / ".bb.lock").open("a", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
+
+
+@contextmanager
+def monitor_lock(root, identifier):
+    directory = root / ".monitor-locks"
+    ignore = directory / ".gitignore"
+    if not ignore.exists():
+        atomic_write(ignore, "*\n")
+    with (directory / f"{identifier}.lock").open("a", encoding="utf-8") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise WorkflowError(f"Ticket {identifier} still has a worker monitor or process running.") from error
+        yield lock.fileno()
 
 
 def ticket_path(root, identifier):
@@ -87,6 +101,9 @@ def load_ticket(root, identifier):
     ticket, body = read_record(path)
     if ticket.get("id") != identifier or not isinstance(ticket.get("title"), str):
         raise WorkflowError(f"Ticket ID or title is invalid in {path}.")
+    merge = ticket.get("merge")
+    if merge is not None and (not isinstance(merge, dict) or not isinstance(merge.get("reference"), str)):
+        raise WorkflowError(f"Invalid merge metadata in {path}.")
     dependencies = ticket.get("dependencies", [])
     if not isinstance(dependencies, list) or any(
         not isinstance(item, str) or not TICKET_ID.fullmatch(item) for item in dependencies
@@ -104,7 +121,9 @@ def load_attempts(root, identifier):
         attempt, body = read_record(path)
         if (
             attempt.get("ticket_id") != identifier
-            or attempt.get("attempt") != int(match[1])
+            or type(attempt.get("attempt")) is not int
+            or attempt["attempt"] != int(match[1])
+            or "result" not in attempt
             or attempt.get("result") not in (*RESULT_STATES, None)
             or not isinstance(attempt.get("worker"), str)
         ):
@@ -140,7 +159,6 @@ def ticket_sort_key(path):
     return prefix, int(number)
 
 
-def ticket_records(root):
+def ticket_paths(root):
     files = (path for path in (root / "tickets").glob("*.md") if TICKET_ID.fullmatch(path.stem))
-    paths = sorted(files, key=ticket_sort_key)
-    return {path.stem: load_ticket(root, path.stem) for path in paths}
+    return sorted(files, key=ticket_sort_key)

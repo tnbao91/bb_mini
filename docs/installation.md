@@ -12,14 +12,14 @@ curl -fsSL https://raw.githubusercontent.com/tnbao91/bb_mini/main/install.sh | s
 
 To target a different existing directory, append `-s -- /path/to/project` to `sh`. From a local clone, run `python3 /path/to/bb_mini/workflow.py init .` in the target project.
 
-If the project already has a `.workflow/` directory, the installer exits before writing files.
+If the project already has a `.bb/` directory, the installer exits before writing files.
 
 ## Installed directory tree
 
 A fresh install creates this structure under the project root:
 
 ```text
-.workflow/
+.bb/
 ├── .gitignore
 ├── AI.md                     # Instructions for an AI session
 ├── LICENSE
@@ -46,7 +46,7 @@ A fresh install creates this structure under the project root:
 After you create `T-1`, assign its first attempt, run the monitor, and sync models, the new data files look like this:
 
 ```text
-.workflow/
+.bb/
 ├── handoffs/
 │   └── T-1/
 │       ├── H-1.md
@@ -56,7 +56,7 @@ After you create `T-1`, assign its first attempt, run the monitor, and sync mode
     └── T-1.md
 ```
 
-The installer adds `.workflow/.gitignore` for generated data such as exported snapshots, the model cache, runtime records, backups, and lock files. You can commit Markdown tickets and handoffs if your team shares them through Git. Use `./.workflow/bb board` when you want to export a snapshot.
+The installer adds `.bb/.gitignore` for generated data such as exported snapshots, the model cache, runtime records, backups, and lock files. You can commit Markdown tickets and handoffs if your team shares them through Git. Use `./.bb/bb board` when you want to export a snapshot.
 
 ## Update
 
@@ -68,12 +68,12 @@ curl -fsSL https://raw.githubusercontent.com/tnbao91/bb_mini/main/install.sh | s
 
 Append a project path after `--update` to target another project. To update from a local checkout, run `python3 /path/to/updated/bb_mini/workflow.py update .` from the target project.
 
-The updater replaces changed tool files and backs up prior copies under `.workflow/backups/`. It adds the default Git rules if `.workflow/.gitignore` is missing. An existing ignore file stays intact. Tickets, handoffs, runtime records, the local model catalog, and exported snapshots stay in place. Restart a running board server to load the update. Export a fresh snapshot if you want to refresh a saved HTML copy.
+The updater replaces changed tool files and backs up prior copies under `.bb/backups/`. It adds the default Git rules if `.bb/.gitignore` is missing. An existing ignore file stays intact. Tickets, handoffs, runtime records, the local model catalog, and exported snapshots stay in place. Restart a running board server to load the update. Export a fresh snapshot if you want to refresh a saved HTML copy.
 
 ## Command paths
 
-Use `./.workflow/bb` from the root of an installed project. The examples use this form so they work from regular terminals and AI sessions with a shell tool. From the bb_mini source checkout, use `./bb`. For a shell shortcut, run `alias bb='./.workflow/bb'` from the target project root.
+Use `./.bb/bb` from the root of an installed project. The examples use this form so they work from regular terminals and AI sessions with a shell tool. From the bb_mini source checkout, use `./bb`. For a shell shortcut, run `alias bb='./.bb/bb'` from the target project root.
 
-Run `./.workflow/bb --help` for common commands or `./.workflow/bb COMMAND --help` for options. The underlying commands remain accessible through `python3 .workflow/workflow.py --help`.
+Run `./.bb/bb --help` for common commands or `./.bb/bb COMMAND --help` for options. The underlying commands remain accessible through `python3 .bb/workflow.py --help`.
 
 The optional [model catalog](model-sync.md) is generated on the machine where you use it.

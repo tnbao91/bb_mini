@@ -17,7 +17,7 @@ import tempfile
 from threading import Thread
 from time import monotonic
 
-from workflow_store import atomic_write
+from workflow_store import WorkflowError, atomic_write, write_lock
 
 CATALOG = Path(__file__).with_name("provider_models.json")
 LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
@@ -321,35 +321,54 @@ def refresh(provider):
     }
 
 
+def read_providers(path):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as error:
+        raise WorkflowError(f"Cannot read model catalog {path}: {error}") from error
+    if not isinstance(data, dict) or not isinstance(data.get("providers"), dict):
+        raise WorkflowError(f"Invalid model catalog {path}: expected a providers object.")
+    return {key: value for key, value in data["providers"].items() if key in CLI_DOCS}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--provider", choices=CLI_DOCS, action="append",
                         help="Refresh one CLI, repeat for multiple. Defaults to all.")
     parser.add_argument("--output", type=Path, default=CATALOG, help="Catalog JSON path.")
     args = parser.parse_args()
-    providers = {}
-    if args.output.exists():
-        previous = json.loads(args.output.read_text(encoding="utf-8"))
-        providers = {
-            key: value for key, value in previous["providers"].items() if key in CLI_DOCS
-        }
-    catalog = {"schema_version": 2, "providers": providers}
-    updated, failed = 0, False
+    output = args.output
+    try:
+        previous = read_providers(output)
+    except WorkflowError as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
+
+    updated, failures = {}, {}
     for provider in dict.fromkeys(args.provider or CLI_DOCS):
         try:
-            result = refresh(provider)
+            updated[provider] = refresh(provider)
         except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
-            retained = "; existing entry retained" if provider in providers else ""
-            print(f"{provider}: refresh failed ({error}){retained}", file=sys.stderr)
-            failed = True
-            continue
-        providers[provider] = result
-        updated += 1
-        print(f"{provider}: {len(result['models'])} model(s) from {result['source']}")
+            failures[provider] = error
 
     if updated:
-        atomic_write(args.output, json.dumps(catalog, indent=2, ensure_ascii=False) + "\n", mode=0o600)
-    return int(failed)
+        try:
+            with write_lock(output.parent):
+                previous = read_providers(output)
+                catalog = {"schema_version": 2, "providers": {**previous, **updated}}
+                atomic_write(output, json.dumps(catalog, indent=2, ensure_ascii=False) + "\n", mode=0o600)
+        except (OSError, WorkflowError) as error:
+            print(f"Error: could not save model catalog {output}: {error}", file=sys.stderr)
+            return 1
+
+    for provider, error in failures.items():
+        retained = "; existing entry retained" if provider in previous else ""
+        print(f"{provider}: refresh failed ({error}){retained}", file=sys.stderr)
+    for provider, result in updated.items():
+        print(f"{provider}: {len(result['models'])} model(s) from {result['source']}")
+    return int(bool(failures))
 
 
 if __name__ == "__main__":

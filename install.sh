@@ -24,11 +24,11 @@ if [ ! -d "$project" ]; then
     exit 1
 fi
 if [ "$mode" = init ]; then
-    if [ -e "$project/.workflow" ] || [ -L "$project/.workflow" ]; then
-        printf '%s\n' 'This project already has a .workflow directory. Its contents were left intact.' >&2
+    if [ -e "$project/.bb" ] || [ -L "$project/.bb" ]; then
+        printf '%s\n' 'This project already has a .bb path. Its contents were left intact.' >&2
         exit 1
     fi
-elif [ -L "$project/.workflow" ] || [ ! -f "$project/.workflow/workflow.py" ]; then
+elif [ -L "$project/.bb" ] || [ ! -f "$project/.bb/workflow.py" ]; then
     printf '%s\n' 'No installed workflow found. Run the installer without --update first.' >&2
     exit 1
 fi
@@ -103,5 +103,5 @@ python3 -B "$staging/workflow.py" "$mode" "$project"
 if [ "$mode" = update ]; then
     printf '%s\n' 'Restart any running board server to load the updated workflow.'
 else
-    printf '%s\n' 'From the project root, open the board with ./.workflow/bb serve.'
+    printf '%s\n' 'From the project root, open the board with ./.bb/bb serve.'
 fi

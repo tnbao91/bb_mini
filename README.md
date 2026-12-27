@@ -10,16 +10,16 @@ Run from the root of an existing project. Requires macOS or Linux, Python 3.10 o
 curl -fsSL https://raw.githubusercontent.com/tnbao91/bb_mini/main/install.sh | sh
 ```
 
-See the [installed directory tree](docs/installation.md#installed-directory-tree) for what appears in `.workflow/`, and [installation and updates](docs/installation.md) for other install options.
+See the [installed directory tree](docs/installation.md#installed-directory-tree) for what appears in `.bb/`, and [installation and updates](docs/installation.md) for other install options.
 
 ## Usage
 
 ```sh
-./.workflow/bb new T-1 --title "Validate save files" \
+./.bb/bb new T-1 --title "Validate save files" \
   --description "Check a save before loading it." \
   --acceptance "An invalid save leaves the active game intact."
-./.workflow/bb assign T-1 worker-1
-./.workflow/bb serve
+./.bb/bb assign T-1 worker-1
+./.bb/bb serve
 ```
 
 Open the [local board](http://127.0.0.1:8765). The board uses a dark theme and refreshes every 60 seconds while the tab is visible. For a populated board, see the [example workspace guide](docs/board.md#example-workspace).

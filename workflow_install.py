@@ -8,7 +8,7 @@ from workflow_store import ROOT, WorkflowError, write_lock
 
 
 DEFAULT_GITIGNORE = """# Generated workflow files
-/.workflow.lock
+/.bb.lock
 /.update-*/
 /backups/
 /board.html
@@ -29,10 +29,19 @@ def add_default_gitignore(root):
 
 def package_files():
     names = (ROOT / "install-manifest.txt").read_text(encoding="utf-8").splitlines()
+    seen = set()
     for name in names:
         path = PurePosixPath(name)
         if not path.parts or path.is_absolute() or ".." in path.parts or path.as_posix() != name:
             raise WorkflowError(f"Invalid path in the install manifest: {name!r}")
+        if name in seen:
+            raise WorkflowError(f"Duplicate path in the install manifest: {name}")
+        seen.add(name)
+        source = ROOT / name
+        if not source.is_file() or source.resolve() != source:
+            raise WorkflowError(f"Expected a regular workflow file: {source}")
+    if not {"install-manifest.txt", "workflow.py"} <= seen:
+        raise WorkflowError("The manifest must include itself and the workflow entry point.")
     return names
 
 
@@ -45,11 +54,11 @@ def init_project(project):
     project = project.resolve()
     if not project.is_dir():
         raise WorkflowError(f"Project directory does not exist: {project}")
-    destination = project / ".workflow"
+    destination = project / ".bb"
     if destination.exists() or destination.is_symlink():
         raise WorkflowError(f"{destination} already exists. The existing workflow was left intact.")
-    with tempfile.TemporaryDirectory(prefix=".workflow-init-", dir=project) as staging:
-        prepared = Path(staging) / ".workflow"
+    with tempfile.TemporaryDirectory(prefix=".bb-init-", dir=project) as staging:
+        prepared = Path(staging) / destination.name
         prepared.mkdir()
         for filename in package_files():
             copy_file(ROOT / filename, prepared / filename)
@@ -72,7 +81,7 @@ def init_project(project):
 
 
 def update_project(project):
-    destination = project.resolve() / ".workflow"
+    destination = project.resolve() / ".bb"
     if destination.is_symlink() or not (destination / "workflow.py").is_file():
         raise WorkflowError(f"No installed workflow found in {destination}. Run init first.")
     if destination == ROOT:

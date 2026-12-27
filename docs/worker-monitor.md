@@ -3,13 +3,13 @@
 Assign an attempt before running its worker. To collect health information, run the worker as a headless command after `monitor T-1 1 --`. The second argument is the handoff attempt number.
 
 ```sh
-./.workflow/bb monitor T-1 1 -- codex exec --json \
-  "Read .workflow/tickets/T-1.md and .workflow/handoffs/T-1/H-1.md. Implement the ticket and run its verification checks."
+./.bb/bb monitor T-1 1 -- codex exec --json \
+  "Read .bb/tickets/T-1.md and .bb/handoffs/T-1/H-1.md. Implement the ticket and run its verification checks."
 ```
 
 For Claude Code, use `claude -p --verbose --output-format stream-json <prompt>` after `--`. For Antigravity, use `agy -p <prompt> --output-format stream-json`. Include the model and effort flags supported by that CLI when you want to pin them.
 
-The monitor forwards CLI output to the terminal, publishes a heartbeat about every five seconds, and records status in `.workflow/handoffs/T-1/H-1.runtime.json` for attempt 1. It reports the worker command's exit status. For a worker launched from a separate session, you can still [record a handoff result](tickets.md#record-a-result) after the work.
+The monitor forwards CLI output to the terminal, publishes a heartbeat about every five seconds, and records status in `.bb/handoffs/T-1/H-1.runtime.json` for attempt 1. It reports the worker command's exit status. Wait for the monitored command to exit before recording its result. For a worker launched from a separate session without the monitor, [record a handoff result](tickets.md#record-a-result) after the work.
 
 ## Board notices
 

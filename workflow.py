@@ -11,7 +11,7 @@ from workflow_board import render_board, serve_board
 from workflow_install import init_project, update_project
 from workflow_store import (
     ROOT, RESULT_STATES, WorkflowError, atomic_write, attempt_path, load_attempts,
-    load_ticket, ticket_id, ticket_path, ticket_records, ticket_state, timestamp,
+    load_ticket, monitor_lock, ticket_id, ticket_path, ticket_state, timestamp,
     write_lock, write_record,
 )
 
@@ -119,7 +119,8 @@ def finish_attempt(root, args):
     body += list_section("Evidence", args.evidence)
     body += list_section("Next Step", [args.next_step] if args.next_step else [])
     path = attempt_path(root, args.ticket, args.attempt)
-    write_record(path, attempt, body)
+    with monitor_lock(root, args.ticket):
+        write_record(path, attempt, body)
     print(f"Recorded {args.result} in {path.relative_to(root)}")
 
 
@@ -143,7 +144,7 @@ def mark_done(root, args):
     if ticket.get("merge"):
         raise WorkflowError(f"Ticket {args.ticket} is already done.")
     attempts = load_attempts(root, args.ticket)
-    tickets = {identifier: item[0] for identifier, item in ticket_records(root).items()}
+    tickets = {identifier: load_ticket(root, identifier)[0] for identifier in ticket.get("dependencies", [])}
     if ticket_state(ticket, attempts, tickets) != "In Review":
         raise WorkflowError(f"Ticket {args.ticket} needs a passing attempt before it can be marked done.")
     ticket["merge"] = {
@@ -165,17 +166,18 @@ def monitor_attempt(root, args):
     def save(state):
         atomic_write(runtime, json.dumps(state, indent=2) + "\n")
 
-    with write_lock(root):
-        ticket, _ = load_ticket(root, args.ticket)
-        attempts = load_attempts(root, args.ticket)
-        latest = attempts[-1][0] if attempts else None
-        if ticket.get("merge") or not latest or latest["attempt"] != args.attempt or latest["result"] is not None:
-            raise WorkflowError(f"Attempt {args.attempt} is not the active attempt for {args.ticket}.")
-        if runtime.exists():
-            raise WorkflowError(f"Attempt {args.attempt} already has a monitor record. Use a new attempt to rerun.")
-        state = new_runtime()
-        save(state)
-    return monitor_command(args.argv, state, save)
+    with monitor_lock(root, args.ticket) as lock_fd:
+        with write_lock(root):
+            ticket, _ = load_ticket(root, args.ticket)
+            attempts = load_attempts(root, args.ticket)
+            latest = attempts[-1][0] if attempts else None
+            if ticket.get("merge") or not latest or latest["attempt"] != args.attempt or latest["result"] is not None:
+                raise WorkflowError(f"Attempt {args.attempt} is not the active attempt for {args.ticket}.")
+            if runtime.exists():
+                raise WorkflowError(f"Attempt {args.attempt} already has a monitor record. Use a new attempt to rerun.")
+            state = new_runtime()
+            save(state)
+        return monitor_command(args.argv, state, save, lock_fd=lock_fd)
 
 
 def nonempty(value):

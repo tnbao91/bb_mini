@@ -160,7 +160,7 @@ def read_output(process, command_state, publish):
                 next_publish = monotonic() + HEARTBEAT_SECONDS
 
 
-def monitor_command(argv, state, save):
+def monitor_command(argv, state, save, *, lock_fd):
     """Run one caller-selected headless command and return its shell exit status."""
     def publish():
         state["last_heartbeat_at"] = time()
@@ -184,7 +184,8 @@ def monitor_command(argv, state, save):
     }
     try:
         with subprocess.Popen(
-            argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True
+            argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+            pass_fds=(lock_fd,),
         ) as process:
             if interrupted_by is not None:
                 forward_signal(interrupted_by, None)
@@ -228,6 +229,8 @@ TERMINAL_HEALTH = {
 def health_notices(attempt, runtime, *, now=None):
     now = time() if now is None else now
     if runtime and runtime.get("phase") in TERMINAL_HEALTH:
+        if runtime["phase"] == "exited" and attempt.get("result") is not None:
+            return []
         return [TERMINAL_HEALTH[runtime["phase"]]]
     if attempt.get("result") is not None:
         return []
