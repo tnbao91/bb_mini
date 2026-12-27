@@ -202,6 +202,13 @@
   .worker-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 16px 0; }
   .worker-filters label { display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--muted); }
   .worker-filters button { border: 1px solid #b8cbc2; border-radius: 7px; padding: 8px 10px; background: var(--soft); font-size: 13px; font-weight: 650; }
+  #worker-queue { margin: 16px 0; padding: 16px; border: 1px solid var(--line); border-radius: 8px; }
+  #worker-queue h3 { margin: 0 0 8px; }
+  #queue-ticket { max-width: min(48vw, 26rem); }
+  .queue-items { padding-left: 24px; margin: 8px 0; }
+  .queue-items li { padding: 4px 0; overflow-wrap: anywhere; }
+  .queue-items li p { margin: 4px 0; }
+  .queue-items .worker-filters { display: inline-flex; margin: 4px 0 4px 8px; gap: 4px; }
 
   .drawer {
     position: fixed; inset: 0 0 0 auto; margin: 0; width: min(100%, 624px);
@@ -325,6 +332,7 @@
         <button type="button" data-monitor-filter="ended" aria-pressed="false">Ended</button>
       </div>
     </div>
+    {{QUEUE}}
     <div id="monitor-rows">{{MONITORS}}</div>
     <p id="no-monitor-matches" class="empty-message" hidden>No monitors match this filter.</p>
     <p id="monitor-status" class="panel-note" role="status"></p>
@@ -354,6 +362,14 @@
   const monitorFilters = byId("monitor-filters");
   const monitorRows = byId("monitor-rows");
   const monitorStatus = byId("monitor-status");
+  const queue = byId("worker-queue");
+  const queueState = byId("queue-state");
+  const queueDraft = byId("queue-draft");
+  const queueTicket = byId("queue-ticket");
+  const queueOrder = byId("queue-order");
+  const queueAdd = byId("queue-add");
+  const queueStart = byId("queue-start");
+  const queueMessage = byId("queue-message");
   const telemetry = byId("worker-telemetry");
   const drawer = byId("ticket-drawer");
   const drawerBody = byId("drawer-body");
@@ -365,6 +381,10 @@
   let refreshing = false;
   let monitorRequest = false;
   let monitorPending = false;
+  let queueBusy = false;
+  let queueRefreshing = false;
+  let queueRequestVersion = 0;
+  const draftTickets = [];
 
   function formatTimestamp() {
     const time = byId("board-updated");
@@ -522,6 +542,58 @@
     }
   }
 
+  function updateQueueButtons() {
+    queueAdd.disabled = !queueTicket.value || draftTickets.some((item) => item.id === queueTicket.value)
+      || draftTickets.length === 100;
+    queueStart.disabled = queueBusy || !draftTickets.length || !!queueState.querySelector("[data-queue-active='true']");
+  }
+
+  function renderQueueDraft() {
+    queueOrder.replaceChildren(...draftTickets.map(({ id, label }, index) => {
+      const row = document.createElement("li");
+      row.textContent = label;
+      const actions = document.createElement("span");
+      actions.className = "worker-filters";
+      for (const [action, title, disabled] of [
+        ["up", "Move up", index === 0], ["down", "Move down", index === draftTickets.length - 1],
+        ["remove", "Remove", false],
+      ]) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = title;
+        button.setAttribute("aria-label", `${title} ${id}`);
+        button.dataset.action = action;
+        button.dataset.index = index;
+        button.disabled = disabled;
+        actions.append(button);
+      }
+      row.append(actions);
+      return row;
+    }));
+    updateQueueButtons();
+  }
+
+  async function refreshQueue(force = false) {
+    if (!queue || queueBusy || queueRefreshing || (!force && queueState.contains(document.activeElement))) return;
+    const version = queueRequestVersion;
+    queueRefreshing = true;
+    try {
+      const fragment = await fetchFragment("/worker-queue");
+      if (version === queueRequestVersion && !queueBusy && (force || !queueState.contains(document.activeElement))) {
+        const template = document.createElement("template");
+        template.innerHTML = fragment;
+        if (template.innerHTML.trim() !== queueState.innerHTML.trim()) {
+          queueState.replaceChildren(template.content);
+          updateQueueButtons();
+        }
+      }
+    } catch {
+      queueMessage.textContent = "Could not refresh the ticket queue.";
+    } finally {
+      queueRefreshing = false;
+    }
+  }
+
   async function refreshBoard() {
     if (refreshing) return;
     refreshing = true;
@@ -543,6 +615,13 @@
       }
       if (!metrics.contains(document.activeElement)) metrics.replaceChildren(...next.getElementById("ticket-metrics").childNodes);
       if (document.activeElement !== typeFilter) replaceOptions(typeFilter, next.getElementById("type-filter"));
+      if (queueDraft) {
+        queueDraft.elements.token.value = next.getElementById("queue-draft").elements.token.value;
+      }
+      if (queueTicket && document.activeElement !== queueTicket) {
+        replaceOptions(queueTicket, next.getElementById("queue-ticket"));
+        updateQueueButtons();
+      }
       filterTickets();
       board.scrollLeft = left;
 
@@ -619,6 +698,77 @@
     if (returnFocus?.isConnected) returnFocus.focus({ preventScroll: true });
   });
 
+  if (queue) {
+    queueTicket.addEventListener("change", updateQueueButtons);
+    queueAdd.addEventListener("click", () => {
+      const option = queueTicket.selectedOptions[0];
+      draftTickets.push({ id: option.value, label: option.textContent });
+      queueTicket.value = "";
+      renderQueueDraft();
+      queueTicket.focus();
+    });
+    queueOrder.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-action]");
+      if (!button) return;
+      const index = Number(button.dataset.index);
+      const action = button.dataset.action;
+      const [item] = draftTickets.splice(index, 1);
+      const destination = action === "up" ? index - 1 : index + 1;
+      if (action !== "remove") draftTickets.splice(destination, 0, item);
+      renderQueueDraft();
+      const next = queueOrder.children[destination]?.querySelector(`[data-action="${action}"]:enabled`);
+      (next || queueOrder.children[action === "remove" ? index : destination]?.querySelector('[data-action="remove"]')
+        || queueTicket).focus();
+    });
+    queue.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (queueBusy) return;
+      const form = event.target;
+      const button = event.submitter;
+      const starting = form === queueDraft;
+      const body = new URLSearchParams(new FormData(form));
+      if (starting) {
+        for (const item of draftTickets) body.append("ticket", item.id);
+      } else if (button?.name === "action") {
+        body.set("action", button.value);
+      }
+      queueBusy = true;
+      queueRequestVersion += 1;
+      queueMessage.textContent = "";
+      updateQueueButtons();
+      if (button) button.disabled = true;
+      try {
+        const response = await fetch(form.action, { method: "POST", body });
+        if (!response.ok) {
+          const conflict = response.status === 409 ? await response.text() : "Could not update the ticket queue.";
+          queueMessage.textContent = conflict;
+          return;
+        }
+        queueState.innerHTML = await response.text();
+        if (starting) {
+          draftTickets.length = 0;
+          renderQueueDraft();
+        }
+        queueMessage.textContent = starting ? "Queue started." : "Queue updated.";
+        refreshMonitors(true);
+      } catch {
+        queueMessage.textContent = "Could not update the ticket queue.";
+      } finally {
+        queueBusy = false;
+        if (button) button.disabled = false;
+        updateQueueButtons();
+        refreshQueue(true);
+      }
+    });
+    queueState.addEventListener("click", async (event) => {
+      const link = event.target.closest('a[href^="#attempt-"]');
+      if (!link || byId(link.hash.slice(1)) || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      event.preventDefault();
+      await refreshBoard();
+      location.hash = link.hash;
+    });
+  }
+
   if (refreshButton) {
     monitorRows.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -642,15 +792,22 @@
     refreshButton.addEventListener("click", () => {
       refreshBoard();
       refreshMonitors(true);
+      refreshQueue(true);
     });
     setInterval(() => {
-      if (!document.hidden && view === "monitors") refreshMonitors();
+      if (!document.hidden && view === "monitors") {
+        refreshMonitors();
+        refreshQueue();
+      }
     }, 5000);
     setInterval(() => {
       if (!document.hidden) refreshBoard();
     }, {{REFRESH_INTERVAL_MS}});
     window.addEventListener("hashchange", () => {
-      if (view === "monitors") refreshMonitors(true);
+      if (view === "monitors") {
+        refreshMonitors(true);
+        refreshQueue();
+      }
     });
   }
 </script>

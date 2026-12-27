@@ -2,6 +2,8 @@
 
 bb_mini runs on macOS or Linux with Python 3.10 or later. The public installer also needs `curl`. Authenticate the CLI for each provider you want to run or sync.
 
+Monitored workers run from the root of a Git repository with at least one commit. To verify a merge for a GitHub.com integration remote, install and authenticate the GitHub CLI (`gh`).
+
 ## Install
 
 Run from the root of an existing project:
@@ -26,6 +28,7 @@ A fresh install creates this structure under the project root:
 
 ```text
 .bb/
+├── .bb.lock
 ├── .gitignore
 ├── AI.md                     # Instructions for an AI session
 ├── LICENSE
@@ -43,16 +46,28 @@ A fresh install creates this structure under the project root:
 ├── sync_models.py
 ├── tickets/                  # Empty at installation
 ├── worker_health.py
+├── worker_telemetry.py
 ├── workflow.py
 ├── workflow_board.py
+├── workflow_github.py
 ├── workflow_install.py
-└── workflow_store.py
+├── workflow_queue.py
+├── workflow_store.py
+├── workflow_telemetry_view.py
+└── workflow_worktree.py
 ```
 
-After you create `T-1`, assign its first attempt, run the monitor, and sync models, the new data files look like this:
+Running a worker, starting a Board queue, and syncing models generates data such as:
 
 ```text
 .bb/
+├── .queue/
+│   └── state.json            # Created when a Board queue starts
+├── .telemetry/
+│   └── workers.sqlite3
+├── .worktrees/
+│   └── T-1/
+│       └── H-1/              # Git worktree for the worker
 ├── handoffs/
 │   └── T-1/
 │       ├── H-1.md
@@ -74,7 +89,7 @@ curl -fsSL https://raw.githubusercontent.com/tnbao91/bb_mini/main/install.sh | s
 
 Append a project path after `--update` to target another project. To update from a local checkout, run `python3 /path/to/updated/bb_mini/workflow.py update .` from the target project.
 
-The updater replaces changed tool files and backs up prior copies under `.bb/backups/`. It adds the default Git rules if `.bb/.gitignore` is missing. An existing ignore file stays intact. Tickets, handoffs, runtime records, the local model catalog, and exported snapshots stay in place. Restart a running board server to load the update. Export a fresh snapshot if you want to refresh a saved HTML copy.
+The updater replaces changed tool files and backs up prior copies under `.bb/backups/`. It adds the default Git rules if `.bb/.gitignore` is missing. An existing ignore file stays intact. Tickets, handoffs, runtime records, saved queue state, worktrees, the local model catalog, and exported snapshots stay in place. Restart a running Board server to load the update. Export a fresh snapshot if you want to refresh a saved HTML copy.
 
 Updating also adds any missing agent guidance. It keeps existing pointers so repeated updates do not duplicate them.
 

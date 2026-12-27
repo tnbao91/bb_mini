@@ -11,8 +11,9 @@ from urllib.parse import parse_qs, urlsplit
 from worker_health import (
     TERMINAL_HEALTH, health_notices, monitor_active, read_runtime, request_monitor_stop, stop_requested,
 )
+from workflow_queue import PROVIDERS, BoardQueue
 from workflow_store import (
-    ROOT, STATES, WorkflowError, attempt_path, load_attempts, load_ticket, pending_dependencies,
+    ROOT, STATES, WorkflowError, attempt_path, load_attempts, load_ticket, monitor_lock, pending_dependencies,
     ticket_id, ticket_paths, ticket_state, timestamp,
 )
 from workflow_telemetry_view import (
@@ -26,6 +27,74 @@ STATE_STYLES = {state: state.lower().replace(" ", "-") for state in STATES}
 
 def html_text(value):
     return escape(str(value))
+
+
+def render_queue_status(queue, token):
+    revision, position, provider, worker, items = queue.snapshot()
+    if not items:
+        return "<p>No tickets queued.</p>"
+    paused = position < len(items) and items[position][1] == "Paused"
+    awaiting = position < len(items) and items[position][1] == "Awaiting merge"
+    changes = position < len(items) and items[position][1] == "Awaiting changes"
+    status = "Queue finished" if position == len(items) else (
+        "Queue paused" if paused else "Queue awaiting merge" if awaiting
+        else "Queue awaiting changes" if changes else "Queue running"
+    )
+    rows = []
+    for identifier, state, sequence, detail, _ in items:
+        destination = f"attempt-{identifier}-{sequence}" if sequence else f"ticket-{identifier}"
+        label = f"{identifier} H-{sequence}" if sequence else identifier
+        reason = f"<p>{html_text(detail)}</p>" if detail else ""
+        rows.append(
+            f"<li><a href='#{html_text(destination)}'>{html_text(label)}</a>"
+            f" <span class='badge'>{html_text(state)}</span>{reason}</li>"
+        )
+    controls = ""
+    if paused or awaiting or changes:
+        action = "merge" if awaiting else "resolve"
+        fields = (
+            "<label>Merge commit <input name='reference' required maxlength='64' autocomplete='off'></label>"
+            "<button type='submit'>Record merge</button>" if awaiting else
+            "<button name='action' value='retry' type='submit'>Retry ticket</button>"
+        )
+        if paused and not items[position][4]:
+            fields += "<button name='action' value='skip' type='submit'>Skip ticket</button>"
+        controls = (
+            f"<form action='/worker-queue/{action}' method='post' class='worker-filters'>"
+            f"<input type='hidden' name='token' value='{html_text(token)}'>"
+            f"<input type='hidden' name='revision' value='{revision}'>{fields}</form>"
+        )
+    return (
+        f"<p data-queue-active='{str(position < len(items)).lower()}'><strong>{status}</strong>"
+        f" · {html_text(worker)} · {PROVIDERS[provider][0]}</p>"
+        f"<ol class='queue-items'>{''.join(rows)}</ol>{controls}"
+    )
+
+
+def render_queue(queue, token, tickets):
+    if queue is None:
+        return ""
+    choices = "".join(
+        f"<option value='{html_text(identifier)}'>{html_text(identifier)} · {html_text(ticket['title'])}</option>"
+        for identifier, ticket in tickets.items() if not ticket.get("merge")
+    )
+    providers = "".join(f"<option value='{key}'>{name}</option>" for key, (name, _, _) in PROVIDERS.items())
+    return (
+        "<section id='worker-queue' aria-labelledby='queue-heading'>"
+        "<h3 id='queue-heading'>Ticket queue</h3>"
+        "<div id='queue-state'>" + render_queue_status(queue, token) + "</div>"
+        "<form id='queue-draft' action='/worker-queue/start' method='post'>"
+        f"<input type='hidden' name='token' value='{html_text(token)}'>"
+        "<div class='worker-filters'>"
+        f"<label>Ticket <select id='queue-ticket'><option value=''>Select a ticket</option>{choices}</select></label>"
+        "<button type='button' id='queue-add' disabled>Add ticket</button></div>"
+        "<ol id='queue-order' class='queue-items'></ol>"
+        "<div class='worker-filters'>"
+        f"<label>Provider <select name='provider'>{providers}</select></label>"
+        "<label>Worker <input name='worker' required maxlength='100'></label>"
+        "<button type='submit' id='queue-start' disabled>Start queue</button></div></form>"
+        "<p id='queue-message' class='panel-note' role='status'></p></section>"
+    )
 
 
 def render_monitors(root, attempts, control_token=None):
@@ -113,6 +182,12 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False):
             telemetry_html = "<p>Worker telemetry unavailable for this attempt.</p>" if incomplete else ""
         reference = attempt.get("reference")
         evidence = f"<p>Verification reference · {evidence_link(reference)}</p>" if reference else ""
+        checkout = ""
+        if attempt.get("worktree"):
+            checkout = (
+                f"<p>Branch <code>{html_text(attempt.get('branch'))}</code> · "
+                f"Worktree <code>{html_text(root / attempt['worktree'])}</code></p>"
+            )
         checks = "".join(f"<li>{html_text(check)}</li>" for check in attempt.get("checks") or [])
         checks_html = f"<h4>Verification checks</h4><ul class='checks'>{checks}</ul>" if checks else ""
         blocker = f"<p class='worker-health'>{html_text(attempt['blocker'])}</p>" if attempt.get("blocker") else ""
@@ -124,7 +199,7 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False):
             f"<details class='handoff' id='attempt-{identifier}-{attempt['attempt']}' "
             f"data-detail='{identifier}-{handoff.stem}'{' open' if not history else ''}>"
             f"<summary><span>Handoff {handoff.stem} · {worker}</span><span class='badge'>{result}</span></summary>"
-            f"<div class='attempt-body'>{summary}{blocker}{checks_html}{evidence}{health_html}{model_html}{telemetry_html}"
+            f"<div class='attempt-body'>{summary}{blocker}{checkout}{checks_html}{evidence}{health_html}{model_html}{telemetry_html}"
             f"<details data-detail='{identifier}-{handoff.stem}-record'><summary>Handoff record</summary>"
             f"<pre>{html_text(handoff_body.strip())}</pre></details></div></details>"
         )
@@ -133,6 +208,15 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False):
     waiting_html = f"<p class='card-blocker'>{html_text(blocker)}</p>" if blocker else ""
     merge = ticket.get("merge")
     merge_html = f"<p>Merged · {html_text(merge['reference'])}</p>" if merge else ""
+    if merge and merge.get("github"):
+        proof = merge["github"]
+        checks = ", ".join(f"{check['name']} ({check['outcome']})" for check in proof["checks"])
+        merge_html += (
+            f"<p>Verified GitHub pull request · {evidence_link(proof['pr'])}</p>"
+            f"<p>CI on <code>{html_text(proof['head'])}</code> · {html_text(checks)}</p>"
+        )
+    if merge and merge.get("cleanup_error"):
+        merge_html += f"<p class='worker-health'>{html_text(merge['cleanup_error'])}</p>"
     history_html = "".join(history) if history else "<p>No handoffs yet.</p>"
     tags = "".join(f"<span class='badge'>{html_text(ticket[key])}</span>"
                    for key in ("type", "difficulty") if ticket.get(key))
@@ -161,7 +245,7 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False):
     )
 
 
-def render_board(root, *, live=False, since=None, until=None, control_token=None):
+def render_board(root, *, live=False, since=None, until=None, control_token=None, queue=None):
     records = {}
     skipped = []
     for path in ticket_paths(root):
@@ -239,6 +323,7 @@ def render_board(root, *, live=False, since=None, until=None, control_token=None
         "EMPTY": empty,
         "COMPARISON": comparison,
         "MONITORS": render_monitors(root, attempts, control_token),
+        "QUEUE": render_queue(queue, control_token, tickets),
         "COLUMNS": "".join(columns),
     }
     return re.sub(r"\{\{([A-Z_]+)\}\}", lambda match: values[match[1]], template)
@@ -246,6 +331,7 @@ def render_board(root, *, live=False, since=None, until=None, control_token=None
 
 def serve_board(root, port):
     control_token = token_urlsafe(32)
+    queue = BoardQueue(root)
 
     class BoardHandler(BaseHTTPRequestHandler):
         def local_host(self):
@@ -268,17 +354,22 @@ def serve_board(root, port):
             if not self.local_host():
                 self.send_error(403)
                 return
-            if self.path != "/worker-monitors/stop":
+            queue_request = self.path in ("/worker-queue/start", "/worker-queue/resolve", "/worker-queue/merge")
+            if self.path != "/worker-monitors/stop" and not queue_request:
                 self.send_error(404)
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                if not 0 < length <= 4096 or self.headers.get_content_type() != "application/x-www-form-urlencoded":
+                limit = 16384 if queue_request else 4096
+                if not 0 < length <= limit or self.headers.get_content_type() != "application/x-www-form-urlencoded":
                     raise ValueError
-                fields = parse_qs(self.rfile.read(length).decode("ascii"), max_num_fields=4)
+                fields = parse_qs(self.rfile.read(length).decode("ascii"), max_num_fields=103 if queue_request else 4)
                 token = fields["token"][0].encode("ascii")
                 if not compare_digest(token, control_token.encode("ascii")):
                     self.send_error(403)
+                    return
+                if queue_request:
+                    self.update_queue(fields)
                     return
                 identifier = ticket_id(fields["ticket"][0])
                 sequence = int(fields["attempt"][0])
@@ -286,7 +377,7 @@ def serve_board(root, port):
                 if sequence < 1 or not re.fullmatch(r"[0-9a-f]{32}", monitor_id):
                     raise ValueError
             except (KeyError, ValueError, WorkflowError):
-                self.send_error(400, "Invalid monitor stop request")
+                self.send_error(400, "Invalid worker control request")
                 return
             try:
                 handoffs = load_attempts(root, identifier)
@@ -301,13 +392,32 @@ def serve_board(root, port):
                 return
             self.send_content("Stop requested", 202, "text/plain")
 
+        def update_queue(self, fields):
+            try:
+                if self.path == "/worker-queue/start":
+                    queue.start(fields["provider"][0], fields["worker"][0], fields.get("ticket", []))
+                elif self.path == "/worker-queue/merge":
+                    reference = fields["reference"][0].strip()
+                    if not re.fullmatch(r"[0-9a-fA-F]{7,64}", reference):
+                        raise WorkflowError("Enter the merge commit SHA.")
+                    queue.record_merge(fields["revision"][0], reference)
+                else:
+                    action = fields["action"][0]
+                    if action not in ("retry", "skip"):
+                        raise ValueError
+                    queue.resolve(action, fields["revision"][0])
+            except (OSError, WorkflowError) as error:
+                self.send_content(str(error), 409, "text/plain")
+                return
+            self.send_content(render_queue_status(queue, control_token), 202)
+
         def do_GET(self):
             if not self.local_host():
                 self.send_error(403)
                 return
             url = urlsplit(self.path)
             params = parse_qs(url.query)
-            if url.path not in ("/", "/worker-events", "/worker-monitors"):
+            if url.path not in ("/", "/worker-events", "/worker-monitors", "/worker-queue"):
                 self.send_error(404)
                 return
             try:
@@ -328,12 +438,14 @@ def serve_board(root, port):
                         except (OSError, ValueError, WorkflowError):
                             continue
                     content = render_monitors(root, attempts, control_token)
+                elif url.path == "/worker-queue":
+                    content = render_queue_status(queue, control_token)
                 else:
                     dates = {
                         key: date.fromisoformat(params[key][0]) if key in params else None
                         for key in ("since", "until")
                     }
-                    content = render_board(root, live=True, control_token=control_token, **dates)
+                    content = render_board(root, live=True, control_token=control_token, queue=queue, **dates)
                 status = 200
             except (KeyError, ValueError):
                 self.send_error(400, "Invalid Board filter or timeline request")
@@ -343,9 +455,12 @@ def serve_board(root, port):
                 status = 500
             self.send_content(content, status)
 
-    with ThreadingHTTPServer(("127.0.0.1", port), BoardHandler) as server:
+    with monitor_lock(root, "board-server"), ThreadingHTTPServer(("127.0.0.1", port), BoardHandler) as server:
+        queue.restore()
         print(f"Board available at http://127.0.0.1:{server.server_port}", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
+        finally:
+            queue.close()

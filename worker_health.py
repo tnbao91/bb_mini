@@ -57,6 +57,10 @@ def new_runtime():
     }
 
 
+def worktree_setup_failed(runtime):
+    return runtime and runtime.get("phase") == "launch_failed" and runtime.get("worktree_error")
+
+
 def monitor_active(runtime, *, now=None):
     if not runtime or runtime.get("phase") not in ("starting", "running"):
         return False
@@ -208,7 +212,7 @@ def read_output(process, command_state, publish, recorder, check_stop):
                 next_publish = monotonic() + HEARTBEAT_SECONDS
 
 
-def monitor_command(argv, state, save, *, lock_fd, recorder=None, env=None, handoff=None):
+def monitor_command(argv, state, save, *, lock_fd, recorder=None, env=None, handoff=None, cwd=None):
     """Run one caller-selected headless command and return its shell exit status."""
     def publish():
         state["last_heartbeat_at"] = time()
@@ -251,7 +255,7 @@ def monitor_command(argv, state, save, *, lock_fd, recorder=None, env=None, hand
     try:
         with subprocess.Popen(
             argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
-            pass_fds=(lock_fd,), env=env,
+            pass_fds=(lock_fd,), env=env, cwd=cwd,
         ) as process:
             if interrupted_by is not None:
                 forward_signal(interrupted_by, None)
@@ -295,6 +299,8 @@ TERMINAL_HEALTH = {
 def health_notices(attempt, runtime, *, now=None):
     now = time() if now is None else now
     if runtime and runtime.get("phase") in TERMINAL_HEALTH:
+        if runtime.get("worktree_error"):
+            return [("Worker worktree issue", runtime["worktree_error"])]
         if runtime["phase"] == "exited" and attempt.get("result") is not None:
             return []
         return [TERMINAL_HEALTH[runtime["phase"]]]

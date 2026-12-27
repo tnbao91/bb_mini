@@ -1,6 +1,6 @@
 # bb_mini
 
-A local workflow for coding agents. Track work in Markdown tickets, keep a handoff for each worker attempt, and follow progress on a live board. Use the same `bb` command from your terminal or an AI session with terminal access.
+A local workflow for coordinating coding agents. Track tickets and handoffs in Markdown, run workers in separate Git worktrees, and review progress on a live Board.
 
 ## Installation
 
@@ -21,11 +21,11 @@ Open a new Codex, Claude Code, or Antigravity session from the project root to u
   --description "Check a save before loading it." \
   --acceptance "An invalid save leaves the active game intact."
 ./.bb/bb run T-1 worker-1 -- codex exec --json \
-  'Read .bb/AI.md, "$BB_TICKET_PATH" and "$BB_HANDOFF_PATH". Complete the work, run its checks, and submit the verdict with bb report.'
+  'Read the guide, ticket, and handoff at BB_GUIDE_PATH, BB_TICKET_PATH, and BB_HANDOFF_PATH. Work in BB_WORKTREE_PATH, run the checks, and submit the verdict with BB_CLI_PATH report.'
 ./.bb/bb serve
 ```
 
-Open the [local board](http://127.0.0.1:8765). The board refreshes every 60 seconds while the tab is visible. Use **Worker monitors** to check which workers are monitored or stop a running worker.
+Open the [local Board](http://127.0.0.1:8765) to monitor workers or queue tickets. The queue survives a Board restart and waits for a verified merge and cleanup before starting the next ticket. [Board guide](docs/board.md#ticket-queue)
 
 ## Documentation
 
@@ -33,8 +33,8 @@ Open the [local board](http://127.0.0.1:8765). The board refreshes every 60 seco
 | --- | --- |
 | [Installation and updates](docs/installation.md) | Install, update, back up tool files, and use another project path |
 | [Tickets and handoffs](docs/tickets.md) | Create tickets, assign workers, record results, review, and close after merge |
-| [Worker monitoring](docs/worker-monitor.md) | Run headless workers and interpret runtime notices |
-| [Board](docs/board.md) | Start the live board, refresh data, export a snapshot, and run the example |
+| [Worker monitoring](docs/worker-monitor.md) | Run workers in isolated Git worktrees and understand telemetry and token usage |
+| [Board](docs/board.md) | Monitor workers, manage the persistent ticket queue, and export snapshots |
 | [Model catalog](docs/model-sync.md) | Sync Claude Code, Codex, and Antigravity model and effort options |
 | [AI session guide](AI.md) | Ask an AI session with terminal access to run workflow commands |
 

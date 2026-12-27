@@ -7,11 +7,16 @@ import json
 import os
 from pathlib import Path
 import sys
+from time import time
 
-from worker_health import monitor_command, new_runtime, read_runtime, runtime_path
+from worker_health import monitor_command, new_runtime, read_runtime, runtime_path, worktree_setup_failed
 from worker_telemetry import flush_recording, start_recording
 from workflow_board import render_board, serve_board
+from workflow_github import verify_github_pr
 from workflow_install import init_project, update_project
+from workflow_worktree import (
+    clean_merged_worktrees, prepare_worktree, project_git, resolve_commit, verify_merge, verify_worktree,
+)
 from workflow_store import (
     HANDOFF_FILE, ROOT, RESULT_STATES, WorkflowError, atomic_write, attempt_path, load_attempts,
     load_ticket, monitor_lock, ticket_id, ticket_path, ticket_state, timestamp,
@@ -86,6 +91,8 @@ def start_attempt(root, args):
         "reference": None,
         "blocker": None,
     }
+    if getattr(args, "dispatch_id", None):
+        data["queue_dispatch"] = args.dispatch_id
     path = attempt_path(root, args.ticket, sequence)
     body = f"# {args.ticket} Handoff {path.stem}\n\n"
     body += f"[Read the ticket](../../tickets/{args.ticket}.md)"
@@ -126,14 +133,17 @@ def validate_result(args):
 def finish_attempt(root, args, *, reported_by_worker=False):
     attempt, body = active_attempt(root, args.ticket, args.attempt)
     validate_result(args)
+    if attempt.get("worktree") and args.branch and args.branch != attempt["branch"]:
+        raise WorkflowError(f"Attempt {args.attempt} ran on branch {attempt['branch']}.")
     attempt.update(
         finished_at=timestamp(), result=args.result, summary=args.summary,
-        checks=args.check, reference=args.reference, blocker=args.blocker,
+        checks=args.check, reference=args.reference, blocker=args.blocker, evidence=args.evidence,
         branch=args.branch or attempt.get("branch"),
     )
     body += f"\n\n## Result\n\n**{args.result}**\n\n{args.summary}"
     if reported_by_worker:
         attempt["result_source"] = "worker"
+        attempt["worker_head"] = args.worker_head
         body += "\n\nSubmitted by the monitored worker."
     body += list_section("Checks Run", args.check)
     body += list_section("Branch", [attempt["branch"]] if attempt["branch"] else [])
@@ -166,7 +176,9 @@ def report_worker_result(args):
         raise WorkflowError("Invalid worker handoff context.")
     validate_result(args)
     with write_lock(root):
-        active_attempt(root, identifier, attempt)
+        active, _ = active_attempt(root, identifier, attempt)
+        if active.get("worktree") and args.branch and args.branch != active["branch"]:
+            raise WorkflowError(f"Attempt {attempt} runs on branch {active['branch']}.")
         try:
             runtime = read_runtime(handoff)
         except ValueError as error:
@@ -178,7 +190,7 @@ def report_worker_result(args):
     print(f"Submitted {args.result} for {identifier} H-{attempt}. The monitor records it after exit.")
 
 
-def apply_worker_result(root, ticket, attempt, handoff):
+def apply_worker_result(root, ticket, attempt, handoff, *, worker_head):
     path = worker_result_path(handoff)
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
@@ -196,7 +208,8 @@ def apply_worker_result(root, ticket, attempt, handoff):
     for key in ("check", "evidence"):
         if not isinstance(payload[key], list) or not all(isinstance(text, str) and text.strip() for text in payload[key]):
             raise WorkflowError(f"Invalid worker result field {key}.")
-    finish_attempt(root, argparse.Namespace(ticket=ticket, attempt=attempt, **payload), reported_by_worker=True)
+    result = argparse.Namespace(ticket=ticket, attempt=attempt, worker_head=worker_head, **payload)
+    finish_attempt(root, result, reported_by_worker=True)
 
 
 def request_changes(root, args):
@@ -215,21 +228,64 @@ def request_changes(root, args):
 
 
 def mark_done(root, args):
-    ticket, body = load_ticket(root, args.ticket)
-    if ticket.get("merge"):
-        raise WorkflowError(f"Ticket {args.ticket} is already done.")
-    attempts = load_attempts(root, args.ticket)
-    tickets = {identifier: load_ticket(root, identifier)[0] for identifier in ticket.get("dependencies", [])}
-    if ticket_state(ticket, attempts, tickets) != "In Review":
-        raise WorkflowError(f"Ticket {args.ticket} needs a passing attempt before it can be marked done.")
-    ticket["merge"] = {
-        "reference": args.merge_ref,
-        "attempt": attempts[-1][0]["attempt"],
-        "recorded_at": timestamp(),
-    }
-    body += f"\n\n## Merge\n\n{args.merge_ref}"
-    write_record(ticket_path(root, args.ticket), ticket, body)
-    print(f"Marked {args.ticket} done.")
+    path = ticket_path(root, args.ticket)
+    with monitor_lock(root, args.ticket):
+        with write_lock(root):
+            ticket, body = load_ticket(root, args.ticket)
+            attempts = load_attempts(root, args.ticket)
+        merge = ticket.get("merge")
+        managed = [attempt for attempt in attempts if attempt[0].get("worktree")]
+        if merge:
+            if args.attempt is not None and merge["attempt"] != args.attempt:
+                raise WorkflowError("The merged handoff has changed.")
+            if merge.get("cleanup") not in ("pending", "blocked", "complete"):
+                raise WorkflowError(f"Ticket {args.ticket} is already done.")
+            project, env = project_git(root)
+            if resolve_commit(project, env, args.merge_ref) != merge["commit"]:
+                raise WorkflowError("Use the recorded merge commit to retry cleanup.")
+            if merge["cleanup"] == "complete":
+                print(f"Ticket {args.ticket} is done and cleanup is complete.")
+                return
+        else:
+            tickets = {identifier: load_ticket(root, identifier)[0] for identifier in ticket.get("dependencies", [])}
+            if ticket_state(ticket, attempts, tickets) != "In Review":
+                raise WorkflowError(f"Ticket {args.ticket} needs a passing attempt before it can be marked done.")
+            latest = attempts[-1][0]
+            if args.attempt is not None and latest["attempt"] != args.attempt:
+                raise WorkflowError("The reviewed handoff has changed.")
+            merge = {"reference": args.merge_ref, "attempt": latest["attempt"], "recorded_at": timestamp()}
+            if managed:
+                if not latest.get("worktree"):
+                    raise WorkflowError("The passing handoff must identify the worker checkout to verify this merge.")
+                project, env = project_git(root)
+                reviewed_head = latest.get("worker_head") or resolve_commit(
+                    project, env, f"refs/heads/{latest['branch']}",
+                )
+                commit = verify_merge(project, env, latest, args.merge_ref)
+                github = verify_github_pr(project, env, latest, reviewed_head, commit)
+                merge.update(commit=commit, worker_head=reviewed_head, cleanup="pending")
+                if github:
+                    merge["github"] = github
+            with write_lock(root):
+                if load_ticket(root, args.ticket) != (ticket, body) or load_attempts(root, args.ticket) != attempts:
+                    raise WorkflowError("The reviewed ticket changed during merge verification. Try again.")
+                ticket["merge"] = merge
+                body += f"\n\n## Merge\n\n{args.merge_ref}"
+                write_record(path, ticket, body)
+            print(f"Marked {args.ticket} done.", flush=True)
+        if managed:
+            try:
+                clean_merged_worktrees(root, project, env, managed, merge["commit"], merge["worker_head"])
+            except (OSError, WorkflowError) as error:
+                merge.update(cleanup="blocked", cleanup_error=str(error))
+                with write_lock(root):
+                    write_record(path, ticket, body)
+                raise WorkflowError(f"Merge recorded. Cleanup blocked: {error}") from error
+            merge["cleanup"] = "complete"
+            merge.pop("cleanup_error", None)
+            with write_lock(root):
+                write_record(path, ticket, body)
+            print(f"Cleaned worker branches and worktrees for {args.ticket}.")
 
 
 def monitor_attempt(root, args, *, assign=False):
@@ -251,22 +307,47 @@ def monitor_attempt(root, args, *, assign=False):
             attempt = latest["attempt"]
             handoff = attempt_path(root, args.ticket, attempt)
             runtime = runtime_path(handoff)
-            if runtime.exists():
+            try:
+                existing_runtime = read_runtime(handoff)
+            except ValueError as error:
+                raise WorkflowError(f"Invalid monitor record for {args.ticket} attempt {attempt}.") from error
+            if existing_runtime is not None and not worktree_setup_failed(existing_runtime):
                 raise WorkflowError(f"Attempt {attempt} already has a monitor record. Use a new attempt to rerun.")
             state = new_runtime()
+            if args.dispatch_id and not assign:
+                latest, body = active_attempt(root, args.ticket, attempt)
+                latest["queue_dispatch"] = args.dispatch_id
+                write_record(handoff, latest, body)
+            try:
+                project, worktree, branch, worker_env, base_ref = prepare_worktree(root, latest, args.base_commit)
+            except (OSError, WorkflowError) as error:
+                state.update(phase="launch_failed", finished_at=time(), worktree_error=str(error))
+                save(state)
+                raise
+            latest, body = active_attempt(root, args.ticket, attempt)
+            latest.update(branch=branch, worktree=worktree.relative_to(root).as_posix(), base_ref=base_ref)
+            write_record(handoff, latest, body)
             save(state)
-        recorder = start_recording(root, latest, args.argv, state)
+        recorder = start_recording(root, latest, args.argv, state, workspace=worktree)
         env = {
-            **os.environ, "BB_CLI_PATH": str(ROOT / "bb"),
+            **worker_env, "BB_CLI_PATH": str(ROOT / "bb"), "BB_GUIDE_PATH": str(ROOT / "AI.md"),
             "BB_TICKET_PATH": str(ticket_path(root, args.ticket)), "BB_HANDOFF_PATH": str(handoff),
+            "BB_WORKTREE_PATH": str(worktree), "BB_WORKER_BRANCH": branch,
         }
         try:
             status = monitor_command(
-                args.argv, state, save, lock_fd=lock_fd, recorder=recorder, env=env, handoff=handoff,
+                args.argv, state, save, lock_fd=lock_fd, recorder=recorder, env=env, handoff=handoff, cwd=worktree,
             )
             try:
+                verify_worktree(project, worktree, branch, worker_env)
+                worker_head = resolve_commit(worktree, worker_env, "HEAD")
+            except (OSError, WorkflowError) as error:
+                state.update(phase="failed", worktree_error=str(error))
+                save(state)
+                raise
+            try:
                 with write_lock(root):
-                    apply_worker_result(root, args.ticket, attempt, handoff)
+                    apply_worker_result(root, args.ticket, attempt, handoff, worker_head=worker_head)
             except (OSError, ValueError, WorkflowError) as error:
                 print(f"Worker result not applied: {error}. Review {worker_result_path(handoff)}.", file=sys.stderr)
                 return status or 1
@@ -340,11 +421,15 @@ def main():
         usage="%(prog)s [assignment options] TICKET WORKER -- COMMAND [ARGS ...]",
     )
     assignment_options(run)
+    run.add_argument("--base-commit", type=nonempty, help="Start from this commit or require it on a selected branch.")
+    run.add_argument("--dispatch-id", help=argparse.SUPPRESS)
     run.add_argument("ticket")
     run.add_argument("worker", type=nonempty)
     run.add_argument("argv", nargs=argparse.REMAINDER, metavar="-- COMMAND")
 
     monitor = commands.add_parser("monitor", help="Run and monitor one headless worker command.")
+    monitor.add_argument("--base-commit", type=nonempty, help="Start from this commit or require it on the assigned branch.")
+    monitor.add_argument("--dispatch-id", help=argparse.SUPPRESS)
     monitor.add_argument("ticket")
     monitor.add_argument("attempt", type=int)
     monitor.add_argument("argv", nargs=argparse.REMAINDER, metavar="-- COMMAND")
@@ -367,6 +452,7 @@ def main():
     done = commands.add_parser("done", help="Record that a reviewed ticket has been merged.")
     done.add_argument("ticket")
     done.add_argument("--merge-ref", required=True, type=nonempty)
+    done.add_argument("--attempt", type=int, help="Require the exact reviewed handoff.")
 
     board = commands.add_parser("board", help="Export a standalone HTML board.")
     board.add_argument("--output", type=Path, help="Destination. Defaults to board.html under the workflow root.")
@@ -377,13 +463,16 @@ def main():
     root = args.root.resolve()
     actions = {
         "new": create_ticket, "start": start_attempt, "finish": finish_attempt,
-        "request-changes": request_changes, "done": mark_done,
+        "request-changes": request_changes,
     }
     try:
         if args.command in actions:
             ticket_id(args.ticket)
             with write_lock(root):
                 actions[args.command](root, args)
+        elif args.command == "done":
+            ticket_id(args.ticket)
+            mark_done(root, args)
         elif args.command == "init":
             init_project(args.project)
         elif args.command == "update":

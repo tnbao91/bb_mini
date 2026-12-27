@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import fcntl
 import json
+import os
 from pathlib import Path
 import re
 import tempfile
@@ -40,7 +41,7 @@ def read_record(path):
     return data, body
 
 
-def atomic_write(path, content, *, mode=0o644):
+def atomic_write(path, content, *, mode=0o644, durable=False):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
     try:
@@ -49,11 +50,20 @@ def atomic_write(path, content, *, mode=0o644):
         ) as output:
             temporary = Path(output.name)
             output.write(content)
+            if durable:
+                output.flush()
+                os.fsync(output.fileno())
         if path.exists():
             temporary.chmod(path.stat().st_mode & 0o777)
         else:
             temporary.chmod(mode)
         temporary.replace(path)
+        if durable:
+            directory_fd = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
@@ -73,14 +83,14 @@ def write_lock(root):
 
 
 @contextmanager
-def monitor_lock(root, identifier):
+def monitor_lock(root, identifier, *, blocking=False):
     directory = root / ".monitor-locks"
     ignore = directory / ".gitignore"
     if not ignore.exists():
         atomic_write(ignore, "*\n")
     with (directory / f"{identifier}.lock").open("a", encoding="utf-8") as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(lock, fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise WorkflowError(f"Ticket {identifier} still has a worker monitor or process running.") from error
         yield lock.fileno()

@@ -180,14 +180,14 @@ def launch_options(argv, cli, handoff):
 
 
 class Recorder:
-    def __init__(self, connection, run_id, cli, directory, requested_model, prices):
+    def __init__(self, connection, run_id, cli, directory, requested_model, prices, workspace):
         self.connection = connection
         self.run_id = run_id
         self.cli = cli
         self.directory = directory
         self.requested_model = requested_model
         self.prices = prices
-        self.workspace = Path.cwd().resolve()
+        self.workspace = workspace
         self.models = set()
         self.efforts = set()
         self.events = []
@@ -199,7 +199,7 @@ class Recorder:
         self.tool_calls = {}
 
     @classmethod
-    def start(cls, root, handoff, argv, state):
+    def start(cls, root, handoff, argv, state, workspace):
         path = database_path(root)
         path.parent.mkdir(mode=0o700, exist_ok=True)
         if not (path.parent / ".gitignore").exists():
@@ -219,7 +219,7 @@ class Recorder:
                     (handoff["ticket_id"], handoff["attempt"], state["started_at"], state["phase"], cli,
                      PROVIDERS.get(cli) or handoff.get("provider"), model, effort),
                 )
-            return cls(connection, row.lastrowid, cli, path.parent, model, load_prices(root, cli))
+            return cls(connection, row.lastrowid, cli, path.parent, model, load_prices(root, cli), workspace)
         except BaseException:
             connection.close()
             raise
@@ -385,9 +385,9 @@ class Recorder:
         self.events.clear()
 
 
-def start_recording(root, handoff, argv, state):
+def start_recording(root, handoff, argv, state, *, workspace):
     try:
-        return Recorder.start(root, handoff, argv, state)
+        return Recorder.start(root, handoff, argv, state, workspace)
     except (OSError, sqlite3.Error) as error:
         print(f"Worker telemetry unavailable: {error}", file=sys.stderr)
         state["telemetry_error"] = True

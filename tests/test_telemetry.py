@@ -17,6 +17,13 @@ class TelemetryTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
+        self.run_cli_git("init", "-q")
+        self.run_cli_git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                         "commit", "--allow-empty", "-qm", "Initial commit")
+
+    def run_cli_git(self, *args):
+        result = subprocess.run(["git", "-C", self.root, *args], text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def command(self, *args):
         return [CLI, "--root", self.root, *args]
@@ -82,7 +89,7 @@ class TelemetryTests(unittest.TestCase):
         self.run_cli("finish", "T-1", "--attempt", "1", "--result", "FAIL", "--summary", "Check failed")
         self.run_cli("finish", "T-2", "--attempt", "1", "--result", "PASS", "--summary", "Verified",
                      "--check", "Test passed", "--reference", "commit")
-        self.run_cli("done", "T-2", "--merge-ref", "commit")
+        self.run_cli("done", "T-2", "--merge-ref", "HEAD")
         rows = self.runs()
         codex_run, codex_usage = rows["T-1"]
         self.assertEqual(codex_run["phase"], "exited")

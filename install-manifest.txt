@@ -14,6 +14,9 @@ worker_health.py
 worker_telemetry.py
 workflow.py
 workflow_board.py
+workflow_github.py
 workflow_install.py
+workflow_queue.py
 workflow_store.py
 workflow_telemetry_view.py
+workflow_worktree.py

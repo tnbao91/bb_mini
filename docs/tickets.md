@@ -27,7 +27,7 @@ The verification plan, allowed files, and attachment paths guide the worker. The
 
 ```sh
 ./.bb/bb assign T-1 worker-1 \
-  --provider codex --model gpt-6.3-astra --effort high \
+  --provider codex --model MODEL_ID --effort high \
   --branch ticket/T-1 --note "Run the save-file tests."
 ```
 
@@ -35,7 +35,7 @@ The verification plan, allowed files, and attachment paths guide the worker. The
 
 Handoff IDs are scoped to their ticket. The `H-` prefix identifies the file as a handoff. The number is its attempt without leading zeros, such as `H-1.md`, `H-2.md`, or `H-10.md`. Pass the numeric value in commands that take an attempt number.
 
-A ticket allows one active attempt at a time. An assignment records model and effort as metadata. The CLI flags used to [launch the worker](worker-monitor.md) control the actual run.
+A ticket allows one active attempt at a time. An assignment records model and effort as metadata. Use the [model catalog](model-sync.md) to choose a model ID and pass its flags when you [launch the worker](worker-monitor.md). Set `--branch` to select the branch for the attempt's [worktree](worker-monitor.md#worker-worktrees).
 
 ## Record a result
 
@@ -43,7 +43,7 @@ A ticket allows one active attempt at a time. An assignment records model and ef
 ./.bb/bb result T-1 1 PASS \
   --summary "An invalid save leaves the active game intact." \
   --check "Save-file tests passed." \
-  --reference "PR #12"
+  --reference "https://github.com/OWNER/REPO/pull/12"
 ```
 
 `result` is a shortcut for `finish T-1 --attempt 1 --result PASS`. Use the active attempt number. Every result needs a summary.
@@ -69,13 +69,17 @@ To return a passing handoff for changes:
 
 The attempt keeps its original result and the ticket moves to Needs Work. After a failed or blocked attempt or requested changes, use `assign` again when work can resume. The new handoff links to the previous one.
 
-After reviewing and merging the change in your Git workflow, record the reference:
+After reviewing and merging the change in your Git workflow, fetch the target branch if necessary, then record the merge commit:
 
 ```sh
-./.bb/bb done T-1 --merge-ref "PR #12 merged"
+./.bb/bb done T-1 --merge-ref MERGE_COMMIT_SHA
 ```
 
-This marks an In Review ticket done. bb_mini records the reference locally.
+For a monitored ticket, bb_mini verifies the worker's reviewed changes against a commit on the integration branch or its fetched upstream. It records **Done**, retains handoffs and telemetry, archives attached files from a clean worker checkout, and removes the ticket's clean, verified local worktrees and branches. Exact squash merges can also be verified. A worktree with local changes, untracked or ignored files, or unmerged branch commits stays in place. After preserving those files or commits, repeat the command with the same merge SHA to retry cleanup. A queued ticket holds its position until cleanup succeeds.
+
+Handoffs without a managed worker worktree can record a descriptive merge reference.
+
+For a GitHub.com integration remote, include the full pull request URL in the worker's passing report. When recording the merge, bb_mini uses an authenticated GitHub CLI (`gh`) to match the PR repository, branches, reviewed head, and merge SHA. It reads check runs and commit statuses for the exact reviewed SHA and requires at least one successful result. Pending, failed, or canceled results block cleanup. The ticket retains the verified PR, review decision when available, and CI outcomes. Git projects without a GitHub integration remote use local Git merge verification.
 
 ## File format
 
