@@ -17,9 +17,11 @@ from workflow_store import (
 )
 from workflow_telemetry_view import (
     evidence_link, load_telemetry, render_comparison, render_run, render_ticket_totals, render_timeline,
+    ticket_label,
 )
 
 BOARD_REFRESH_SECONDS = 60
+STATE_STYLES = {state: state.lower().replace(" ", "-") for state in STATES}
 
 
 def html_text(value):
@@ -61,20 +63,21 @@ def render_monitors(root, attempts, control_token=None):
                     )
         except (OSError, ValueError, KeyError, TypeError):
             label = "Monitoring data unavailable"
-        if attempt["result"] is not None:
+        if attempt["result"] is not None and priority != 0:
             priority = 2
         identifier = html_text(identifier)
+        group = ("live", "attention", "ended")[priority]
         rows.append((priority,
-            f"<tr><td>{html_text(attempt['worker'])}</td>"
+            f"<tr data-monitor-group='{group}'><th scope='row'>{html_text(attempt['worker'])}</th>"
             f"<td><a href='#attempt-{identifier}-{sequence}'>{identifier} H-{sequence}</a></td>"
-            f"<td>{label}</td><td>{control}</td></tr>"
+            f"<td><span class='badge monitor-{group}'>{label}</span></td><td>{control}</td></tr>"
         ))
     if not rows:
         return "<p>No worker handoffs yet.</p>"
     rows.sort(key=lambda row: row[0])
     return (
-        "<div class='worker-table'><table><thead><tr><th>Worker</th><th>Handoff</th>"
-        "<th>Monitor status</th><th>Action</th></tr></thead><tbody>"
+        "<div class='worker-table'><table><thead><tr><th scope='col'>Worker</th><th scope='col'>Handoff</th>"
+        "<th scope='col'>Monitor status</th><th scope='col'>Action</th></tr></thead><tbody>"
         + "".join(row for _, row in rows) + "</tbody></table></div>"
     )
 
@@ -91,7 +94,7 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False):
         if attempt.get("review"):
             result += " · Changes requested"
         worker = html_text(attempt["worker"])
-        summary = f"<p>{html_text(attempt['summary'])}</p>" if attempt.get("summary") else ""
+        summary = f"<p class='attempt-summary'>{html_text(attempt['summary'])}</p>" if attempt.get("summary") else ""
         model = " / ".join(attempt.get(key) or "" for key in ("provider", "model", "effort")).strip(" /")
         model_html = f"<p>{html_text(model)}</p>" if model else ""
         try:
@@ -110,31 +113,51 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False):
             telemetry_html = "<p>Worker telemetry unavailable for this attempt.</p>" if incomplete else ""
         reference = attempt.get("reference")
         evidence = f"<p>Verification reference · {evidence_link(reference)}</p>" if reference else ""
+        checks = "".join(f"<li>{html_text(check)}</li>" for check in attempt.get("checks") or [])
+        checks_html = f"<h4>Verification checks</h4><ul class='checks'>{checks}</ul>" if checks else ""
+        blocker = f"<p class='worker-health'>{html_text(attempt['blocker'])}</p>" if attempt.get("blocker") else ""
         health_html = "".join(
             f"<p class='worker-health'><strong>{html_text(title)}</strong> · {html_text(detail)}</p>"
             for title, detail in notices
         )
-        latest = not history
         history.append(
-            (health_html if latest else "") +
             f"<details class='handoff' id='attempt-{identifier}-{attempt['attempt']}' "
-            f"data-detail='{identifier}-{handoff.stem}'>"
-            f"<summary>Handoff {handoff.stem} · {worker} · {result}</summary>"
-            f"{'' if latest else health_html}{model_html}{summary}{telemetry_html}{evidence}"
-            f"<pre>{html_text(handoff_body.strip())}</pre></details>"
+            f"data-detail='{identifier}-{handoff.stem}'{' open' if not history else ''}>"
+            f"<summary><span>Handoff {handoff.stem} · {worker}</span><span class='badge'>{result}</span></summary>"
+            f"<div class='attempt-body'>{summary}{blocker}{checks_html}{evidence}{health_html}{model_html}{telemetry_html}"
+            f"<details data-detail='{identifier}-{handoff.stem}-record'><summary>Handoff record</summary>"
+            f"<pre>{html_text(handoff_body.strip())}</pre></details></div></details>"
         )
-    waiting_html = f"<p>Waiting for {html_text(', '.join(waiting))}</p>" if waiting else ""
+    latest = attempts[-1][0] if attempts else None
+    blocker = f"Waiting for {', '.join(waiting)}" if waiting else (latest or {}).get("blocker")
+    waiting_html = f"<p class='card-blocker'>{html_text(blocker)}</p>" if blocker else ""
     merge = ticket.get("merge")
     merge_html = f"<p>Merged · {html_text(merge['reference'])}</p>" if merge else ""
     history_html = "".join(history) if history else "<p>No handoffs yet.</p>"
-    tags = " · ".join(html_text(ticket[key]) for key in ("type", "difficulty") if ticket.get(key))
-    tags_html = f"<p>{tags}</p>" if tags else ""
+    tags = "".join(f"<span class='badge'>{html_text(ticket[key])}</span>"
+                   for key in ("type", "difficulty") if ticket.get(key))
+    current = (
+        f"H-{latest['attempt']} · {html_text(latest['worker'])}" if latest is not None else "No handoff"
+    )
+    tone = STATE_STYLES[state]
+    title = html_text(ticket["title"])
     return state, (
-        f"<article><div class='ticket-id'>{identifier}</div><h3>{html_text(ticket['title'])}</h3>"
-        f"{tags_html}{render_ticket_totals(ticket_runs, attempts)}"
-        f"{waiting_html}{merge_html}<details data-detail='{identifier}-ticket'>"
-        f"<summary>Ticket details</summary><pre>{html_text(body.strip())}</pre>"
-        f"</details><div class='history'>{history_html}</div></article>"
+        f"<article class='ticket-card {tone}' data-ticket='{identifier}' data-state='{tone}' "
+        f"data-type='{html_text(ticket_label(ticket, 'type'))}' "
+        f"data-search='{title} {identifier} {html_text((latest or {}).get('worker', ''))}'>"
+        f"<div class='card-main'><div class='card-top'><span class='ticket-id'>{identifier}</span>"
+        f"<span class='badge card-state'>{state}</span></div>"
+        f"<h3><a href='#ticket-{identifier}'>{title}</a></h3>"
+        f"{waiting_html}<div class='card-tags'>{tags}</div>"
+        f"<div class='card-foot'><span>{current}</span><a href='#ticket-{identifier}' "
+        f"aria-label='Open {identifier}'>↗</a></div></div>"
+        f"<details class='ticket-record' id='ticket-{identifier}' data-detail='{identifier}-ticket'>"
+        f"<summary>Ticket details</summary><div class='ticket-content'>"
+        f"<div class='ticket-overview'>{merge_html}{render_ticket_totals(ticket_runs, attempts)}"
+        f"<details data-detail='{identifier}-description'><summary>Ticket record</summary>"
+        f"<pre>{html_text(body.strip())}</pre></details></div>"
+        f"<h3 class='detail-heading'>Handoffs</h3><div class='history'>{history_html}</div>"
+        f"</div></details></article>"
     )
 
 
@@ -160,6 +183,7 @@ def render_board(root, *, live=False, since=None, until=None, control_token=None
         runs = {}
         telemetry_unavailable = True
     groups = {state: [] for state in STATES}
+    types = set()
     for identifier, handoffs in attempts.items():
         ticket, body = records[identifier]
         try:
@@ -168,29 +192,49 @@ def render_board(root, *, live=False, since=None, until=None, control_token=None
             skipped.append(identifier)
             continue
         groups[state].append(card)
+        types.add(ticket_label(ticket, "type"))
 
     columns = []
     for state, cards in groups.items():
-        slug = state.lower().replace(" ", "-")
+        slug = STATE_STYLES[state]
         content = "".join(cards) if cards else ""
         columns.append(
-            f"<section class='column {slug}'><h2>{state} <span>{len(cards)}</span></h2>{content}</section>"
+            f"<section class='column {slug}' data-lane='{slug}'>"
+            f"<h2>{state} <span>{len(cards)}</span></h2><div class='lane-cards'>{content}</div>"
+            "<p class='lane-empty'>No tickets</p></section>"
         )
     empty = "" if tickets else "No tickets yet. Create a ticket to add it to the board."
     if skipped:
         empty = f"Could not read the ticket or handoffs for {', '.join(skipped)}. Check the Markdown records."
     mode = (
-        '<button id="refresh-board" type="button">Refresh board</button>'
+        '<button id="refresh-board" type="button"><span aria-hidden="true">↻</span> Refresh</button>'
         if live else ""
     )
     template = (ROOT / "board_template.html").read_text(encoding="utf-8")
     comparison = render_comparison(
         tickets, attempts, runs, unavailable=telemetry_unavailable, live=live, since=since, until=until,
     )
+    metrics = (
+        ("open", sum(map(len, groups.values())) - len(groups["Done"]), "Open tickets"),
+        ("in-progress", len(groups["In Progress"]), "In progress"),
+        ("in-review", len(groups["In Review"]), "Awaiting review"),
+        ("blocked", len(groups["Blocked"]), "Blocked"),
+    )
     values = {
         "UPDATED": timestamp(),
         "MODE": mode,
-        "SCHEDULE": f" · Auto-refresh every {BOARD_REFRESH_SECONDS} seconds" if live else "",
+        "MODE_LABEL": "Live board" if live else "Snapshot",
+        "MODE_CLASS": "live" if live else "snapshot",
+        "PROJECT": html_text(root.parent.name if root.name == ".bb" else root.name),
+        "METRICS": "".join(
+            f"<button class='metric {key}' type='button' data-focus-status='{key}' aria-pressed='false'>"
+            f"<span>{label}</span><strong>{count}</strong><span class='metric-arrow' aria-hidden='true'>↗</span>"
+            "</button>" for key, count, label in metrics
+        ),
+        "STATUS_OPTIONS": "".join(
+            f"<option value='{STATE_STYLES[state]}'>{state}</option>" for state in STATES
+        ),
+        "TYPE_OPTIONS": "".join(f"<option>{html_text(kind)}</option>" for kind in sorted(types)),
         "REFRESH_INTERVAL_MS": str(BOARD_REFRESH_SECONDS * 1000),
         "EMPTY": empty,
         "COMPARISON": comparison,

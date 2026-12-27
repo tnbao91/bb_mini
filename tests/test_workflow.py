@@ -226,7 +226,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("Merged · commit", html)
         for name in ("T-2", "T-3"):
             self.assertIn(name, html)
-            self.assertNotIn(f"<h3>Ticket {name}</h3>", html)
+            self.assertNotIn(f"data-ticket='{name}'", html)
 
     def test_invalid_model_catalog_is_reported_and_preserved(self):
         output = self.project / "provider_models.json"

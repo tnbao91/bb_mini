@@ -3,230 +3,655 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Ticket Board</title>
+<title>{{PROJECT}} · Ticket Board</title>
 <style>
   :root {
-    color-scheme: dark;
-    font-family: Inter, ui-sans-serif, system-ui, sans-serif;
-    color: #e8edf6;
-    background: #0e131b;
-    --muted: #a4b1c3;
-    --column: #151d29;
-    --surface: #1c2635;
-    --inset: #111923;
-    --line: #344358;
-    --control-line: #63758f;
-    --focus: #89baff;
-    --warning-surface: #33261a;
-    --warning-text: #f7cf8d;
+    color-scheme: light;
+    font-family: "Avenir Next", "Segoe UI", system-ui, sans-serif;
+    color: #172824;
+    background: #f2f5f1;
+    --ink: #172824;
+    --muted: #536760;
+    --line: #d7e1db;
+    --surface: #fff;
+    --soft: #f5f8f5;
+    --accent: #185e48;
+    --lanes: #eaf0eb;
+    --shadow: 0 1px 2px #182d2110, 0 4px 12px #1729210b;
   }
-  * { box-sizing: border-box; }
+
+  *, *::before, *::after { box-sizing: border-box; }
   body { margin: 0; }
-  main { max-width: 1640px; margin: 0 auto; padding: clamp(20px, 4vw, 60px); }
-  header { display: flex; justify-content: space-between; gap: 20px; align-items: center; margin-bottom: 26px; }
-  h1 { margin: 0; font-size: clamp(28px, 4vw, 44px); letter-spacing: -.05em; line-height: 1.05; }
-  header p, .empty { color: var(--muted); font-size: 14px; }
-  .empty:empty { display: none; }
-  button { color: inherit; background: var(--surface); border: 1px solid var(--control-line); border-radius: 8px; padding: 10px 14px; cursor: pointer; font: inherit; flex-shrink: 0; }
-  button:hover { background: #27364b; }
-  .board { display: grid; grid-template-columns: repeat(6, minmax(195px, 1fr)); gap: 12px; overflow-x: auto; padding: 0 0 16px; align-items: stretch; }
-  .column { min-width: 0; min-height: 155px; padding: 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--column); }
-  .column h2 { margin: 0 0 14px; font-size: 14px; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 24px; }
-  .column h2 span { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
-  .in-progress { border-top: 3px solid #6aabf4; }
-  .in-review { border-top: 3px solid #b49aed; }
-  .needs-work { border-top: 3px solid #e0ac63; }
-  .blocked { border-top: 3px solid #ed8d95; }
-  .done { border-top: 3px solid #70c7a1; }
-  article { background: var(--surface); border: 1px solid var(--line); border-radius: 9px; padding: 12px; margin-bottom: 10px; overflow-wrap: anywhere; }
-  article:last-child { margin-bottom: 0; }
-  .ticket-id { font-size: 12px; color: var(--muted); font-weight: 650; }
-  h3 { margin: 4px 0 11px; font-size: 16px; line-height: 1.3; }
-  article p { font-size: 13px; color: var(--muted); }
-  summary { font-size: 13px; line-height: 1.4; cursor: pointer; }
-  .history { border-top: 1px solid var(--line); padding-top: 8px; margin-top: 9px; }
-  .history p { margin: 4px 0; }
-  .history .worker-health { margin: 0 0 8px; padding: 7px 8px; background: var(--warning-surface); color: var(--warning-text); border-radius: 6px; line-height: 1.4; }
-  .handoff + .handoff { margin-top: 7px; }
-  a { color: var(--focus); }
-  #worker-monitors, #worker-telemetry:not(:empty) { background: var(--column); border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin-bottom: 16px; }
-  #worker-monitors h2 { margin: 0 0 8px; font-size: 16px; }
-  #worker-monitors p { font-size: 13px; color: var(--muted); margin: 8px 0 0; }
-  #monitor-status:empty { display: none; }
-  #monitor-rows button { font-size: 12px; padding: 5px 8px; color: var(--warning-text); }
-  #monitor-rows button:disabled { cursor: wait; opacity: .6; }
-  #worker-telemetry p, .worker-filters { font-size: 13px; }
-  .worker-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 8px 0; }
-  .worker-filters input, .worker-filters select { font: inherit; padding: 6px; color: inherit; background: var(--inset); border: 1px solid var(--control-line); border-radius: 5px; }
+  [hidden] { display: none !important; }
+  h1, h2, h3, h4, p { margin: 0; }
+  a { color: var(--accent); text-underline-offset: .2em; }
+  button, input, select { font: inherit; }
+  button, select { cursor: pointer; }
+  button, input, select { color: var(--ink); }
+  button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible,
+  [tabindex="0"]:focus-visible { outline: 3px solid #3a9276; outline-offset: 3px; }
+  button:disabled { cursor: wait; opacity: .65; }
+  .shell { max-width: 1540px; margin-inline: auto; padding-inline: clamp(16px, 3.2vw, 50px); }
+  .skip { position: absolute; z-index: 10; left: 12px; top: -100px; padding: 10px; background: white; }
+  .skip:focus { top: 12px; }
+
+  .masthead {
+    color: #f0f7f2;
+    background:
+      radial-gradient(ellipse at 88% 100%, #235540b5, transparent 60%),
+      linear-gradient(160deg, #112a24, #15362b);
+    border-bottom: 1px solid #254637;
+  }
+  .identity { display: flex; align-items: center; gap: 12px; padding-block: 22px 36px; }
+  .mark {
+    display: grid; place-items: center; width: 38px; height: 38px; flex: none;
+    border-radius: 11px; background: #c9efcc; color: #173b2d;
+    font-size: 18px; font-weight: 800; letter-spacing: -.08em;
+  }
+  .brand { font-size: 15px; font-weight: 750; }
+  .project { color: #b8cec3; font-size: 13px; overflow-wrap: anywhere; }
+  .page-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 18px; padding-bottom: 34px; }
+  h1 { font-size: clamp(36px, 5vw, 56px); font-weight: 760; line-height: .99; letter-spacing: -.06em; }
+  .page-heading p { color: #b8cec3; margin-top: 10px; font-size: 13px; }
+  .board-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .mode {
+    display: inline-flex; align-items: center; gap: 7px; border: 1px solid #638373;
+    padding: 8px 10px; border-radius: 100px; font-size: 12px; white-space: nowrap;
+  }
+  .mode.live::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #a1e8a8; }
+  #refresh-board {
+    display: inline-flex; align-items: center; gap: 7px; background: #f3fbf5; color: #19392d;
+    border: 1px solid transparent; border-radius: 9px; padding: 8px 13px; font-size: 13px; font-weight: 700;
+  }
+  #refresh-board:hover { background: #d8efdb; }
+  #refresh-board span { font-size: 17px; line-height: 1; }
+
+  .navigation { background: var(--surface); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 3; }
+  .navigation .shell { display: flex; gap: clamp(12px, 2vw, 32px); }
+  .navigation a {
+    display: inline-block; padding: 14px 4px 12px; color: var(--muted); text-decoration: none;
+    border-bottom: 3px solid transparent; font-size: 14px; font-weight: 700; white-space: nowrap;
+  }
+  .navigation a:hover, .navigation a[aria-current] { color: var(--accent); }
+  .navigation a[aria-current] { border-color: #40866a; }
+  main { padding-block: 26px 52px; }
+  .pane { scroll-margin-top: 70px; }
+  .pane + .pane { margin-top: 28px; }
+  .enhanced .pane + .pane { margin-top: 0; }
+  .notice { padding: 13px 16px; margin-bottom: 18px; background: #fff4df; border: 1px solid #ebd6aa; border-radius: 10px; color: #624513; }
+  .notice:empty { display: none; }
+
+  .ready { --status-color: #536962; --status-soft: #e2eae5; }
+  .in-progress, .monitor-live { --status-color: #1e684c; --status-soft: #dceee1; }
+  .in-review { --status-color: #694196; --status-soft: #f0e6f9; }
+  .needs-work, .monitor-attention { --status-color: #855012; --status-soft: #f8ead3; }
+  .blocked { --status-color: #982e45; --status-soft: #f8e4e9; }
+  .done, .monitor-ended { --status-color: #365367; --status-soft: #e1eaf1; }
+  .metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 13px; margin-bottom: 28px; }
+  .metric {
+    position: relative; display: grid; gap: 9px; min-width: 0; text-align: left;
+    padding: 16px 17px 14px; background: var(--surface); border: 1px solid var(--line);
+    border-radius: 13px; color: var(--muted); box-shadow: var(--shadow);
+  }
+  .metric > span:first-child { font-size: 13px; font-weight: 680; padding-right: 23px; }
+  .metric strong {
+    color: var(--status-color, var(--ink)); font-size: clamp(28px, 4vw, 41px); line-height: 1;
+    font-weight: 760; font-variant-numeric: tabular-nums; letter-spacing: -.06em;
+  }
+  .metric-arrow {
+    position: absolute; right: 13px; top: 14px; display: grid; place-items: center; width: 23px; height: 23px;
+    border-radius: 6px; font-size: 14px; background: var(--status-soft, var(--soft)); color: var(--status-color, var(--accent));
+  }
+  .metric:hover, .metric[aria-pressed="true"] { border-color: var(--status-color, #4d8d75); }
+  .metric[aria-pressed="true"] { background: var(--status-soft, #e9f5ec); }
+
+  .surface {
+    background: var(--surface); border: 1px solid var(--line);
+    border-radius: 14px; box-shadow: var(--shadow);
+  }
+  .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 15px; }
+  h2 { font-size: 23px; line-height: 1.2; letter-spacing: -.035em; }
+  .section-heading p, .panel-note { color: var(--muted); font-size: 13px; line-height: 1.5; margin-top: 5px; }
+  .toolbar { padding: 11px; margin-bottom: 13px; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .toolbar input, .toolbar select, .worker-filters input, .worker-filters select {
+    border: 1px solid #bacbc2; background: var(--surface); border-radius: 8px; padding: 8px 10px; font-size: 13px; min-height: 36px;
+  }
+  .search { display: flex; position: relative; flex: 1 1 230px; max-width: 480px; }
+  .search input { width: 100%; padding-left: 32px; min-width: 0; }
+  .search::before {
+    content: ""; position: absolute; left: 11px; top: 11px; width: 10px; height: 10px;
+    border: 1.5px solid var(--muted); border-radius: 50%; pointer-events: none;
+  }
+  .search::after {
+    content: ""; position: absolute; left: 20px; top: 20px; width: 5px; height: 1.5px;
+    background: var(--muted); transform: rotate(45deg); pointer-events: none;
+  }
+  .toolbar select { max-width: 185px; }
+  .segmented { display: inline-flex; gap: 3px; padding: 3px; border: 1px solid var(--line); background: var(--soft); border-radius: 9px; }
+  .segmented button { white-space: nowrap; border: 1px solid transparent; border-radius: 6px; background: transparent; padding: 5px 10px; color: var(--muted); font-size: 13px; font-weight: 660; }
+  .segmented button:hover { color: var(--accent); }
+  .segmented button[aria-pressed="true"] { color: var(--accent); border-color: var(--line); background: var(--surface); box-shadow: var(--shadow); }
+  .toolbar .segmented { margin-left: auto; }
+  .text-button { font-size: 13px; font-weight: 670; background: transparent; border: 0; padding: 7px 5px; color: var(--accent); }
+  .empty-message { color: var(--muted); background: var(--surface); border: 1px dashed #b9c9c0; border-radius: 10px; padding: 22px; }
+  .board { display: grid; grid-template-columns: repeat(6, minmax(172px, 1fr)); gap: 10px; overflow-x: auto; padding: 0 0 12px; align-items: start; }
+  .column {
+    min-width: 0; min-height: 134px; background: var(--lanes); border: 1px solid #dce5de;
+    padding: 9px; border-radius: 12px;
+  }
+  .column h2 { display: flex; gap: 6px; align-items: center; padding: 5px 3px 12px; font-size: 13px; line-height: 1.15; letter-spacing: 0; }
+  .column h2::before, .badge[class*="monitor-"]::before {
+    content: ""; background: var(--status-color); width: 7px; height: 7px; border-radius: 50%; flex: none;
+  }
+  .column h2 span {
+    margin-left: auto; padding: 3px 7px; background: var(--status-soft); color: var(--status-color);
+    border-radius: 100px; font-size: 11px; font-weight: 750; font-variant-numeric: tabular-nums;
+  }
+  .lane-cards { display: grid; gap: 8px; }
+  .lane-empty { padding: 13px 6px; text-align: center; color: var(--muted); font-size: 12px; }
+  .lane-cards:has(.ticket-card:not([hidden])) + .lane-empty { display: none; }
+  .ticket-card {
+    background: var(--surface); border: 1px solid #d7e2dc; border-radius: 10px; min-width: 0;
+    padding: 11px; box-shadow: var(--shadow); overflow-wrap: anywhere;
+  }
+  .ticket-card:hover, .ticket-card:focus-within { border-color: #86ad9d; }
+  .card-top { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px; }
+  .ticket-id, .card-foot { font-size: 12px; color: var(--muted); font-weight: 630; }
+  .ticket-id { font-family: ui-monospace, monospace; }
+  .ticket-card h3 { font-size: 14px; margin: 6px 0 10px; line-height: 1.35; font-weight: 660; }
+  .ticket-card h3 a { color: var(--ink); text-decoration: none; }
+  .ticket-card h3 a:hover { text-decoration: underline; }
+  .card-tags { display: flex; gap: 4px; flex-wrap: wrap; }
+  .card-tags:empty { display: none; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 6px; color: var(--status-color, #42584e); background: var(--status-soft, #edf2ef);
+    border-radius: 100px; padding: 4px 7px; font-size: 11px; line-height: 1.2; font-weight: 670;
+  }
+  .card-tags .badge { background: var(--soft); color: var(--muted); }
+  .card-state { display: none; }
+  .card-foot { display: flex; justify-content: space-between; align-items: center; gap: 6px; border-top: 1px solid #e9eeeb; margin-top: 10px; padding-top: 7px; }
+  .card-foot a { border-radius: 6px; padding: 3px 5px; text-decoration: none; flex: none; }
+  .card-foot a:hover { background: var(--soft); }
+  .card-blocker { color: #80263b; margin-bottom: 8px; font-size: 12px; line-height: 1.4; }
+  .board.filtered:not(.list) { grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr)); }
+  .board.single-lane:not(.list) .lane-cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 245px), 1fr)); }
+  .list.board { display: grid; grid-template-columns: 1fr; gap: 7px; }
+  .list .column, .list .lane-cards { display: contents; }
+  .list .column h2, .list .lane-empty { display: none; }
+  .list .card-main { display: grid; gap: 8px 17px; grid-template-columns: minmax(115px, .8fr) minmax(120px, 3fr) minmax(90px, 1fr) minmax(125px, 1fr); align-items: center; }
+  .list .card-main h3, .list .card-foot, .list .card-blocker { margin: 0; }
+  .list .card-state { display: inline-flex; }
+  .list .card-foot { grid-column: 4; border: 0; padding: 0; }
+  .list .card-blocker { grid-row: 2; grid-column: 2 / -1; }
+  .enhanced .ticket-record { display: none; }
+
+  #monitors, #performance { padding: clamp(15px, 2.5vw, 26px); }
   .worker-table { overflow-x: auto; }
   .worker-table table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  .worker-table th, .worker-table td { border-bottom: 1px solid var(--line); text-align: left; padding: 8px; vertical-align: top; }
-  .worker-events { padding-left: 18px; font-size: 12px; line-height: 1.45; }
-  pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-monospace, monospace; max-height: 360px; overflow: auto; background: var(--inset); padding: 8px; border-radius: 6px; }
-  button:focus-visible, summary:focus-visible, .board:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
-  @media (max-width: 700px) {
-    header { align-items: flex-start; }
-    .board { grid-template-columns: repeat(6, minmax(225px, 78vw)); }
+  .worker-table th, .worker-table td { border-bottom: 1px solid #e2eae5; padding: 13px 12px; text-align: left; vertical-align: middle; }
+  .worker-table thead th { color: #4c665a; background: #edf4ee; font-weight: 710; font-size: 12px; }
+  .worker-table tbody tr:hover { background: #f8fbf8; }
+  .worker-table tbody tr:last-child > * { border-bottom: 0; }
+  .worker-table th[scope="row"] { overflow-wrap: anywhere; }
+  .worker-table .configuration { min-width: 150px; }
+  .worker-table .configuration small { display: block; color: var(--muted); font-weight: 540; }
+  .worker-table .usage-column { min-width: 195px; }
+  #monitor-rows [type="submit"] { font-size: 12px; padding: 6px 9px; white-space: nowrap; color: #7b2d3a; border: 1px solid #e1aab1; border-radius: 7px; background: #fff; }
+  #monitor-rows [type="submit"]:hover { background: #faeced; }
+  #monitor-status:empty { display: none; }
+  .worker-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 16px 0; }
+  .worker-filters label { display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--muted); }
+  .worker-filters button { border: 1px solid #b8cbc2; border-radius: 7px; padding: 8px 10px; background: var(--soft); font-size: 13px; font-weight: 650; }
+
+  .drawer {
+    position: fixed; inset: 0 0 0 auto; margin: 0; width: min(100%, 624px);
+    max-width: none; height: 100dvh; max-height: none; padding: 0; border: 0; background: var(--surface);
+    color: var(--ink); box-shadow: -24px 0 80px #13291f38;
+  }
+  .drawer::backdrop { background: #0b2119a3; }
+  body.drawer-open { overflow: hidden; }
+  .drawer-head { position: sticky; z-index: 1; top: 0; display: flex; align-items: flex-start; gap: 14px; justify-content: space-between; background: #eef5ef; padding: 21px 23px; border-bottom: 1px solid var(--line); }
+  .drawer-head h2 { margin-top: 7px; overflow-wrap: anywhere; }
+  .drawer-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .drawer [data-close] { flex: none; border: 1px solid #a9c2b4; background: white; border-radius: 8px; color: var(--accent); font-weight: 680; padding: 7px 10px; }
+  .drawer-body { padding: 20px 23px 32px; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+  .drawer-body p, .ticket-record p { margin: 5px 0; }
+  .drawer-body h4 { margin-top: 10px; font-size: 13px; }
+  .ticket-overview { background: var(--soft); border: 1px solid var(--line); padding: 12px; border-radius: 9px; }
+  .detail-heading { margin: 19px 0 8px; font-size: 16px; }
+  details > summary { cursor: pointer; font-size: 13px; line-height: 1.35; }
+  .handoff { border: 1px solid var(--line); border-radius: 9px; padding: 10px; scroll-margin-top: 112px; }
+  .handoff + .handoff { margin-top: 8px; }
+  .handoff > summary { font-weight: 680; }
+  .handoff > summary .badge { margin-left: 7px; }
+  .attempt-body { border-top: 1px solid #e1ebe5; margin-top: 9px; padding-top: 7px; }
+  .attempt-body details { margin-top: 10px; }
+  .attempt-summary { font-weight: 690; }
+  .checks, .worker-events { margin: 6px 0 9px; padding-left: 21px; }
+  .checks li, .worker-events li { padding-block: 3px; }
+  .worker-events time { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .worker-health { padding: 7px 9px; color: #634814; background: #fff2d9; border-radius: 6px; }
+  pre {
+    white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; max-height: 320px;
+    font: 12px/1.55 ui-monospace, monospace; padding: 10px; background: #edf3ee; border-radius: 7px;
+  }
+  .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+  @media (max-width: 830px) {
+    .list .card-main { grid-template-columns: minmax(100px, 1fr) minmax(130px, 2fr); }
+    .list .card-main h3 { grid-column: 2; }
+    .list .card-blocker { grid-column: 1 / -1; grid-row: auto; }
+    .list .card-foot { grid-column: 2; }
+    .list .card-tags { grid-column: 1; }
+  }
+  @media (max-width: 540px) {
+    .identity { padding-block: 13px 17px; }
+    .page-heading { align-items: flex-start; flex-direction: column; gap: 11px; padding-bottom: 18px; }
+    .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 18px; }
+    .metric { padding: 9px 10px; gap: 6px; }
+    .metric strong { font-size: 27px; }
+    .metric-arrow { top: 8px; right: 7px; }
+    .navigation .shell { justify-content: space-between; gap: 4px; }
+    .navigation a { font-size: 13px; }
+    .toolbar { align-items: stretch; }
+    .toolbar .segmented { margin-left: 0; }
+    .section-heading { align-items: flex-start; flex-direction: column; }
+    #tickets > .section-heading { flex-direction: row; align-items: baseline; }
+    .list .card-main { grid-template-columns: minmax(0, 1fr) minmax(95px, auto); gap: 5px 12px; }
+    .list .card-top, .list .card-main h3 { grid-column: 1 / -1; }
+    .list .card-foot { justify-content: flex-end; }
+    .drawer-head, .drawer-body { padding-inline: 15px; }
   }
 </style>
 </head>
 <body>
-<main>
-  <header>
-    <div>
-      <h1>Ticket Board</h1>
-      <p>Updated <time id="board-updated" datetime="{{UPDATED}}">{{UPDATED}}</time>{{SCHEDULE}}</p>
+<a class="skip" href="#tickets">Skip to tickets</a>
+<header class="masthead">
+  <div class="shell">
+    <div class="identity">
+      <span class="mark" aria-hidden="true">bb</span>
+      <div><div class="brand">bb_mini</div><div class="project">{{PROJECT}}</div></div>
     </div>
-{{MODE}}
-  </header>
-  <p id="board-empty" class="empty">{{EMPTY}}</p>
-  <section id="worker-monitors" aria-labelledby="worker-monitors-title">
-    <h2 id="worker-monitors-title">Worker monitors</h2>
-    <div id="monitor-rows">{{MONITORS}}</div>
-    <p id="monitor-status" role="status"></p>
-  </section>
-  <section id="worker-telemetry" aria-label="Worker telemetry">{{COMPARISON}}</section>
-  <div id="ticket-board" class="board" aria-label="Tickets by status" tabindex="0">
-    {{COLUMNS}}
+    <div class="page-heading">
+      <div>
+        <h1>Ticket Board</h1>
+        <p>Updated <time id="board-updated" datetime="{{UPDATED}}">{{UPDATED}}</time></p>
+      </div>
+      <div class="board-actions">
+        <span class="mode {{MODE_CLASS}}">{{MODE_LABEL}}</span>
+        {{MODE}}
+      </div>
+    </div>
   </div>
-</main>
-<script>
-  const refreshButton = document.getElementById("refresh-board");
-  const telemetry = document.getElementById("worker-telemetry");
+</header>
+<nav class="navigation" aria-label="Board views">
+  <div class="shell">
+    <a href="#tickets" data-view="tickets" aria-current="page">Tickets</a>
+    <a href="#monitors" data-view="monitors">Worker monitors</a>
+    <a href="#performance" data-view="performance">Performance</a>
+  </div>
+</nav>
+<main class="shell">
+  <p id="board-empty" class="notice" role="status">{{EMPTY}}</p>
+  <section id="tickets" class="pane" aria-labelledby="tickets-heading">
+    <div id="ticket-metrics" class="metrics">{{METRICS}}</div>
+    <div class="section-heading">
+      <h2 id="tickets-heading">Tickets</h2>
+      <p id="ticket-count" aria-live="polite"></p>
+    </div>
+    <div class="toolbar surface" id="ticket-toolbar" hidden>
+      <label class="search"><span class="sr-only">Search tickets</span><input id="ticket-search" type="search" placeholder="Search by ID, title, or worker"></label>
+      <select id="status-filter" aria-label="Filter by status"><option value="">All statuses</option><option value="open">Open tickets</option>{{STATUS_OPTIONS}}</select>
+      <select id="type-filter" aria-label="Filter by ticket type"><option value="">All ticket types</option>{{TYPE_OPTIONS}}</select>
+      <button id="clear-filters" class="text-button" type="button" hidden>Clear filters</button>
+      <div class="segmented" role="group" aria-label="Ticket layout">
+        <button type="button" data-layout="board" aria-pressed="true">Board</button>
+        <button type="button" data-layout="list" aria-pressed="false">List</button>
+      </div>
+    </div>
+    <div id="ticket-board" class="board" aria-label="Tickets by status" tabindex="0">
+      {{COLUMNS}}
+    </div>
+    <p id="no-matches" class="empty-message" hidden>No tickets match these filters.</p>
+  </section>
 
-  function filterWorkerRows() {
+  <section id="monitors" class="pane surface" aria-labelledby="monitors-heading">
+    <div class="section-heading">
+      <div><h2 id="monitors-heading">Worker monitors</h2><p>Latest handoff for each assigned ticket.</p></div>
+      <div class="segmented" id="monitor-filters" role="group" aria-label="Filter worker monitors" hidden>
+        <button type="button" data-monitor-filter="" aria-pressed="true">All</button>
+        <button type="button" data-monitor-filter="live" aria-pressed="false">Active</button>
+        <button type="button" data-monitor-filter="attention" aria-pressed="false">Needs attention</button>
+        <button type="button" data-monitor-filter="ended" aria-pressed="false">Ended</button>
+      </div>
+    </div>
+    <div id="monitor-rows">{{MONITORS}}</div>
+    <p id="no-monitor-matches" class="empty-message" hidden>No monitors match this filter.</p>
+    <p id="monitor-status" class="panel-note" role="status"></p>
+  </section>
+
+  <section id="performance" class="pane surface" aria-labelledby="performance-heading">
+    <div class="section-heading"><h2 id="performance-heading">Worker performance</h2></div>
+    <div id="worker-telemetry">{{COMPARISON}}</div>
+  </section>
+</main>
+
+<dialog id="ticket-drawer" class="drawer" aria-labelledby="drawer-title">
+  <div class="drawer-head">
+    <div><div class="drawer-meta" id="drawer-meta"></div><h2 id="drawer-title"></h2></div>
+    <button type="button" data-close autofocus>Close <span aria-hidden="true">×</span></button>
+  </div>
+  <div class="drawer-body" id="drawer-body"></div>
+</dialog>
+<script>
+  const byId = (id) => document.getElementById(id);
+  const board = byId("ticket-board");
+  const search = byId("ticket-search");
+  const statusFilter = byId("status-filter");
+  const typeFilter = byId("type-filter");
+  const metrics = byId("ticket-metrics");
+  const toolbar = byId("ticket-toolbar");
+  const monitorFilters = byId("monitor-filters");
+  const monitorRows = byId("monitor-rows");
+  const monitorStatus = byId("monitor-status");
+  const telemetry = byId("worker-telemetry");
+  const drawer = byId("ticket-drawer");
+  const drawerBody = byId("drawer-body");
+  const refreshButton = byId("refresh-board");
+  let view = "tickets";
+  let monitorFilter = "";
+  let activeTicket = "";
+  let returnFocus = null;
+  let refreshing = false;
+  let monitorRequest = false;
+  let monitorPending = false;
+
+  function formatTimestamp() {
+    const time = byId("board-updated");
+    const date = new Date(time.dateTime);
+    if (!Number.isNaN(date.valueOf())) {
+      time.textContent = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(date);
+    }
+  }
+
+  function filterTickets() {
+    const terms = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const state = statusFilter.value;
+    const type = typeFilter.value;
+    let count = 0;
+    let visibleLanes = 0;
+    const filtering = Boolean(state || terms.length || type);
+    const cards = board.querySelectorAll("[data-ticket]");
+    for (const lane of board.querySelectorAll("[data-lane]")) {
+      let visible = 0;
+      for (const card of lane.querySelectorAll("[data-ticket]")) {
+        const matchesState = !state || (state === "open" ? card.dataset.state !== "done" : state === card.dataset.state);
+        const matchesSearch = terms.every((term) => card.dataset.search.toLowerCase().includes(term));
+        card.hidden = !(matchesState && matchesSearch && (!type || type === card.dataset.type));
+        if (!card.hidden) visible += 1;
+      }
+      lane.hidden = visible === 0 && filtering;
+      if (!lane.hidden) visibleLanes += 1;
+      lane.querySelector("h2 span").textContent = visible;
+      count += visible;
+    }
+    for (const button of metrics.querySelectorAll("[data-focus-status]")) {
+      button.setAttribute("aria-pressed", button.dataset.focusStatus === state);
+    }
+    const ticketLabel = cards.length === 1 ? "ticket" : "tickets";
+    byId("ticket-count").textContent = count === cards.length ? `${count} ${ticketLabel}` : `${count} of ${cards.length} ${ticketLabel}`;
+    byId("clear-filters").hidden = !filtering;
+    byId("no-matches").hidden = count !== 0 || cards.length === 0;
+    board.hidden = count === 0;
+    board.classList.toggle("filtered", filtering);
+    board.classList.toggle("single-lane", visibleLanes === 1);
+  }
+
+  function setLayout(layout) {
+    board.classList.toggle("list", layout === "list");
+    for (const button of toolbar.querySelectorAll("[data-layout]")) {
+      button.setAttribute("aria-pressed", button.dataset.layout === layout);
+    }
+  }
+
+  function filterMonitors() {
+    const rows = Array.from(monitorRows.querySelectorAll("[data-monitor-group]"));
+    for (const row of rows) row.hidden = Boolean(monitorFilter && row.dataset.monitorGroup !== monitorFilter);
+    for (const button of monitorFilters.querySelectorAll("button")) {
+      button.setAttribute("aria-pressed", button.dataset.monitorFilter === monitorFilter);
+    }
+    monitorFilters.hidden = rows.length === 0;
+    byId("no-monitor-matches").hidden = rows.length === 0 || rows.some((row) => !row.hidden);
+  }
+
+  function filterPerformance() {
     const filters = Array.from(telemetry.querySelectorAll("select[data-filter]"));
-    for (const row of telemetry.querySelectorAll("tbody tr")) {
+    const rows = Array.from(telemetry.querySelectorAll("tbody tr"));
+    for (const row of rows) {
       row.hidden = filters.some((filter) => filter.value && row.dataset[filter.dataset.filter] !== filter.value);
     }
+    const empty = byId("no-performance-matches");
+    if (empty) empty.hidden = rows.length === 0 || rows.some((row) => !row.hidden);
   }
 
-  function openLinkedDetails() {
-    const detail = document.getElementById(location.hash.slice(1));
-    if (detail instanceof HTMLDetailsElement) detail.open = true;
+  function setView(next) {
+    view = next;
+    for (const pane of document.querySelectorAll(".pane")) pane.hidden = pane.id !== view;
+    for (const link of document.querySelectorAll("[data-view]")) {
+      if (link.dataset.view === view) link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
+    }
   }
 
-  telemetry.addEventListener("change", filterWorkerRows);
-  window.addEventListener("hashchange", openLinkedDetails);
-  openLinkedDetails();
+  function renderDrawer(id, attempt, preserve = false) {
+    const record = byId(`ticket-${id}`);
+    if (!record) return;
+    const card = record.closest("[data-ticket]");
+    const expanded = new Set(Array.from(drawerBody.querySelectorAll("details[open]"), (item) => item.dataset.detail));
+    const copy = record.querySelector(".ticket-content").cloneNode(true);
+    let selectedAttempt;
+    for (const detail of copy.querySelectorAll("details")) {
+      if (preserve) detail.open = expanded.has(detail.dataset.detail);
+      if (detail.id === attempt) {
+        detail.open = true;
+        selectedAttempt = detail;
+      }
+      if (detail.id) detail.removeAttribute("id");
+    }
+    byId("drawer-title").textContent = card.querySelector("h3 a").textContent;
+    const badge = card.querySelector(".card-state").cloneNode(true);
+    badge.classList.remove("card-state");
+    badge.classList.add(card.dataset.state);
+    byId("drawer-meta").replaceChildren(card.querySelector(".ticket-id").cloneNode(true), badge);
+    drawerBody.replaceChildren(copy);
+    if (!drawer.open) {
+      returnFocus = document.activeElement;
+      drawer.showModal();
+      document.body.classList.add("drawer-open");
+    }
+    if (!preserve && selectedAttempt) selectedAttempt.scrollIntoView({ block: "nearest" });
+    activeTicket = id;
+  }
+
+  function followLocation() {
+    const hash = location.hash.slice(1);
+    const destination = /^(?:ticket-|attempt-)([A-Z][A-Z0-9]*-[1-9][0-9]*)(?:-[1-9][0-9]*)?$/.exec(hash);
+    if (destination && byId(`ticket-${destination[1]}`)) {
+      renderDrawer(destination[1], hash);
+      return;
+    }
+    if (drawer.open) drawer.close();
+    const next = hash === "monitors" ? "monitors" : ["performance", "worker-comparison"].includes(hash) ? "performance" : "tickets";
+    if (next !== view) window.scrollTo(0, 0);
+    setView(next);
+  }
+
+  function replaceOptions(select, next) {
+    const previous = select.value;
+    select.replaceChildren(...next.childNodes);
+    if (Array.from(select.options).some((option) => option.value === previous)) select.value = previous;
+  }
+
+  async function fetchFragment(url) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    try {
+      const response = await fetch(url, { cache: "no-store", signal: controller.signal });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return await response.text();
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  async function refreshMonitors(force = false) {
+    if (monitorRequest || monitorPending || (!force && monitorRows.contains(document.activeElement))) return;
+    monitorPending = true;
+    try {
+      const template = document.createElement("template");
+      template.innerHTML = await fetchFragment("/worker-monitors");
+      if (!force && (monitorRequest || monitorRows.contains(document.activeElement))) return;
+      if (template.innerHTML.trim() !== monitorRows.innerHTML.trim()) {
+        monitorRows.replaceChildren(template.content);
+        filterMonitors();
+      }
+    } catch {
+      monitorStatus.textContent = "Could not refresh worker monitors.";
+    } finally {
+      monitorPending = false;
+    }
+  }
+
+  async function refreshBoard() {
+    if (refreshing) return;
+    refreshing = true;
+    try {
+      const next = new DOMParser().parseFromString(await fetchFragment(location.href), "text/html");
+      const nextBoard = next.getElementById("ticket-board");
+      if (!nextBoard) throw new Error("Incomplete Board response");
+      const updated = byId("board-updated");
+      updated.dateTime = next.getElementById("board-updated").dateTime;
+      formatTimestamp();
+      byId("board-empty").textContent = next.getElementById("board-empty").textContent;
+      const left = board.scrollLeft;
+      if (!board.contains(document.activeElement) && !drawer.open) {
+        board.replaceChildren(...nextBoard.childNodes);
+      } else if (drawer.open && !drawerBody.contains(document.activeElement)) {
+        board.replaceChildren(...nextBoard.childNodes);
+        if (byId(`ticket-${activeTicket}`)) renderDrawer(activeTicket, "", true);
+        else drawer.close();
+      }
+      if (!metrics.contains(document.activeElement)) metrics.replaceChildren(...next.getElementById("ticket-metrics").childNodes);
+      if (document.activeElement !== typeFilter) replaceOptions(typeFilter, next.getElementById("type-filter"));
+      filterTickets();
+      board.scrollLeft = left;
+
+      if (!telemetry.contains(document.activeElement)) {
+        const selected = new Map(Array.from(telemetry.querySelectorAll("select[data-filter]"),
+          (item) => [item.dataset.filter, item.value]));
+        telemetry.replaceChildren(...next.getElementById("worker-telemetry").childNodes);
+        for (const item of telemetry.querySelectorAll("select[data-filter]")) {
+          const previous = selected.get(item.dataset.filter);
+          if (Array.from(item.options).some((option) => option.value === previous)) item.value = previous;
+        }
+        filterPerformance();
+      }
+      refreshButton.innerHTML = '<span aria-hidden="true">↻</span> Refresh';
+    } catch {
+      refreshButton.textContent = "Retry refresh";
+    } finally {
+      refreshing = false;
+    }
+  }
+
+  document.documentElement.classList.add("enhanced");
+  toolbar.hidden = false;
+  setLayout(matchMedia("(max-width: 740px)").matches ? "list" : "board");
+  formatTimestamp();
+  filterTickets();
+  filterMonitors();
+  followLocation();
+  window.addEventListener("hashchange", followLocation);
+  document.querySelector(".navigation").addEventListener("click", (event) => {
+    const link = event.target.closest("[data-view]");
+    if (!link || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    if (location.hash !== link.hash) history.pushState(null, "", link.hash);
+    followLocation();
+    if (refreshButton && view === "monitors") refreshMonitors(true);
+  });
+  for (const input of [search, statusFilter, typeFilter]) input.addEventListener("input", filterTickets);
+  toolbar.addEventListener("click", (event) => {
+    const button = event.target.closest("button");
+    if (!button) return;
+    if (button.dataset.layout) setLayout(button.dataset.layout);
+    if (button.id === "clear-filters") {
+      search.value = statusFilter.value = typeFilter.value = "";
+      filterTickets();
+      search.focus();
+    }
+  });
+  metrics.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-focus-status]");
+    if (!button) return;
+    statusFilter.value = statusFilter.value === button.dataset.focusStatus ? "" : button.dataset.focusStatus;
+    filterTickets();
+  });
+  monitorFilters.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-monitor-filter]");
+    if (!button) return;
+    monitorFilter = button.dataset.monitorFilter;
+    filterMonitors();
+  });
+  telemetry.addEventListener("change", filterPerformance);
+
+  drawer.querySelector("[data-close]").addEventListener("click", () => drawer.close());
+  drawer.addEventListener("click", (event) => {
+    if (event.target === drawer) {
+      const bounds = drawer.getBoundingClientRect();
+      if (event.clientX < bounds.left || event.clientY > bounds.bottom) drawer.close();
+    }
+  });
+  drawer.addEventListener("close", () => {
+    document.body.classList.remove("drawer-open");
+    activeTicket = "";
+    if (/^#(?:ticket|attempt)-/.test(location.hash)) history.replaceState(null, "", `#${view}`);
+    if (returnFocus?.isConnected) returnFocus.focus({ preventScroll: true });
+  });
 
   if (refreshButton) {
-    const board = document.getElementById("ticket-board");
-    const updated = document.getElementById("board-updated");
-    const empty = document.getElementById("board-empty");
-    const monitorRows = document.getElementById("monitor-rows");
-    const monitorStatus = document.getElementById("monitor-status");
-    let refreshing = false;
-
-    async function refreshMonitors(force = false) {
-      if (!force && monitorRows.contains(document.activeElement)) return;
-      try {
-        const response = await fetch("/worker-monitors", { cache: "no-store" });
-        if (!response.ok) throw new Error();
-        const template = document.createElement("template");
-        template.innerHTML = await response.text();
-        if (!force && monitorRows.contains(document.activeElement)) return;
-        if (template.innerHTML.trim() !== monitorRows.innerHTML.trim()) {
-          monitorRows.replaceChildren(template.content);
-        }
-      } catch {
-        monitorStatus.textContent = "Could not refresh worker monitors.";
-      }
-    }
-
     monitorRows.addEventListener("submit", async (event) => {
       event.preventDefault();
       const form = event.target;
-      if (!window.confirm("Stop this worker? The monitor will save the remaining telemetry and exit.")) return;
+      if (!window.confirm("Stop this worker? Its monitor will save the final telemetry and exit.")) return;
       const button = form.querySelector("button");
       button.disabled = true;
+      monitorRequest = true;
       try {
-        const response = await fetch(form.action, {
-          method: "POST",
-          body: new URLSearchParams(new FormData(form)),
-        });
+        const response = await fetch(form.action, { method: "POST", body: new URLSearchParams(new FormData(form)) });
         if (!response.ok) throw new Error();
         monitorStatus.textContent = "Stop requested. The worker may take a moment to exit.";
       } catch {
         monitorStatus.textContent = "Could not request stop. Check the current monitor status.";
       } finally {
+        monitorRequest = false;
         button.disabled = false;
-        await refreshMonitors(true);
+        refreshMonitors(true);
       }
     });
-
-    async function refreshBoard() {
-      if (refreshing) return;
-      refreshing = true;
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 10000);
-
-      try {
-        const response = await fetch(window.location.href, {
-          cache: "no-store",
-          signal: controller.signal,
-        });
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const next = new DOMParser().parseFromString(await response.text(), "text/html");
-        const nextBoard = next.getElementById("ticket-board");
-        const nextUpdated = next.getElementById("board-updated");
-        const nextEmpty = next.getElementById("board-empty");
-        const nextTelemetry = next.getElementById("worker-telemetry");
-        if (!nextBoard || !nextUpdated || !nextEmpty || !nextTelemetry) throw new Error("Incomplete board response");
-
-        empty.textContent = nextEmpty.textContent;
-        updated.dateTime = nextUpdated.dateTime;
-        updated.textContent = nextUpdated.textContent;
-        if (!telemetry.contains(document.activeElement)) {
-          const selected = new Map(Array.from(telemetry.querySelectorAll("select[data-filter]"),
-            (filter) => [filter.dataset.filter, filter.value]));
-          const expandedComparison = telemetry.querySelector("#worker-comparison")?.open;
-          const nextComparison = nextTelemetry.querySelector("#worker-comparison");
-          if (nextComparison) nextComparison.open = expandedComparison ?? false;
-          telemetry.replaceChildren(...nextTelemetry.childNodes);
-          for (const filter of telemetry.querySelectorAll("select[data-filter]")) {
-            const previous = selected.get(filter.dataset.filter);
-            if (Array.from(filter.options).some((option) => option.value === previous)) filter.value = previous;
-          }
-          filterWorkerRows();
-        }
-
-        const expanded = new Set(
-          Array.from(board.querySelectorAll("details[open]"), (detail) => detail.dataset.detail)
-        );
-        for (const detail of nextBoard.querySelectorAll("details[data-detail]")) {
-          detail.open = expanded.has(detail.dataset.detail);
-        }
-        if (board.innerHTML !== nextBoard.innerHTML) {
-          const left = board.scrollLeft;
-          const focusedDetail = document.activeElement?.closest("details[data-detail]")?.dataset.detail;
-          board.replaceChildren(...nextBoard.childNodes);
-          board.scrollLeft = left;
-          if (focusedDetail) {
-            const detail = Array.from(board.querySelectorAll("details[data-detail]"))
-              .find((item) => item.dataset.detail === focusedDetail);
-            detail?.querySelector("summary")?.focus({ preventScroll: true });
-          }
-        }
-        refreshButton.textContent = "Refresh board";
-      } catch {
-        refreshButton.textContent = "Retry refresh";
-      } finally {
-        clearTimeout(timeout);
-        refreshing = false;
-      }
-    }
-
     refreshButton.addEventListener("click", () => {
       refreshBoard();
       refreshMonitors(true);
     });
     setInterval(() => {
-      if (!document.hidden) refreshMonitors();
+      if (!document.hidden && view === "monitors") refreshMonitors();
     }, 5000);
     setInterval(() => {
       if (!document.hidden) refreshBoard();
     }, {{REFRESH_INTERVAL_MS}});
+    window.addEventListener("hashchange", () => {
+      if (view === "monitors") refreshMonitors(true);
+    });
   }
 </script>
 </body>
