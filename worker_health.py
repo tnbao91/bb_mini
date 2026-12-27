@@ -9,11 +9,15 @@ import signal
 import subprocess
 import sys
 from time import monotonic, time
+from uuid import uuid4
+
+from workflow_store import atomic_write
 
 HEARTBEAT_SECONDS = 5
 STALE_SECONDS = 30
 QUIET_SECONDS = 180
 LONG_SECONDS = 1800
+STOP_GRACE_SECONDS = 10
 MAX_EVENT_BYTES = 1024 * 1024
 RATE_CODES = {"rate_limit_error", "rate_limit_exceeded", "rate_limited", "usage_limit_reached",
               "insufficient_quota", "quota_exhausted", "resource_exhausted", "too_many_requests"}
@@ -43,6 +47,7 @@ def new_runtime():
     now = time()
     return {
         "phase": "starting",
+        "monitor_id": uuid4().hex,
         "started_at": now,
         "last_heartbeat_at": now,
         "last_output_at": None,
@@ -50,6 +55,35 @@ def new_runtime():
         "exit_code": None,
         "finished_at": None,
     }
+
+
+def monitor_active(runtime, *, now=None):
+    if not runtime or runtime.get("phase") not in ("starting", "running"):
+        return False
+    heartbeat = runtime.get("last_heartbeat_at")
+    now = time() if now is None else now
+    return type(heartbeat) in (int, float) and 0 <= now - heartbeat < STALE_SECONDS
+
+
+def stop_request_path(handoff):
+    return handoff.with_suffix(".stop.runtime.json")
+
+
+def stop_requested(handoff, monitor_id):
+    if not monitor_id:
+        return False
+    try:
+        return stop_request_path(handoff).read_text(encoding="utf-8").strip() == monitor_id
+    except (OSError, UnicodeError):
+        return False
+
+
+def request_monitor_stop(handoff, monitor_id):
+    runtime = read_runtime(handoff)
+    if not monitor_id or not monitor_active(runtime) or runtime.get("monitor_id") != monitor_id:
+        return False
+    atomic_write(stop_request_path(handoff), monitor_id + "\n", mode=0o600)
+    return True
 
 
 def rate_limited(value):
@@ -61,20 +95,22 @@ def rate_limited(value):
     return isinstance(value, str) and bool(RATE_MESSAGE.match(value.strip()))
 
 
-def worker_event(line):
-    """Read provider metadata only. Tool and assistant text is not diagnostic evidence."""
+def decode_worker_event(line):
     prefix = b"AGY_ERROR "
     marked_error = line.startswith(prefix)
     if marked_error:
         line = line[len(prefix):].lstrip(b": ")
     if not line.startswith(b"{"):
-        return None
+        return None, marked_error
     try:
         event = json.loads(line)
     except (ValueError, UnicodeError):
-        return None
-    if not isinstance(event, dict):
-        return None
+        return None, marked_error
+    return (event if isinstance(event, dict) else None), marked_error
+
+
+def worker_event(event, marked_error):
+    """Read provider metadata only. Tool and assistant text is not diagnostic evidence."""
 
     if event.get("event") == "result":
         event = event.get("result")
@@ -111,7 +147,7 @@ def worker_event(line):
     return None
 
 
-def read_output(process, command_state, publish):
+def read_output(process, command_state, publish, recorder, check_stop):
     with DefaultSelector() as selector:
         selector.register(process.stdout, EVENT_READ, sys.stdout.buffer)
         selector.register(process.stderr, EVENT_READ, sys.stderr.buffer)
@@ -119,6 +155,7 @@ def read_output(process, command_state, publish):
         finished_at = None
         next_publish = monotonic() + HEARTBEAT_SECONDS
         while selector.get_map() or process.poll() is None:
+            check_stop()
             if process.poll() is not None:
                 # A detached child may keep a pipe open after the monitored process exits.
                 finished_at = monotonic() if finished_at is None else finished_at
@@ -143,10 +180,19 @@ def read_output(process, command_state, publish):
                 for part in lines[:-1]:
                     previous = pending[stream]
                     if previous is not None and len(previous) + len(part) <= MAX_EVENT_BYTES:
-                        event = worker_event((previous + part).strip())
-                        if event:
-                            command_state["issue"] = None if event == "clear" else event
-                            dirty = True
+                        event, marked_error = decode_worker_event((previous + part).strip())
+                        if event is not None:
+                            issue = worker_event(event, marked_error)
+                            if issue:
+                                command_state["issue"] = None if issue == "clear" else issue
+                                dirty = True
+                            if recorder is not None:
+                                if stream is process.stdout:
+                                    recorder.observe(event)
+                                if issue and issue != "clear":
+                                    recorder.log("Worker reported an issue", issue)
+                    elif recorder is not None and recorder.cli and stream is process.stdout:
+                        command_state["telemetry_truncated"] = True
                     pending[stream] = b""
                 previous = pending[stream]
                 tail = lines[-1]
@@ -155,12 +201,14 @@ def read_output(process, command_state, publish):
                     if previous is not None and len(previous) + len(tail) <= MAX_EVENT_BYTES
                     else None
                 )
-            if dirty or monotonic() >= next_publish:
+                if pending[stream] is None and recorder is not None and recorder.cli and stream is process.stdout:
+                    command_state["telemetry_truncated"] = True
+            if dirty or monotonic() >= next_publish or (recorder is not None and len(recorder.events) >= 64):
                 publish()
                 next_publish = monotonic() + HEARTBEAT_SECONDS
 
 
-def monitor_command(argv, state, save, *, lock_fd):
+def monitor_command(argv, state, save, *, lock_fd, recorder=None, env=None, handoff=None):
     """Run one caller-selected headless command and return its shell exit status."""
     def publish():
         state["last_heartbeat_at"] = time()
@@ -168,6 +216,7 @@ def monitor_command(argv, state, save, *, lock_fd):
 
     process = None
     interrupted_by = None
+    stop_deadline = None
 
     def forward_signal(signum, _frame):
         nonlocal interrupted_by
@@ -179,19 +228,36 @@ def monitor_command(argv, state, save, *, lock_fd):
             except ProcessLookupError:
                 pass
 
+    def check_stop():
+        nonlocal stop_deadline
+        if handoff is None or process.poll() is not None:
+            return
+        if stop_deadline is None:
+            if not stop_requested(handoff, state["monitor_id"]):
+                return
+            forward_signal(signal.SIGTERM, None)
+            stop_deadline = monotonic() + STOP_GRACE_SECONDS
+            state["stop_source"] = "board"
+            if recorder is not None:
+                recorder.log("Worker stop requested", "Board")
+            publish()
+        elif monotonic() >= stop_deadline:
+            forward_signal(signal.SIGKILL, None)
+            stop_deadline = float("inf")
+
     previous_handlers = {
         signum: signal.signal(signum, forward_signal) for signum in (signal.SIGINT, signal.SIGTERM)
     }
     try:
         with subprocess.Popen(
             argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
-            pass_fds=(lock_fd,),
+            pass_fds=(lock_fd,), env=env,
         ) as process:
             if interrupted_by is not None:
                 forward_signal(interrupted_by, None)
             state["phase"] = "running"
             publish()
-            read_output(process, state, publish)
+            read_output(process, state, publish, recorder, check_stop)
             status = process.wait()
     except OSError:
         if process is None:

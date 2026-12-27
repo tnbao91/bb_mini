@@ -1,11 +1,15 @@
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
 from time import monotonic, sleep
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
 
 import sync_models
 import workflow_install
@@ -89,6 +93,83 @@ class WorkflowTests(unittest.TestCase):
         html = board.read_text()
         self.assertIn("Merged · commit", html)
         self.assertNotIn("Waiting for the handoff result", html)
+
+    def test_live_board_stops_only_the_selected_monitor_and_keeps_logs(self):
+        for identifier in ("T-1", "T-2", "T-3"):
+            self.new_ticket(identifier)
+            self.run_cli(self.cli, "assign", identifier, f"worker-{identifier}")
+        worker = self.project / "codex"
+        worker.write_text(
+            f"#!{sys.executable}\n"
+            "import os, signal, sys\n"
+            "from pathlib import Path\n"
+            "from time import sleep\n"
+            "def stop(*args):\n"
+            "    print('{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":5,\"output_tokens\":2}}', flush=True)\n"
+            "    sys.exit(0)\n"
+            "signal.signal(signal.SIGTERM, stop)\n"
+            "handoff = Path(os.environ['BB_HANDOFF_PATH'])\n"
+            "handoff.with_suffix('.ready').touch()\n"
+            "while not handoff.with_suffix('.release').exists(): sleep(0.02)\n",
+            encoding="utf-8",
+        )
+        worker.chmod(0o700)
+        first, second = [self.workflow / "handoffs" / ticket / "H-1.md" for ticket in ("T-1", "T-2")]
+        processes = []
+        try:
+            for ticket in ("T-1", "T-2"):
+                monitor = subprocess.Popen([self.cli, "monitor", ticket, "1", "--", worker],
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                processes.append(monitor)
+            deadline = monotonic() + 5
+            while not all(path.with_suffix(".ready").exists() for path in (first, second)) and monotonic() < deadline:
+                sleep(0.02)
+            self.assertTrue(first.with_suffix(".ready").exists() and second.with_suffix(".ready").exists())
+            with subprocess.Popen([self.cli, "serve", "--port", "0"], stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, text=True) as board:
+                try:
+                    url = board.stdout.readline().strip().split()[-1]
+                    with urlopen(url, timeout=5) as response:
+                        html = response.read().decode()
+                    self.assertIn("Worker monitors", html)
+                    self.assertIn("Not monitored", html)
+                    self.assertEqual(html.count(">Stop monitor</button>"), 2)
+                    token = re.search(r"name='token' value='([^']+)'", html)[1]
+                    monitor_id = json.loads(first.with_suffix(".runtime.json").read_text())["monitor_id"]
+                    fields = {"token": token, "ticket": "T-1", "attempt": 1, "monitor": monitor_id}
+
+                    def stop(values):
+                        return urlopen(Request(url + "/worker-monitors/stop",
+                                               data=urlencode(values).encode()), timeout=5)
+
+                    with self.assertRaises(HTTPError) as invalid:
+                        stop({**fields, "token": "wrong"})
+                    self.assertEqual(invalid.exception.code, 403)
+                    with self.assertRaises(HTTPError) as stale:
+                        stop({**fields, "monitor": "0" * 32})
+                    self.assertEqual(stale.exception.code, 409)
+                    self.assertIsNone(processes[0].poll())
+
+                    with stop(fields) as stopped:
+                        self.assertEqual(stopped.status, 202)
+                    self.assertEqual(processes[0].wait(timeout=5), 0)
+                    self.assertIsNone(processes[1].poll())
+                    runtime = json.loads(first.with_suffix(".runtime.json").read_text())
+                    self.assertEqual(runtime["phase"], "interrupted")
+                    self.assertEqual(runtime["stop_source"], "board")
+                    with urlopen(url + "/worker-monitors", timeout=5) as response:
+                        monitors = response.read().decode()
+                    self.assertIn("Interrupted", monitors)
+                    self.assertEqual(monitors.count(">Stop monitor</button>"), 1)
+                    with urlopen(url, timeout=5) as response:
+                        self.assertIn("Input 5", response.read().decode())
+                finally:
+                    board.terminate()
+        finally:
+            for handoff in (first, second):
+                handoff.with_suffix(".release").touch()
+            for process in processes:
+                process.wait(timeout=5)
 
     def test_malformed_records_do_not_block_other_tickets(self):
         for name in ("T-1", "T-2", "T-3"):

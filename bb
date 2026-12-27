@@ -9,6 +9,8 @@ case "${1-}" in
 Usage: bb COMMAND [OPTIONS]
 
   assign TICKET WORKER [OPTIONS]          Create a worker handoff.
+  run [OPTIONS] TICKET WORKER -- COMMAND Assign and launch with monitoring.
+  report RESULT [OPTIONS]                Submit the current worker's result.
   result TICKET ATTEMPT RESULT [OPTIONS]  Record PASS, FAIL, or BLOCKED.
   monitor TICKET ATTEMPT -- COMMAND       Run and monitor a headless worker.
   models [OPTIONS]                        Sync the CLI model catalog.

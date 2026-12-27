@@ -11,7 +11,9 @@ docs/worker-monitor.md
 install-manifest.txt
 sync_models.py
 worker_health.py
+worker_telemetry.py
 workflow.py
 workflow_board.py
 workflow_install.py
 workflow_store.py
+workflow_telemetry_view.py

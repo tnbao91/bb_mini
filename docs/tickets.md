@@ -1,5 +1,7 @@
 # Tickets and handoffs
 
+Set optional `--type bug` and `--difficulty small` on `bb new` to group comparable tickets on the Board. Without a label, the Board uses `unclassified`.
+
 Run the examples from the root of a project with [bb_mini installed](installation.md).
 
 ## Create a ticket
@@ -45,6 +47,8 @@ A ticket allows one active attempt at a time. An assignment records model and ef
 ```
 
 `result` is a shortcut for `finish T-1 --attempt 1 --result PASS`. Use the active attempt number. Every result needs a summary.
+
+A monitored worker normally submits its own verdict with `bb report` after running the checks. The monitor writes it to the handoff after the worker exits. Use `bb result` as a manual fallback when the worker could not report. A passing handoff still awaits review.
 
 | Result | Required details | Board state |
 | --- | --- | --- |

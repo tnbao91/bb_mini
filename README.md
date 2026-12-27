@@ -18,11 +18,12 @@ See the [installed directory tree](docs/installation.md#installed-directory-tree
 ./.bb/bb new T-1 --title "Validate save files" \
   --description "Check a save before loading it." \
   --acceptance "An invalid save leaves the active game intact."
-./.bb/bb assign T-1 worker-1
+./.bb/bb run T-1 worker-1 -- codex exec --json \
+  'Read .bb/AI.md, "$BB_TICKET_PATH" and "$BB_HANDOFF_PATH". Complete the work, run its checks, and submit the verdict with bb report.'
 ./.bb/bb serve
 ```
 
-Open the [local board](http://127.0.0.1:8765). The board uses a dark theme and refreshes every 60 seconds while the tab is visible. For a populated board, see the [example workspace guide](docs/board.md#example-workspace).
+Open the [local board](http://127.0.0.1:8765). The board refreshes every 60 seconds while the tab is visible. Use **Worker monitors** to check which workers are monitored or stop a running worker.
 
 ## Documentation
 

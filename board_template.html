@@ -48,6 +48,20 @@
   .history p { margin: 4px 0; }
   .history .worker-health { margin: 0 0 8px; padding: 7px 8px; background: var(--warning-surface); color: var(--warning-text); border-radius: 6px; line-height: 1.4; }
   .handoff + .handoff { margin-top: 7px; }
+  a { color: var(--focus); }
+  #worker-monitors, #worker-telemetry:not(:empty) { background: var(--column); border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin-bottom: 16px; }
+  #worker-monitors h2 { margin: 0 0 8px; font-size: 16px; }
+  #worker-monitors p { font-size: 13px; color: var(--muted); margin: 8px 0 0; }
+  #monitor-status:empty { display: none; }
+  #monitor-rows button { font-size: 12px; padding: 5px 8px; color: var(--warning-text); }
+  #monitor-rows button:disabled { cursor: wait; opacity: .6; }
+  #worker-telemetry p, .worker-filters { font-size: 13px; }
+  .worker-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 8px 0; }
+  .worker-filters input, .worker-filters select { font: inherit; padding: 6px; color: inherit; background: var(--inset); border: 1px solid var(--control-line); border-radius: 5px; }
+  .worker-table { overflow-x: auto; }
+  .worker-table table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .worker-table th, .worker-table td { border-bottom: 1px solid var(--line); text-align: left; padding: 8px; vertical-align: top; }
+  .worker-events { padding-left: 18px; font-size: 12px; line-height: 1.45; }
   pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-monospace, monospace; max-height: 360px; overflow: auto; background: var(--inset); padding: 8px; border-radius: 6px; }
   button:focus-visible, summary:focus-visible, .board:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
   @media (max-width: 700px) {
@@ -66,18 +80,80 @@
 {{MODE}}
   </header>
   <p id="board-empty" class="empty">{{EMPTY}}</p>
+  <section id="worker-monitors" aria-labelledby="worker-monitors-title">
+    <h2 id="worker-monitors-title">Worker monitors</h2>
+    <div id="monitor-rows">{{MONITORS}}</div>
+    <p id="monitor-status" role="status"></p>
+  </section>
+  <section id="worker-telemetry" aria-label="Worker telemetry">{{COMPARISON}}</section>
   <div id="ticket-board" class="board" aria-label="Tickets by status" tabindex="0">
     {{COLUMNS}}
   </div>
 </main>
 <script>
   const refreshButton = document.getElementById("refresh-board");
+  const telemetry = document.getElementById("worker-telemetry");
+
+  function filterWorkerRows() {
+    const filters = Array.from(telemetry.querySelectorAll("select[data-filter]"));
+    for (const row of telemetry.querySelectorAll("tbody tr")) {
+      row.hidden = filters.some((filter) => filter.value && row.dataset[filter.dataset.filter] !== filter.value);
+    }
+  }
+
+  function openLinkedDetails() {
+    const detail = document.getElementById(location.hash.slice(1));
+    if (detail instanceof HTMLDetailsElement) detail.open = true;
+  }
+
+  telemetry.addEventListener("change", filterWorkerRows);
+  window.addEventListener("hashchange", openLinkedDetails);
+  openLinkedDetails();
 
   if (refreshButton) {
     const board = document.getElementById("ticket-board");
     const updated = document.getElementById("board-updated");
     const empty = document.getElementById("board-empty");
+    const monitorRows = document.getElementById("monitor-rows");
+    const monitorStatus = document.getElementById("monitor-status");
     let refreshing = false;
+
+    async function refreshMonitors(force = false) {
+      if (!force && monitorRows.contains(document.activeElement)) return;
+      try {
+        const response = await fetch("/worker-monitors", { cache: "no-store" });
+        if (!response.ok) throw new Error();
+        const template = document.createElement("template");
+        template.innerHTML = await response.text();
+        if (!force && monitorRows.contains(document.activeElement)) return;
+        if (template.innerHTML.trim() !== monitorRows.innerHTML.trim()) {
+          monitorRows.replaceChildren(template.content);
+        }
+      } catch {
+        monitorStatus.textContent = "Could not refresh worker monitors.";
+      }
+    }
+
+    monitorRows.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const form = event.target;
+      if (!window.confirm("Stop this worker? The monitor will save the remaining telemetry and exit.")) return;
+      const button = form.querySelector("button");
+      button.disabled = true;
+      try {
+        const response = await fetch(form.action, {
+          method: "POST",
+          body: new URLSearchParams(new FormData(form)),
+        });
+        if (!response.ok) throw new Error();
+        monitorStatus.textContent = "Stop requested. The worker may take a moment to exit.";
+      } catch {
+        monitorStatus.textContent = "Could not request stop. Check the current monitor status.";
+      } finally {
+        button.disabled = false;
+        await refreshMonitors(true);
+      }
+    });
 
     async function refreshBoard() {
       if (refreshing) return;
@@ -95,11 +171,25 @@
         const nextBoard = next.getElementById("ticket-board");
         const nextUpdated = next.getElementById("board-updated");
         const nextEmpty = next.getElementById("board-empty");
-        if (!nextBoard || !nextUpdated || !nextEmpty) throw new Error("Incomplete board response");
+        const nextTelemetry = next.getElementById("worker-telemetry");
+        if (!nextBoard || !nextUpdated || !nextEmpty || !nextTelemetry) throw new Error("Incomplete board response");
 
         empty.textContent = nextEmpty.textContent;
         updated.dateTime = nextUpdated.dateTime;
         updated.textContent = nextUpdated.textContent;
+        if (!telemetry.contains(document.activeElement)) {
+          const selected = new Map(Array.from(telemetry.querySelectorAll("select[data-filter]"),
+            (filter) => [filter.dataset.filter, filter.value]));
+          const expandedComparison = telemetry.querySelector("#worker-comparison")?.open;
+          const nextComparison = nextTelemetry.querySelector("#worker-comparison");
+          if (nextComparison) nextComparison.open = expandedComparison ?? false;
+          telemetry.replaceChildren(...nextTelemetry.childNodes);
+          for (const filter of telemetry.querySelectorAll("select[data-filter]")) {
+            const previous = selected.get(filter.dataset.filter);
+            if (Array.from(filter.options).some((option) => option.value === previous)) filter.value = previous;
+          }
+          filterWorkerRows();
+        }
 
         const expanded = new Set(
           Array.from(board.querySelectorAll("details[open]"), (detail) => detail.dataset.detail)
@@ -127,7 +217,13 @@
       }
     }
 
-    refreshButton.addEventListener("click", refreshBoard);
+    refreshButton.addEventListener("click", () => {
+      refreshBoard();
+      refreshMonitors(true);
+    });
+    setInterval(() => {
+      if (!document.hidden) refreshMonitors();
+    }, 5000);
     setInterval(() => {
       if (!document.hidden) refreshBoard();
     }, {{REFRESH_INTERVAL_MS}});
