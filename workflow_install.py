@@ -2,9 +2,10 @@
 
 from pathlib import Path, PurePosixPath
 import shutil
+import sys
 import tempfile
 
-from workflow_store import ROOT, WorkflowError, write_lock
+from workflow_store import ROOT, WorkflowError, atomic_write, write_lock
 
 
 DEFAULT_GITIGNORE = """# Generated workflow files
@@ -18,6 +19,12 @@ __pycache__/
 *.py[cod]
 """
 
+AGENT_GUIDANCE = """## bb_mini
+
+For ticket, handoff, worker, or Board tasks, read `.bb/AI.md` from the project root and use `./.bb/bb`.
+Follow that guide for monitored worker launches and worker reports.
+"""
+
 
 def add_default_gitignore(root):
     try:
@@ -25,6 +32,40 @@ def add_default_gitignore(root):
             gitignore.write(DEFAULT_GITIGNORE)
     except FileExistsError:
         pass
+
+
+def add_project_agent_guidance(project):
+    names = ["AGENTS.md", "CLAUDE.md"]
+    override = project / "AGENTS.override.md"
+    if override.exists() or override.is_symlink():
+        names.append(override.name)
+    shared_guidance_ready = False
+    for name in names:
+        path = project / name
+        try:
+            target = path.resolve(strict=True) if path.is_symlink() else path
+            if not target.is_relative_to(project) or (target.exists() and not target.is_file()):
+                raise WorkflowError("Expected a regular instruction file inside the project.")
+            content = ""
+            if target.exists():
+                with target.open(encoding="utf-8", newline="") as existing:
+                    content = existing.read()
+            imports_shared = (
+                name == "CLAUDE.md" and target.parent == project and shared_guidance_ready
+                and any(line.strip() in ("@AGENTS.md", "@./AGENTS.md") for line in content.splitlines())
+            )
+            if ".bb/AI.md" not in content and not imports_shared:
+                newline = "\r\n" if "\r\n" in content else "\n"
+                separator = ""
+                if content and not content.endswith(newline * 2):
+                    separator = newline if content.endswith(newline) else newline * 2
+                atomic_write(target, content + separator + AGENT_GUIDANCE.replace("\n", newline))
+                print(f"Added bb_mini instructions to {path}")
+            if name == "AGENTS.md":
+                shared_guidance_ready = True
+        except (OSError, RuntimeError, UnicodeError, WorkflowError) as error:
+            print(f"Could not update {path}. {error} Add a reference to .bb/AI.md in the project's agent instructions.",
+                  file=sys.stderr)
 
 
 def package_files():
@@ -77,11 +118,14 @@ def init_project(project):
             except OSError:
                 pass
             raise
+    with write_lock(destination):
+        add_project_agent_guidance(project)
     print(f"Initialized {destination}")
 
 
 def update_project(project):
-    destination = project.resolve() / ".bb"
+    project = project.resolve()
+    destination = project / ".bb"
     if destination.is_symlink() or not (destination / "workflow.py").is_file():
         raise WorkflowError(f"No installed workflow found in {destination}. Run init first.")
     if destination == ROOT:
@@ -107,6 +151,7 @@ def update_project(project):
                 changes.append((name, existed))
         if not changes:
             add_default_gitignore(destination)
+            add_project_agent_guidance(project)
             print(f"Workflow is already up to date in {destination}")
             return
 
@@ -139,5 +184,6 @@ def update_project(project):
                     else:
                         target.unlink(missing_ok=True)
                 raise
+        add_project_agent_guidance(project)
     print(f"Updated {destination}")
     print(f"Previous tool files were saved in {backup}")

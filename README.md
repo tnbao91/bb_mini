@@ -12,6 +12,8 @@ curl -fsSL https://raw.githubusercontent.com/tnbao91/bb_mini/main/install.sh | s
 
 See the [installed directory tree](docs/installation.md#installed-directory-tree) for what appears in `.bb/`, and [installation and updates](docs/installation.md) for other install options.
 
+Open a new Codex, Claude Code, or Antigravity session from the project root to use the [agent instructions added during installation](docs/installation.md#use-bb_mini-from-an-ai-session).
+
 ## Usage
 
 ```sh

@@ -55,6 +55,47 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual((self.workflow / "README.md").read_bytes(), (ROOT / "README.md").read_bytes())
         self.assertEqual((self.other_workflow / "workflow.py").read_text(), "another tool\n")
 
+    def test_install_and_update_set_up_root_agent_guidance_without_replacing_project_rules(self):
+        for name in ("AGENTS.md", "CLAUDE.md"):
+            self.assertIn(".bb/AI.md", (self.project / name).read_text())
+        self.assertTrue((self.workflow / "AI.md").is_file())
+
+        project = self.project / "existing"
+        project.mkdir()
+        original = b"# Project guidelines\r\n\r\nRun make verify."
+        agents = project / "AGENTS.md"
+        agents.write_bytes(original)
+        claude = project / "CLAUDE.md"
+        claude.write_text("# Claude rules\n\n@AGENTS.md\n", encoding="utf-8")
+        override = project / "AGENTS.override.md"
+        override.write_text("# Codex override\n", encoding="utf-8")
+        self.run_cli(ROOT / "bb", "init", project)
+        self.assertTrue(agents.read_bytes().startswith(original))
+        self.assertEqual(agents.read_bytes().count(b".bb/AI.md"), 1)
+        self.assertEqual(claude.read_text(), "# Claude rules\n\n@AGENTS.md\n")
+        self.assertIn(".bb/AI.md", override.read_text())
+
+        self.run_cli(ROOT / "bb", "update", project)
+        self.assertEqual(agents.read_bytes().count(b".bb/AI.md"), 1)
+        self.assertEqual(override.read_text().count(".bb/AI.md"), 1)
+        claude.write_text("# Claude rules\n", encoding="utf-8")
+        self.run_cli(ROOT / "bb", "update", project)
+        self.assertTrue(claude.read_text().startswith("# Claude rules\n"))
+        self.assertEqual(claude.read_text().count(".bb/AI.md"), 1)
+
+    def test_install_keeps_external_agent_instruction_links_intact(self):
+        project = self.project / "linked"
+        project.mkdir()
+        shared = self.project / "shared.md"
+        shared.write_text("Shared instructions\n", encoding="utf-8")
+        link = project / "AGENTS.md"
+        link.symlink_to(shared)
+        result = self.run_cli(ROOT / "bb", "init", project)
+        self.assertIn("Could not update", result.stderr)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(shared.read_text(), "Shared instructions\n")
+        self.assertIn(".bb/AI.md", (project / "CLAUDE.md").read_text())
+
     def test_result_waits_for_monitored_command_and_board_stops_asking_for_it(self):
         self.new_ticket("T-1")
         self.run_cli(self.cli, "assign", "T-1", "worker-1")

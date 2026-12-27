@@ -14,6 +14,12 @@ To target a different existing directory, append `-s -- /path/to/project` to `sh
 
 If the project already has a `.bb/` directory, the installer exits before writing files.
 
+### Use bb_mini from an AI session
+
+Installation adds a short pointer to `.bb/AI.md` in the project root's `AGENTS.md` for Codex and Antigravity and `CLAUDE.md` for Claude Code. Existing instructions stay in place. A local `AGENTS.override.md` also receives the pointer when present, so Codex can pick it up from its override. If Claude Code already imports `AGENTS.md`, that import is enough.
+
+Open a new agent session from the project root. You can ask it to create a ticket, run a monitored worker, or open the Board. If the installer cannot write an instruction file, it prints the affected path.
+
 ## Installed directory tree
 
 A fresh install creates this structure under the project root:
@@ -69,6 +75,8 @@ curl -fsSL https://raw.githubusercontent.com/tnbao91/bb_mini/main/install.sh | s
 Append a project path after `--update` to target another project. To update from a local checkout, run `python3 /path/to/updated/bb_mini/workflow.py update .` from the target project.
 
 The updater replaces changed tool files and backs up prior copies under `.bb/backups/`. It adds the default Git rules if `.bb/.gitignore` is missing. An existing ignore file stays intact. Tickets, handoffs, runtime records, the local model catalog, and exported snapshots stay in place. Restart a running board server to load the update. Export a fresh snapshot if you want to refresh a saved HTML copy.
+
+Updating also adds any missing agent guidance. It keeps existing pointers so repeated updates do not duplicate them.
 
 ## Command paths
 
