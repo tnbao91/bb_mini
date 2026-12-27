@@ -85,8 +85,11 @@ def worker_event(line):
     if event_type == "rate_limit_event":
         info = event.get("rate_limit_info")
         if isinstance(info, dict):
-            return {"rejected": "rate_limited", "allowed": "clear",
-                    "allowed_warning": "clear"}.get(info.get("status"))
+            rate_status = info.get("status")
+            if rate_status == "rejected":
+                return "rate_limited"
+            if rate_status in ("allowed", "allowed_warning"):
+                return "clear"
     if status in ("CANCELED", "INTERRUPTED") and "conversation_id" in event:
         return "interrupted"
     if status == "WAITING" and "conversation_id" in event:

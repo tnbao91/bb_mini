@@ -17,6 +17,8 @@ import tempfile
 from threading import Thread
 from time import monotonic
 
+from workflow_store import atomic_write
+
 CATALOG = Path(__file__).with_name("provider_models.json")
 LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 MODEL_ROW = re.compile(r"^\s*([a-zA-Z0-9][\w.:-]*)(?: {2,}|[ \t]*\t[ \t]*)(\S.*?)\s*$")
@@ -319,22 +321,6 @@ def refresh(provider):
     }
 
 
-def write_catalog(path, catalog):
-    with tempfile.NamedTemporaryFile(
-        mode="w", encoding="utf-8", dir=path.parent, delete=False
-    ) as output:
-        temporary_path = Path(output.name)
-        try:
-            json.dump(catalog, output, indent=2, ensure_ascii=False)
-            output.write("\n")
-            output.close()
-            if path.exists():
-                temporary_path.chmod(path.stat().st_mode & 0o777)
-            temporary_path.replace(path)
-        finally:
-            temporary_path.unlink(missing_ok=True)
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--provider", choices=CLI_DOCS, action="append",
@@ -362,7 +348,7 @@ def main():
         print(f"{provider}: {len(result['models'])} model(s) from {result['source']}")
 
     if updated:
-        write_catalog(args.output, catalog)
+        atomic_write(args.output, json.dumps(catalog, indent=2, ensure_ascii=False) + "\n", mode=0o600)
     return int(failed)
 
 

@@ -1,0 +1,78 @@
+# Tickets and handoffs
+
+Run the examples from the root of a project with [bb_mini installed](installation.md).
+
+## Create a ticket
+
+```sh
+./.workflow/bb new T-1 \
+  --title "Validate save files" \
+  --description "Check a save before replacing the current game state." \
+  --acceptance "An invalid save leaves the active game intact." \
+  --check "Run the save-file tests." \
+  --allowed-file "src/save_loader.py" \
+  --allowed-file "tests/test_save_loader.py" \
+  --spec "docs/save-format.md"
+```
+
+`new` writes `.workflow/tickets/T-1.md`. A title, description, and acceptance criterion are required. Repeat `--acceptance`, `--check`, `--allowed-file`, or `--attach` for multiple entries. Use `--depends-on T-1` when a different ticket depends on an existing ticket. Dependencies must be done before assignment.
+
+Use a prefix and a positive number without leading zeros for ticket IDs. For example, `T-1`, `T-2`, `T-999`, and `T-1000` are valid. The board sorts by prefix and then by number within each column.
+
+The verification plan, allowed files, and attachment paths guide the worker. They do not run tests or enforce filesystem permissions.
+
+## Assign a worker
+
+```sh
+./.workflow/bb assign T-1 worker-1 \
+  --provider codex --model gpt-6.3-astra --effort high \
+  --branch ticket/T-1 --note "Run the save-file tests."
+```
+
+`assign` is a shortcut for `start T-1 --worker worker-1`. It creates `.workflow/handoffs/T-1/H-1.md`. An assignment can include `--attach` entries in addition to the ticket attachments. Pass the ticket and handoff paths to the worker.
+
+Handoff IDs are scoped to their ticket. The `H-` prefix identifies the file as a handoff. The number is its attempt without leading zeros, such as `H-1.md`, `H-2.md`, or `H-10.md`. Pass the numeric value in commands that take an attempt number.
+
+A ticket allows one active attempt at a time. An assignment records model and effort as metadata. The CLI flags used to [launch the worker](worker-monitor.md) control the actual run.
+
+## Record a result
+
+```sh
+./.workflow/bb result T-1 1 PASS \
+  --summary "An invalid save leaves the active game intact." \
+  --check "Save-file tests passed." \
+  --reference "PR #12"
+```
+
+`result` is a shortcut for `finish T-1 --attempt 1 --result PASS`. Use the active attempt number. Every result needs a summary.
+
+| Result | Required details | Board state |
+| --- | --- | --- |
+| `PASS` | At least one reported check and a PR or commit reference | In Review |
+| `FAIL` | Summary of the failure | Needs Work |
+| `BLOCKED` | A description in `--blocker` | Blocked |
+
+Use `--branch`, `--reference`, repeatable `--check` and `--evidence`, or `--next-step` to record what the next worker needs.
+
+## Review and merge
+
+To return a passing handoff for changes:
+
+```sh
+./.workflow/bb request-changes T-1 --attempt 1 \
+  --notes "Add coverage for a truncated save file."
+```
+
+The attempt keeps its original result and the ticket moves to Needs Work. After a failed or blocked attempt or requested changes, use `assign` again when work can resume. The new handoff links to the previous one.
+
+After reviewing and merging the change in your Git workflow, record the reference:
+
+```sh
+./.workflow/bb done T-1 --merge-ref "PR #12 merged"
+```
+
+This marks an In Review ticket done. bb_mini records the reference locally.
+
+## File format
+
+Tickets and handoffs are Markdown with a single-line JSON metadata object between two `---` lines. Edit the Markdown body for notes and use the CLI for assignments, outcomes, reviews, and merge records. The [board](board.md) reads these files and shows the newest handoff first.

@@ -61,13 +61,13 @@
   <header>
     <div>
       <h1>Ticket Board</h1>
-      <p>Updated <time id="board-updated" datetime="2026-12-27T07:59:41+00:00">2026-12-27T07:59:41+00:00</time></p>
+      <p>Updated <time id="board-updated" datetime="2026-12-27T08:38:57+00:00">2026-12-27T08:38:57+00:00</time></p>
     </div>
 
   </header>
   <p id="board-empty" class="empty"></p>
   <div id="ticket-board" class="board" aria-label="Tickets by status" tabindex="0">
-    <section class='column ready'><h2>Ready <span>0</span></h2></section><section class='column in-progress'><h2>In Progress <span>0</span></h2></section><section class='column in-review'><h2>In Review <span>0</span></h2></section><section class='column needs-work'><h2>Needs Work <span>0</span></h2></section><section class='column blocked'><h2>Blocked <span>1</span></h2><article><div class='ticket-id'>T-007</div><h3>Validate save files before loading</h3><details data-detail='T-007-ticket'><summary>Ticket details</summary><pre># Validate save files before loading
+    <section class='column ready'><h2>Ready <span>0</span></h2></section><section class='column in-progress'><h2>In Progress <span>0</span></h2></section><section class='column in-review'><h2>In Review <span>0</span></h2></section><section class='column needs-work'><h2>Needs Work <span>0</span></h2></section><section class='column blocked'><h2>Blocked <span>1</span></h2><article><div class='ticket-id'>T-7</div><h3>Validate save files before loading</h3><details data-detail='T-7-ticket'><summary>Ticket details</summary><pre># Validate save files before loading
 
 ## Description
 
@@ -86,11 +86,11 @@ Example ticket. Validate a selected save before replacing the active game state.
 ## Allowed Files
 
 - src/save_loader.py
-- tests/test_save_loader.py</pre></details><div class='history'><p class='worker-health'><strong>Rate limit reported</strong> · Check provider availability before retrying.</p><details class='handoff' data-detail='T-007-attempt-002'><summary>Attempt 002 · worker-2 · BLOCKED</summary><p>claude-code / claude-sonnet-5-6 / high</p><p>The worker stopped before it could update the branch or rerun verification.</p><pre># T-007 Handoff 002
+- tests/test_save_loader.py</pre></details><div class='history'><p class='worker-health'><strong>Rate limit reported</strong> · Check provider availability before retrying.</p><details class='handoff' data-detail='T-7-H-2'><summary>Handoff H-2 · worker-2 · BLOCKED</summary><p>claude-code / claude-sonnet-5-6 / high</p><p>The worker stopped before it could update the branch or rerun verification.</p><pre># T-7 Handoff H-2
 
-[Read the ticket](../../tickets/T-007.md)
+[Read the ticket](../../tickets/T-7.md)
 
-[Read the previous handoff](001.md)
+[Read the previous handoff](H-1.md)
 
 ## Assignment Notes
 
@@ -105,7 +105,7 @@ The worker stopped before it could update the branch or rerun verification.
 
 ## Branch
 
-- ticket/T-007-save-validation
+- ticket/T-7-save-validation
 
 ## Blocker
 
@@ -113,9 +113,9 @@ The worker stopped before it could update the branch or rerun verification.
 
 ## Next Step
 
-- After quota is available or another worker is assigned, resume on the same branch and rerun all three cases.</pre></details><details class='handoff' data-detail='T-007-attempt-001'><summary>Attempt 001 · worker-1 · FAIL</summary><p>codex / gpt-6.3-astra / high</p><p>The validation patch handles malformed saves. The truncated-save test still fails because parsing can change state before validation finishes.</p><pre># T-007 Handoff 001
+- After quota is available or another worker is assigned, resume on the same branch and rerun all three cases.</pre></details><details class='handoff' data-detail='T-7-H-1'><summary>Handoff H-1 · worker-1 · FAIL</summary><p>codex / gpt-6.3-astra / high</p><p>The validation patch handles malformed saves. The truncated-save test still fails because parsing can change state before validation finishes.</p><pre># T-7 Handoff H-1
 
-[Read the ticket](../../tickets/T-007.md)
+[Read the ticket](../../tickets/T-7.md)
 
 
 ## Result
@@ -130,7 +130,7 @@ The validation patch handles malformed saves. The truncated-save test still fail
 
 ## Branch
 
-- ticket/T-007-save-validation
+- ticket/T-7-save-validation
 
 ## Next Step
 

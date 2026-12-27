@@ -59,22 +59,44 @@ if sys.version_info < (3, 10):
     raise SystemExit("Python 3.10 or later is required.")
 
 archive, staging = map(Path, sys.argv[1:])
-files = {"bb", "AI.md", "workflow.py", "worker_health.py", "sync_models.py", "board_template.html", "README.md"}
 with tarfile.open(archive, mode="r:gz") as source:
+    archive_members = source.getmembers()
+    manifests = [
+        member for member in archive_members
+        if len(PurePosixPath(member.name).parts) == 2
+        and PurePosixPath(member.name).name == "install-manifest.txt"
+    ]
+    if len(manifests) != 1 or not manifests[0].isfile():
+        raise SystemExit("Expected one install manifest in the archive.")
+    manifest = manifests[0]
+    with source.extractfile(manifest) as content:
+        names = content.read().decode("utf-8").splitlines()
+    root = PurePosixPath(manifest.name).parent
+    files = {}
+    for name in names:
+        path = PurePosixPath(name)
+        if not path.parts or path.is_absolute() or ".." in path.parts or path.as_posix() != name:
+            raise SystemExit(f"Invalid path in the install manifest: {name!r}")
+        if str(root / path) in files:
+            raise SystemExit(f"Duplicate path in the install manifest: {name}")
+        files[str(root / path)] = path
+    if str(root / "install-manifest.txt") not in files or str(root / "workflow.py") not in files:
+        raise SystemExit("The manifest must include itself and the workflow entry point.")
     members = {}
-    for member in source:
-        parts = PurePosixPath(member.name).parts
-        if len(parts) == 2 and parts[1] in files:
-            name = parts[1]
+    for member in archive_members:
+        name = member.name
+        if name in files:
             if name in members or not member.isfile():
                 raise SystemExit(f"Invalid workflow file in archive: {name}")
             members[name] = member
-    if members.keys() != files:
+    if members.keys() != files.keys():
         raise SystemExit("The archive is missing required workflow files.")
     for name, member in members.items():
-        with source.extractfile(member) as content, (staging / name).open("wb") as target:
+        target_path = staging / files[name]
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        with source.extractfile(member) as content, target_path.open("wb") as target:
             shutil.copyfileobj(content, target)
-(staging / "bb").chmod(0o755)
+        target_path.chmod(0o644 | (member.mode & 0o111))
 PY
 
 python3 -B "$staging/workflow.py" "$mode" "$project"
