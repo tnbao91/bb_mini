@@ -1,8 +1,10 @@
+import faulthandler
 import json
 import os
 from contextlib import ExitStack
 from pathlib import Path
 import re
+import select
 import subprocess
 import sys
 import tempfile
@@ -218,6 +220,8 @@ class WorkflowTests(unittest.TestCase):
                 process.wait(timeout=5)
 
     def test_board_queue_waits_for_monitor_and_pauses_for_retry_or_skip(self):
+        faulthandler.dump_traceback_later(90, exit=True)
+        self.addCleanup(faulthandler.cancel_dump_traceback_later)
         for identifier in ("T-1", "T-2", "T-3", "T-4"):
             self.new_ticket(identifier)
         self.run_cli("git", "-C", self.project, "branch", "ticket/second")
@@ -272,16 +276,25 @@ class WorkflowTests(unittest.TestCase):
             self.fail(f"Timed out waiting for queue state: {read()}")
 
         with ExitStack() as stack:
-            def start_board(port="0"):
-                return stack.enter_context(subprocess.Popen(
-                    [self.cli, "serve", "--port", port], stdout=subprocess.PIPE,
+            def stop_board(process):
+                if process.poll() is None:
+                    process.kill()
+                process.wait(timeout=10)
+
+            def start_board():
+                process = stack.enter_context(subprocess.Popen(
+                    [self.cli, "serve", "--port", "0"], stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL, text=True, env=env,
                 ))
+                stack.callback(stop_board, process)
+                if not select.select([process.stdout], [], [], 10)[0]:
+                    self.fail("Board did not publish its listening URL.")
+                address = process.stdout.readline().strip()
+                self.assertIn("Board available at http://127.0.0.1:", address)
+                return process, address.split()[-1]
 
-            board = start_board()
+            board, url = start_board()
             try:
-                url = board.stdout.readline().strip().split()[-1]
-
                 def read(path):
                     with urlopen(url + path, timeout=5) as response:
                         return response.read().decode()
@@ -320,11 +333,8 @@ class WorkflowTests(unittest.TestCase):
                 wait_for(first.with_suffix(".ready").exists, bool)
                 self.assertIn("T-2 H-1</a> <span class='badge'>Running", queue())
                 self.assertFalse((handoffs / "T-1").exists())
-                port = url.rsplit(":", 1)[-1]
-                board.kill()
-                board.wait(timeout=5)
-                board = start_board(port)
-                self.assertIn(url, board.stdout.readline())
+                stop_board(board)
+                board, url = start_board()
                 token = re.search(r"name='token' value='([^']+)'", read("/"))[1]
                 self.assertIn("T-2 H-1</a> <span class='badge'>Running", queue())
                 self.assertFalse((handoffs / "T-2/H-2.md").exists())
@@ -334,10 +344,8 @@ class WorkflowTests(unittest.TestCase):
                 first.with_suffix(".release").touch()
 
                 awaiting = wait_for(queue, lambda html: "Queue awaiting merge" in html)
-                board.kill()
-                board.wait(timeout=5)
-                board = start_board(port)
-                self.assertIn(url, board.stdout.readline())
+                stop_board(board)
+                board, url = start_board()
                 token = re.search(r"name='token' value='([^']+)'", read("/"))[1]
                 awaiting = wait_for(queue, lambda html: "Queue awaiting merge" in html)
                 self.assertFalse((handoffs / "T-1").exists())
@@ -352,10 +360,8 @@ class WorkflowTests(unittest.TestCase):
                 blocked = wait_for(queue, lambda html: "Queue paused" in html)
                 self.assertIn("contains local changes or files", blocked)
                 self.assertFalse((handoffs / "T-1").exists())
-                board.kill()
-                board.wait(timeout=5)
-                board = start_board(port)
-                self.assertIn(url, board.stdout.readline())
+                stop_board(board)
+                board, url = start_board()
                 token = re.search(r"name='token' value='([^']+)'", read("/"))[1]
                 blocked = wait_for(queue, lambda html: "Queue paused" in html)
                 self.assertFalse((handoffs / "T-1").exists())
@@ -371,11 +377,9 @@ class WorkflowTests(unittest.TestCase):
                 awaiting = wait_for(queue, lambda html: "Queue awaiting merge" in html)
                 self.assertFalse((handoffs / "T-3").exists())
                 merged = merge_commit("bb/T-1/H-2")
-                board.kill()
-                board.wait(timeout=5)
+                stop_board(board)
                 self.run_cli(self.cli, "done", "T-1", "--merge-ref", merged)
-                board = start_board(port)
-                self.assertIn(url, board.stdout.readline())
+                board, url = start_board()
                 token = re.search(r"name='token' value='([^']+)'", read("/"))[1]
                 missing = wait_for(queue, lambda html: "without a passing worker verdict" in html)
                 self.assertIn("T-1 H-2</a> <span class='badge'>Done", missing)
@@ -405,7 +409,6 @@ class WorkflowTests(unittest.TestCase):
             finally:
                 if first.exists():
                     first.with_suffix(".release").touch()
-                board.terminate()
 
     def test_github_merge_requires_the_reviewed_pr_head_and_successful_checks(self):
         self.new_ticket("T-1")
