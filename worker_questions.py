@@ -28,7 +28,6 @@ def save_questions(handoff, questions):
 
 
 def worker_context():
-    import os
     context = os.environ.get('BB_HANDOFF_PATH', '')
     handoff = Path(context)
     name = HANDOFF_FILE.fullmatch(handoff.name)
@@ -81,6 +80,16 @@ def ask_worker(question):
                 entry['received_at'] = time()
                 save_questions(handoff, questions)
                 return entry['answer']
+            if entry['status'] != 'waiting':
+                raise WorkflowError('Worker question is no longer waiting for an answer.')
+            try:
+                runtime = read_runtime(handoff)
+            except (OSError, ValueError):
+                runtime = None
+            if not monitor_active(runtime) or runtime.get('monitor_id') != entry['monitor']:
+                entry.update(status='interrupted', interrupted_at=time())
+                save_questions(handoff, questions)
+                raise WorkflowError('The monitor is no longer active. The worker question was interrupted.')
 
 
 def answer_worker(root, identifier, sequence, monitor, question_id, answer):

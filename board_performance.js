@@ -51,6 +51,8 @@ function initPerformance() {
     if (g.evaluated < thresholds.evaluated || g.completed < thresholds.completed) return 'Too few tickets';
     if (g.needs_work || g.pending) return 'Review: unfinished tickets';
     if (g.completion_rate < thresholds.quality) return 'Below quality threshold';
+    if (mode === 'cost' && g.costs[basis].median == null) return 'Cost unavailable';
+    if (mode === 'time' && g.duration_median == null) return 'Elapsed time unavailable';
     if (g.costs[basis].covered / g.completed < thresholds.cost_coverage) return 'Cost coverage low';
     if (mode === 'time' && g.duration_covered / g.completed < thresholds.cost_coverage) return 'Time coverage low';
     if (!g.tickets.filter(t => ['completed', 'needs_work'].includes(t.outcome)).every(t => t.model_confirmed && t.effort_confirmed)) return 'Identity unconfirmed';

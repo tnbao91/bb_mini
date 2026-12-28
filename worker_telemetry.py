@@ -109,6 +109,10 @@ def workspace_path(value, workspace):
         return None
 
 
+def codex_turn_ended(kind, phase):
+    return kind in ("turn.completed", "turn.failed") and phase != "done"
+
+
 def normalized_usage(raw, cli):
     cache_read_key = {
         "codex": "cached_input_tokens", "claude": "cache_read_input_tokens", "agy": "cache_read_tokens",
@@ -239,10 +243,10 @@ class Recorder:
         if effort:
             self.efforts.add(effort)
 
-    def observe(self, event):
+    def observe(self, event, *, stdout_range=None):
         if self.trace is not None:
             try:
-                self.trace.observe(event)
+                self.trace.observe(event, stdout_range=stdout_range)
             except (OSError, ValueError, TypeError, RecursionError):
                 self.trace_error = True
         if self.cli == "codex":
@@ -260,7 +264,7 @@ class Recorder:
             self.partial |= self.turn == "running"
             self.turn = "running"
             self.log("Model turn started")
-        elif kind in ("turn.completed", "turn.failed") and self.turn != "done":
+        elif codex_turn_ended(kind, self.turn):
             self.turn = "done"
             self.log("Model turn completed" if kind == "turn.completed" else "Model turn failed")
             usage = normalized_usage(mapping(event.get("usage")), "codex")

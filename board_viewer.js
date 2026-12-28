@@ -13,10 +13,38 @@ function filterTrace(control) {
   const message = panel.querySelector('[data-event-count]');
   if (message) message.textContent = `${count} of ${rows.length} captured events`;
 }
+
+function revealWorkerEvidence(target) {
+  if (!target) return;
+  const panel = target.closest('.trace-content');
+  if (target.parentElement?.hidden && panel) {
+    panel.querySelector('input[type="search"]').value = '';
+    panel.querySelector('[data-event-kind]').value = '';
+    filterTrace(target);
+  }
+  for (let detail = target.closest('details'); detail; detail = detail.parentElement?.closest('details')) {
+    detail.open = true;
+  }
+  target.scrollIntoView({ block: 'nearest' });
+  target.querySelector('summary')?.focus({ preventScroll: true });
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   for (const input of document.querySelectorAll('.trace-content input[type="search"]')) filterTrace(input);
+  const target = document.getElementById(location.hash.slice(1));
+  if (target?.closest('main') && target.closest('.trace-content')) revealWorkerEvidence(target);
 });
 document.addEventListener('click', async (event) => {
+  const evidence = event.target.closest('[data-worker-evidence]');
+  if (evidence && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+    const scope = evidence.closest('.attempt-body') || document;
+    const target = scope.querySelector(`[data-detail="${CSS.escape(evidence.dataset.workerEvidence)}"]`);
+    if (target) {
+      event.preventDefault();
+      revealWorkerEvidence(target);
+    }
+    return;
+  }
   const open = event.target.closest('[data-open-trace]');
   if (open) {
     const source = open.closest('.trace-panel')?.querySelector('.trace-content');

@@ -3,10 +3,11 @@ import sqlite3
 import subprocess
 import tempfile
 import unittest
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
 from pathlib import Path
 
 from workflow_performance import load_policy, recommendation, ticket_metrics
+from workflow_board import render_board
 from workflow_store import WorkflowError, write_record
 from worker_telemetry import SCHEMA
 
@@ -107,10 +108,25 @@ class PerformanceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / 'performance-policy.json').write_text('{"quality": 4}')
+            write_record(root / 'tickets/T-1.md', {'id': 'T-1', 'title': 'Readable ticket'}, '# Readable ticket')
+            board = render_board(root, live=True)
+            self.assertIn("Readable ticket", board)
+            self.assertIn("Performance unavailable", board)
             with self.assertRaises(WorkflowError):
                 load_policy(root)
             (root / 'performance-policy.json').write_text('{"evaluated": 30}')
             self.assertEqual(load_policy(root)['evaluated'], 30)
+
+    def test_zero_cost_coverage_still_requires_a_median_cost(self):
+        missing = self.fixture(['completed'] * 20, cost=None)
+        observed = self.fixture(['completed'] * 20, cost=0, prefix='B', model='model-b')
+        policy = dict(ticket_metrics(*missing)['thresholds'], cost_coverage=0)
+        data = ticket_metrics(*missing, policy=policy)
+        self.assertEqual(recommendation(data, self.catalog(), 'bug', 'frontend', 'easy')['status'], 'insufficient')
+        data = ticket_metrics(*[{**left, **right} for left, right in zip(missing, observed)], policy=policy)
+        result = recommendation(data, self.catalog(), 'bug', 'frontend', 'easy')
+        self.assertEqual(result['status'], 'selected')
+        self.assertEqual(result['selection']['model'], 'model-b')
 
     def test_close_costs_require_user_decision(self):
         a = self.fixture(['completed'] * 20, cost=.1)
@@ -166,6 +182,11 @@ class PerformanceTests(unittest.TestCase):
             self.assertEqual(history['metrics']['groups'][0]['evaluated'], 1)
             self.assertEqual(history['metrics']['skipped_tickets'], ['T-2', 'T-3'])
             self.assertIsNone(history['metrics']['period']['since'])
+            board = render_board(root, live=True, since=date(2025, 1, 1))
+            self.assertIn("No monitored attempts in this date range.", board)
+            self.assertIn("data-perf-filter='type'><option value=''>All</option><option value='bug'>", board)
+            self.assertIn("name='since' value='2025-01-01'", board)
+            self.assertNotIn("<option value='balanced'>", board)
 
 
 if __name__ == '__main__':

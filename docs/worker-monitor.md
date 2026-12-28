@@ -107,3 +107,5 @@ When quota prevents progress, record a `BLOCKED` handoff with the blocker and th
 A monitored worker can run `"$BB_CLI_PATH" ask "Your question"` to wait for a user decision. The live Board shows **Waiting for input** under Worker monitors; the answer is returned as the command output, so the provider continues its existing session. The worker must choose to call this command; arbitrary provider prompts are not automatically intercepted. Worker CLI tool timeouts can interrupt the wait.
 
 Questions and answers are stored in the attempt's private `H-N.questions.runtime.json` and shown in the handoff on the Board. They may contain sensitive project information. The Board shows an answer as sent until the command reads it; if the worker or monitor stops, delivery is not guaranteed. A Board restart preserves pending questions. An offline monitor cannot accept an answer because the worker's status is unknown.
+
+If the monitor goes offline while a question awaits an answer, `bb ask` marks the question interrupted and exits with an error. An answer already saved can still be received.

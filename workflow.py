@@ -19,6 +19,7 @@ from workflow_evidence import cleanup_evidence, evidence_dir, normalize_evidence
 from workflow_board import render_board, serve_board
 from workflow_github import verify_github_pr
 from workflow_install import init_project, update_project
+from workflow_investigation import allowed_paths
 from workflow_worktree import (
     clean_merged_worktrees, managed_worktree_path, prepare_worktree, project_git, resolve_commit,
     verify_committed_work, verify_merge, verify_worktree,
@@ -354,7 +355,9 @@ def monitor_attempt(root, args, *, assign=False):
                 raise
             latest, body = active_attempt(root, args.ticket, attempt)
             trace_base = resolve_commit(worktree, worker_env, "HEAD")
-            latest.update(branch=branch, worktree=worktree.relative_to(root).as_posix(), base_ref=base_ref)
+            _, ticket_body = load_ticket(root, args.ticket)
+            latest.update(branch=branch, worktree=worktree.relative_to(root).as_posix(), base_ref=base_ref,
+                          allowed_files_at_launch=allowed_paths(ticket_body))
             write_record(handoff, latest, body)
             save(state)
         recorder = start_recording(root, latest, args.argv, state, workspace=worktree)
@@ -381,6 +384,8 @@ def monitor_attempt(root, args, *, assign=False):
                 with write_lock(root):
                     apply_worker_result(root, args.ticket, attempt, handoff, worker_head=worker_head)
             except (OSError, ValueError, WorkflowError) as error:
+                state["result_error"] = str(error)
+                save(state)
                 print(f"Worker result not applied: {error}. Review {worker_result_path(handoff)}.", file=sys.stderr)
                 return status or 1
             return status

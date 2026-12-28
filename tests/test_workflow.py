@@ -8,6 +8,7 @@ import select
 import subprocess
 import sys
 import tempfile
+import time
 from time import monotonic, sleep
 import unittest
 from unittest.mock import patch
@@ -116,6 +117,33 @@ class WorkflowTests(unittest.TestCase):
                     worker.wait(timeout=10)
                 board.terminate()
                 board.wait(timeout=10)
+
+    def test_ask_exits_when_the_monitor_goes_offline(self):
+        self.new_ticket("T-1")
+        self.run_cli(self.cli, "assign", "T-1", "worker")
+        handoff = self.workflow / "handoffs/T-1/H-1.md"
+        runtime = handoff.with_suffix(".runtime.json")
+        question = handoff.with_suffix(".questions.runtime.json")
+        state = {"phase": "running", "monitor_id": "a" * 32, "last_heartbeat_at": time.time()}
+        runtime.write_text(json.dumps(state))
+        env = {**os.environ, "BB_HANDOFF_PATH": str(handoff)}
+        with subprocess.Popen([self.cli, "ask", "Which option?"], env=env, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True) as worker:
+            try:
+                deadline = monotonic() + 10
+                while not question.exists() and worker.poll() is None and monotonic() < deadline:
+                    sleep(0.05)
+                self.assertTrue(question.exists())
+                state["last_heartbeat_at"] = time.time() - 40
+                runtime.write_text(json.dumps(state))
+                _, error = worker.communicate(timeout=5)
+                self.assertEqual(worker.returncode, 1)
+                self.assertIn("The monitor is no longer active", error)
+                self.assertEqual(json.loads(question.read_text())[0]["status"], "interrupted")
+            finally:
+                if worker.poll() is None:
+                    worker.terminate()
+                    worker.communicate(timeout=5)
 
     def test_live_board_displays_cli_tickets_and_rejects_ticket_writes(self):
         self.new_ticket("T-1")
@@ -444,6 +472,12 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("does not match worker branch bb/T-1/H-1", result.stderr)
         handoff = self.workflow / "handoffs/T-1/H-1.md"
         self.assertIsNone(json.loads(handoff.read_text().splitlines()[1])["result"])
+        self.run_cli(self.cli, "board")
+        board = (self.workflow / "board.html").read_text()
+        self.assertIn("Worker report staged · not applied", board)
+        self.assertIn("<strong>PASS</strong>", board)
+        self.assertIn("does not match worker branch", board)
+        self.assertIn("then use <code>bb result</code>", board)
         self.assertTrue(handoff.with_suffix(".result.runtime.json").exists())
 
     def test_uncommitted_worker_changes_cannot_pass_or_mark_ticket_done(self):
@@ -459,6 +493,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("contains uncommitted changes", run.stderr)
         handoff = self.workflow / "handoffs/T-1/H-1.md"
         self.assertIsNone(json.loads(handoff.read_text().splitlines()[1])["result"])
+        self.run_cli(self.cli, "board")
+        board = (self.workflow / "board.html").read_text()
+        self.assertIn("Worker report staged · not applied", board)
+        self.assertIn("contains uncommitted changes", board)
         manual = self.run_cli(self.cli, "result", "T-1", "1", "PASS", "--summary", "Checked",
                               "--check", "Verified", "--reference", "HEAD",
                               "--evidence", "https://example.invalid/evidence", status=1)

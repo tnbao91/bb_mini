@@ -23,6 +23,7 @@ workflow_board.py
 workflow_evidence.py
 workflow_github.py
 workflow_install.py
+workflow_investigation.py
 workflow_performance.py
 workflow_store.py
 workflow_telemetry_view.py

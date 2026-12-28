@@ -57,6 +57,7 @@ A fresh install creates this structure under the project root:
 ├── workflow_evidence.py
 ├── workflow_github.py
 ├── workflow_install.py
+├── workflow_investigation.py
 ├── workflow_performance.py
 ├── workflow_store.py
 ├── workflow_telemetry_view.py

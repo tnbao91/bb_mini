@@ -169,7 +169,7 @@ def read_files(process, streams, command_state, publish, recorder, check_stop):
     pending = {name: b"" for name in streams}
     discarded = {name: False for name in streams}
 
-    def consume(name, data):
+    def consume(name, data, end):
         event, marked_error = decode_worker_event(data.strip())
         if event is None:
             return
@@ -178,7 +178,7 @@ def read_files(process, streams, command_state, publish, recorder, check_stop):
             command_state["issue"] = None if issue == "clear" else issue
         if recorder is not None:
             if name == "stdout":
-                recorder.observe(event)
+                recorder.observe(event, stdout_range=(end - len(data), end))
             if issue and issue != "clear":
                 recorder.log("Worker reported an issue", issue)
 
@@ -197,7 +197,9 @@ def read_files(process, streams, command_state, publish, recorder, check_stop):
                 except BrokenPipeError:
                     streams[name] = (source, None)
             command_state["last_output_at"] = time()
+            end = source.tell() - len(chunk)
             for part in chunk.splitlines(keepends=True):
+                end += len(part)
                 complete = part.endswith(b"\n")
                 if not discarded[name]:
                     if len(pending[name]) + len(part) <= MAX_EVENT_BYTES:
@@ -208,7 +210,7 @@ def read_files(process, streams, command_state, publish, recorder, check_stop):
                         command_state["telemetry_truncated"] = True
                 if complete:
                     if not discarded[name]:
-                        consume(name, pending[name])
+                        consume(name, pending[name], end)
                     pending[name] = b""
                     discarded[name] = False
             command_state[name + "_read_offset"] = source.tell() - len(pending[name])
@@ -222,7 +224,7 @@ def read_files(process, streams, command_state, publish, recorder, check_stop):
                 command_state["telemetry_truncated"] = True
             for name in streams:
                 if pending[name] and not discarded[name]:
-                    consume(name, pending[name])
+                    consume(name, pending[name], streams[name][0].tell())
                     command_state[name + "_read_offset"] = streams[name][0].tell()
                 if discarded[name]:
                     command_state["telemetry_truncated"] = True

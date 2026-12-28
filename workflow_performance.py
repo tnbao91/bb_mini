@@ -205,7 +205,7 @@ def recommendation(metrics, catalog, task_type, domain, difficulty, basis="estim
     eligible = []
     for group in groups:
         cost = group["costs"][basis]
-        if (group["evaluated"] < policy["evaluated"] or group["completed"] < policy["completed"] or
+        if (cost["median"] is None or group["evaluated"] < policy["evaluated"] or group["completed"] < policy["completed"] or
             group["completion_rate"] < policy["quality"] or cost["covered"] / group["completed"] < policy["cost_coverage"]):
             continue
         # Requested labels are useful for display but cannot prove actual configuration.

@@ -25,7 +25,8 @@ from workflow_store import (
     ticket_id, ticket_paths, ticket_state, timestamp,
 )
 from workflow_telemetry_view import (
-    evidence_link, load_telemetry, read_trace, render_comparison, render_run, render_ticket_totals, render_timeline, trace_evidence,
+    evidence_link, load_telemetry, read_trace, render_comparison, render_investigation, render_run, render_ticket_totals,
+    render_timeline, trace_evidence,
     ticket_label, syntax_text, highlight_script, VIEWER_CSS,
 )
 
@@ -224,25 +225,39 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False):
             notices = [("Monitoring data unavailable", "The board could not read this attempt's monitoring data.")]
         run = runs.get((ticket["id"], attempt["attempt"]))
         staged_report = ""
-        if attempt.get("result") is None and runtime and runtime.get("phase") in ("starting", "running") and not monitor_active(runtime):
+        if attempt.get("result") is None:
             try:
                 staged = json.loads(handoff.with_suffix(".result.runtime.json").read_text(encoding="utf-8"))
                 if isinstance(staged, dict):
+                    result_error = (runtime or {}).get("result_error") or (runtime or {}).get("worktree_error")
+                    if result_error:
+                        guidance = f"{html_text(redact(str(result_error)))} Review the evidence, resolve the issue, then use <code>bb result</code>."
+                    elif monitor_active(runtime):
+                        guidance = "The monitor applies the report after the worker exits."
+                    elif runtime and runtime.get("phase") in ("starting", "running"):
+                        guidance = "Monitor is offline. Verify the worker state before recording the result with <code>bb result</code>."
+                    else:
+                        guidance = "Review the staged report and the worker output before recording the result with <code>bb result</code>."
+                    verdict = html_text(staged.get("result", ""))
                     staged_report = (f"<details data-detail='{identifier}-{attempt['attempt']}-staged'><summary>Worker report staged · not applied</summary>"
-                                     "<p>Monitor is offline. Review the report and verify worker state before recording a result.</p>"
+                                     f"<p><strong>{verdict}</strong> {guidance}</p>"
                                      f"<pre>{syntax_text(json.dumps(redact(staged), ensure_ascii=False, indent=2), 'json')}</pre></details>")
             except (OSError, ValueError, TypeError):
                 pass
         incomplete = runtime and (runtime.get("telemetry_error") or runtime.get("telemetry_truncated"))
+        workspace = root / attempt["worktree"] if attempt.get("worktree") else None
         if run is not None:
             ticket_runs.append(run)
-            telemetry_html = render_run(run, attempt, live=live, incomplete=incomplete, runtime=runtime)
+            telemetry_html = render_run(run, attempt, live=live, incomplete=incomplete, runtime=runtime, workspace=workspace)
             model_html = ""
         else:
             telemetry_html = "<p>Worker telemetry unavailable for this attempt.</p>" if incomplete else ""
             recovered = read_trace(root, ticket["id"], attempt["attempt"])
             if recovered is not None:
                 prefix = f"{ticket['id']}-{attempt['attempt']}-offline"
+                timing = {"started": (runtime or {}).get("started_at"), "finished": (runtime or {}).get("finished_at"),
+                          "observed_until": (runtime or {}).get("last_heartbeat_at")}
+                telemetry_html += render_investigation(recovered, timing, attempt.get("allowed_files_at_launch"), workspace, prefix)
                 telemetry_html += (f"<details data-detail='{html_text(prefix)}-trace'><summary>Detailed worker trace</summary>"
                                    f"{trace_evidence(recovered, prefix=prefix)}</details>")
         reference = attempt.get("reference")
@@ -359,9 +374,14 @@ def render_board(root, *, live=False, since=None, until=None, control_token=None
     )
     template = (ROOT / "board_template.html").read_text(encoding="utf-8")
     from workflow_performance import load_policy
-    comparison = render_comparison(
-        tickets, attempts, runs, unavailable=telemetry_unavailable, live=live, since=since, until=until, policy=load_policy(root),
-    )
+    try:
+        policy = load_policy(root)
+    except WorkflowError as error:
+        comparison = f"<p class='notice' role='status'>Performance unavailable. {html_text(error)}</p>"
+    else:
+        comparison = render_comparison(
+            tickets, attempts, runs, unavailable=telemetry_unavailable, live=live, since=since, until=until, policy=policy,
+        )
     metrics = (
         ("open", sum(map(len, groups.values())) - len(groups["Done"]), "Open tickets"),
         ("in-progress", len(groups["In Progress"]), "In progress"),
@@ -615,10 +635,8 @@ def serve_board(root, port):
                             continue
                     content = render_monitors(root, attempts, control_token)
                 else:
-                    dates = {
-                        key: date.fromisoformat(params[key][0]) if key in params else None
-                        for key in ("since", "until")
-                    }
+                    dates = {key: date.fromisoformat(params[key][0]) for key in ("since", "until")
+                             if key in params and "clear-dates" not in params}
                     content = render_board(root, live=True, control_token=control_token, **dates)
                 status = 200
             except (KeyError, ValueError):

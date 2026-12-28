@@ -173,7 +173,7 @@ class Trace:
         self.cli = cli
         self.terminal = False
 
-    def observe(self, event):
+    def observe(self, event, *, stdout_range=None):
         kind = event.get("type") or event.get("event")
         if self.cli == "codex" and kind == "turn.started":
             self.terminal = False
@@ -182,11 +182,14 @@ class Trace:
         ):
             self.terminal = True
         self.sequence += 1
-        payload = json.dumps({"sequence": self.sequence, "received_at": time(), "event": redact(event)},
+        metadata = {"sequence": self.sequence, "received_at": time()}
+        if stdout_range is not None:
+            metadata["stdout_range"] = stdout_range
+        payload = json.dumps({**metadata, "event": redact(event)},
                              ensure_ascii=False, separators=(",", ":")) + "\n"
         encoded = payload.encode("utf-8")
         if len(encoded) > MAX_EVENT_BYTES:
-            payload = json.dumps({"sequence": self.sequence, "received_at": time(),
+            payload = json.dumps({**metadata,
                                   "event_type": kind, "truncated": True,
                                   "preview": payload[:8192]}, ensure_ascii=False) + "\n"
             encoded = payload.encode("utf-8")
@@ -231,7 +234,11 @@ def snapshot(trace, worktree, env, base):
         "unstaged": git_capture(worktree, env, "diff", "--no-ext-diff", "--no-color", "--"),
         "untracked": git_capture(worktree, env, "ls-files", "--others", "--exclude-standard", "-z"),
     }
-    names = captures["untracked"].get("text", "").split("\0")
+    names = captures["untracked"].get("text", "").split("\0")[:-1]
+    paths = git_capture(worktree, env, "diff", "--name-only", "--no-renames", "-z", base, "--")
+    changed = paths.get("text", "").split("\0")[:-1]
+    staged = git_capture(worktree, env, "diff", "--name-only", "--no-renames", "-z", "--cached", base, "--")
+    changed.extend(staged.get("text", "").split("\0")[:-1])
     captures["untracked"]["text"] = "\n".join(name for name in names if name)
     files, total = [], 0
     for name in (name for name in names if name):
@@ -254,4 +261,6 @@ def snapshot(trace, worktree, env, base):
         except OSError as error:
             files.append({"path": name, "error": str(error)})
     atomic_write(trace.directory / "git.json", json.dumps({"base": base, "captured_at": time(),
-                 "sections": captures, "untracked_files": files}, ensure_ascii=False, indent=2) + "\n", mode=0o600)
+                 "sections": captures, "untracked_files": files, "changed_paths": sorted(set(changed + names) - {""}),
+                 "paths_partial": any(part.get("truncated") or part.get("error") for part in (paths, staged, captures["untracked"]))},
+                 ensure_ascii=False, indent=2) + "\n", mode=0o600)

@@ -831,6 +831,40 @@
     filterMonitors();
   });
   telemetry.addEventListener("change", filterPerformance);
+  telemetry.addEventListener("submit", async (event) => {
+    if (!event.target.matches("[data-attempt-dates]")) return;
+    event.preventDefault();
+    const form = event.target;
+    const button = event.submitter || form.querySelector("button");
+    const url = new URL(form.action);
+    if (button.name !== "clear-dates") {
+      for (const [name, value] of new FormData(form)) {
+        if (value) url.searchParams.set(name, value);
+      }
+    }
+    button.disabled = true;
+    try {
+      const next = new DOMParser().parseFromString(await fetchFragment(url), "text/html");
+      const current = form.closest(".legacy-performance");
+      const attempts = next.querySelector(".legacy-performance");
+      if (!attempts || !current.isConnected) return;
+      for (const select of current.querySelectorAll("select[data-filter]")) {
+        const replacement = attempts.querySelector(`select[data-filter="${select.dataset.filter}"]`);
+        if (replacement && Array.from(replacement.options).some(option => option.value === select.value)) {
+          replacement.value = select.value;
+        }
+      }
+      attempts.open = true;
+      current.replaceWith(attempts);
+      history.replaceState(history.state, "", url);
+      filterPerformance();
+      attempts.querySelector("button[type=submit]").focus();
+    } catch {
+      button.textContent = "Retry attempt dates";
+    } finally {
+      button.disabled = false;
+    }
+  });
 
   drawer.querySelector("[data-close]").addEventListener("click", () => drawer.close());
   drawer.addEventListener("click", (event) => {

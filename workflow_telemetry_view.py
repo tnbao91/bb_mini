@@ -12,8 +12,11 @@ from statistics import median
 from time import time
 from urllib.parse import urlencode
 
+from worker_health import read_runtime
 from worker_telemetry import TOKEN_KEYS, database_path, read_connection
 from worker_trace import trace_dir
+from workflow_investigation import analyze_trace
+from workflow_store import WorkflowError, attempt_path, read_record
 
 EVENT_LIMIT = 40
 MEASURES = dict(zip(
@@ -290,7 +293,7 @@ def read_trace(root, ticket, attempt):
         return {"events": [], "status": {"error": True}, "git": None}
 
 
-def trace_event_list(events, prefix="trace"):
+def trace_event_list(events, prefix="trace", offset=0):
     items = []
     for index, entry in enumerate(events):
         event = entry.get("event", {})
@@ -314,7 +317,10 @@ def trace_event_list(events, prefix="trace"):
         payload = json.dumps(event, ensure_ascii=False, indent=2) if event else (
             "Event exceeded capture limit. Preview:\n" + str(entry.get("preview", "")))
         label = f"{when} · {kind} {subtype} {action}{outcome}"
-        key = f"{prefix}-event-{entry.get('sequence', index)}"
+        key = f"{prefix}-event-{offset + index}"
+        source = entry.get("stdout_range")
+        provenance = (f"<p>Source stdout.log · bytes {source[0]}–{source[1]} (exclusive end)</p>"
+                      if isinstance(source, list) and len(source) == 2 and all(type(value) is int for value in source) else "")
         full_action = nested.get("command") or params.get("CommandLine")
         command_view = (f"<details data-detail='{text(key)}-command'><summary>Command</summary><pre tabindex='0' aria-label='Command'>"
                         + code_text(full_action, "bash") + "</pre></details>"
@@ -324,8 +330,8 @@ def trace_event_list(events, prefix="trace"):
             f"{code_text(source, language)}</pre></details>"
             for index, (language, source) in enumerate(event_code_blocks(event))
         )
-        items.append(f"<li data-event-type='{text(kind)}'><details data-detail='{text(key)}'><summary>{text(label)}</summary>"
-                     f"{command_view}{snippets}<pre tabindex='0' aria-label='Event JSON'>{syntax_text(payload, 'json') if event else text(payload)}</pre></details></li>")
+        items.append(f"<li data-event-type='{text(kind)}'><details id='{text(key)}' data-detail='{text(key)}'><summary>{text(label)}</summary>"
+                     f"{provenance}{command_view}{snippets}<pre tabindex='0' aria-label='Event JSON'>{syntax_text(payload, 'json') if event else text(payload)}</pre></details></li>")
     return "<ol class='worker-events trace-events'>" + "".join(items) + "</ol>"
 
 
@@ -348,7 +354,7 @@ def trace_evidence(trace, *, limit=None, prefix="trace", full_url=None):
     shown = events[-limit:] if limit else events
     note = f"Showing latest {len(shown)} of {len(events)} captured events." if limit and len(events) > limit else ""
     notices = "".join(f"<p>{text(item)}</p>" for item in [*notes, note] if item)
-    body = trace_event_list(shown, prefix) if shown else "<p>No detailed events captured.</p>"
+    body = trace_event_list(shown, prefix, len(events) - len(shown)) if shown else "<p>No detailed events captured.</p>"
     types = sorted({str(entry.get('event', {}).get('type') or entry.get('event', {}).get('event')
                         or entry.get('event_type') or 'unknown') for entry in shown})
     options = "".join(f"<option value='{text(kind)}'>{text(kind)}</option>" for kind in types)
@@ -410,7 +416,7 @@ def trace_evidence(trace, *, limit=None, prefix="trace", full_url=None):
             language = str(item.get('path', '')).rsplit('.', 1)[-1]
             pieces.append(f"<details data-detail='{text(prefix)}-untracked-{index}'><summary>Untracked: {text(item.get('path', 'unknown') + suffix)}</summary>"
                           f"<pre tabindex='0' aria-label='Untracked file content'>{code_text(content, language)}</pre></details>")
-        git_html = (f"<details data-detail='{text(prefix)}-git'><summary>Git evidence · base {text(trace['git'].get('base', 'unknown'))}</summary>"
+        git_html = (f"<details id='{text(prefix)}-git' data-detail='{text(prefix)}-git'><summary>Git evidence · base {text(trace['git'].get('base', 'unknown'))}</summary>"
                     + "".join(pieces) + "</details>")
     full_link = f"<p><a href='{text(full_url)}'>Open full live timeline</a></p>" if full_url else ""
     return ("<section class='trace-panel'><button type='button' class='trace-open' data-open-trace>Open expanded trace</button>"
@@ -418,7 +424,102 @@ def trace_evidence(trace, *, limit=None, prefix="trace", full_url=None):
             "trace can contain sensitive data.</p>" + notices + full_link + search + body + recovery_html + git_html + "</div></section>")
 
 
-def render_run(run, handoff, *, live, incomplete=False, runtime=None):
+def render_investigation(trace, run, allowed_files, workspace, prefix, *, full_url=""):
+    if trace is None:
+        return ""
+    activities, sessions, elapsed, covered, flags = analyze_trace(trace, run, allowed_files, workspace)
+    events = trace["events"]
+    status = trace["status"]
+    if not events and not trace.get("git") and not trace.get("recovery"):
+        return ""
+
+    def evidence(ref):
+        target = f"{prefix}-git" if ref == "git" else f"{prefix}-event-{ref}"
+        label = "Git evidence" if ref == "git" else f"Event {ref + 1}"
+        return f"<a data-worker-evidence='{text(target)}' href='{text(full_url)}#{text(target)}'>{label}</a>"
+
+    def metrics(usage, *, show_missing=False):
+        measures = []
+        for key, label in MEASURES.items():
+            if key in usage:
+                number = usage[key]
+                value = f"${number:,.6f}" if key.endswith("_usd") else f"{number:,}"
+                measures.append(f"{label} {value}")
+            elif show_missing:
+                measures.append(f"{label} unavailable")
+        return text(" · ".join(measures) or "Usage unavailable")
+
+    def activity_row(item):
+        refs = " · ".join(evidence(ref) for ref in dict.fromkeys((item.start, item.end)) if ref is not None)
+        duration = f"{item.duration:.2f}s · {item.timing}" if item.duration is not None else "Duration unavailable"
+        label = item.command or item.target
+        action = f" · <code>{text(label[:240])}{'…' if len(label) > 240 else ''}</code>" if label else ""
+        outcome = f" · {text(item.outcome)}" if item.outcome else ""
+        return f"<li><strong>{text(item.label)}</strong>{action}{outcome} · {duration} · {refs}</li>"
+
+    visible = activities[-40:] if full_url else activities
+    children = defaultdict(list)
+    for item in visible:
+        if item.turn is not None:
+            children[item.turn].append(item)
+    turns = {item.start for item in visible if item.label == "Codex turn" and item.start is not None}
+    rows = []
+    for item in visible:
+        if item.label == "Codex turn":
+            refs = " · ".join(evidence(ref) for ref in (item.start, item.end) if ref is not None)
+            duration = f" · {item.duration:.2f}s between received events" if item.duration is not None else ""
+            detail = f"<ol>{''.join(activity_row(child) for child in children[item.start])}</ol>" if children[item.start] else ""
+            marker = item.start if item.start is not None else item.end
+            rows.append(f"<li><details data-detail='{text(prefix)}-turn-{marker}'>"
+                        f"<summary>Codex turn · {metrics(item.usage)}{duration}</summary><p>{refs}</p>{detail}</details></li>")
+        elif item.turn not in turns:
+            rows.append(activity_row(item))
+    shown_flags = flags[-40:] if full_url else flags
+    signals = "".join(f"<li>{text(label)} · {' · '.join(evidence(ref) for ref in refs)}</li>" for label, refs in shown_flags)
+    totals = metrics(run.get("usage", {}), show_missing=True)
+    qualifier = " · partial" if run.get("usage_partial") else ""
+    basis = run.get("usage", {}).get("estimate_basis")
+    label = "Elapsed" if run.get("finished") is not None else "Elapsed through last heartbeat"
+    clock = ("Elapsed time unavailable" if elapsed is None else
+             f"{label} {elapsed:.2f}s · {covered:.2f}s inside paired tool intervals · {max(0, elapsed - covered):.2f}s outside paired tool intervals")
+    coverage = " · ".join(label for key, label in (
+        ("truncated", "trace truncated"), ("error", "trace read error"), ("telemetry_error", "capture error"),
+        ("running", "capture in progress"), ("offline", "monitor offline"),
+    ) if status.get(key))
+    if not status.get("running") and not status.get("terminal_seen"):
+        coverage = (coverage + " · " if coverage else "") + "terminal event unavailable"
+    if trace.get("recovery"):
+        coverage = (coverage + " · " if coverage else "") + "recovered events without timestamps are in Detailed worker trace"
+    session = ""
+    if sessions:
+        ref, usage = sessions[-1]
+        session = f"<p>Latest provider session result · {metrics(usage)} · {evidence(ref)}</p>"
+    more = (f"<p><a href='{text(full_url)}'>See all {len(activities)} activities and {len(flags)} signals</a></p>"
+            if full_url and (len(visible) < len(activities) or len(shown_flags) < len(flags)) else "")
+    git_coverage = "<p>Git path capture was partial.</p>" if (trace.get("git") or {}).get("paths_partial") else ""
+    if isinstance(allowed_files, list) and allowed_files:
+        scope = ("<details><summary>Allowed Files at launch</summary><ul>"
+                 + "".join(f"<li><code>{text(path)}</code></li>" for path in allowed_files) + "</ul></details>")
+    elif allowed_files == []:
+        scope = "<p>No explicit Allowed Files captured at launch.</p>"
+    else:
+        scope = "<p>Launch-time Allowed Files unavailable for this attempt.</p>"
+    return (
+        f"<details class='worker-investigation' data-detail='{text(prefix)}-investigation'>"
+        f"<summary>Attempt investigation · {len(activities)} activities · {len(flags)} signals</summary>"
+        f"<p>Attempt usage · {totals}{qualifier}</p>"
+        + (f"<p>Estimate basis · {text(basis)}</p>" if basis else "")
+        + f"<p>{clock}</p><p>Paired intervals use monitor receive times and count overlap once. "
+          "Time outside those intervals has no tool attribution. Usage and costs belong to turns or sessions.</p>"
+        + (f"<p>Coverage · {text(coverage)}</p>" if coverage else "")
+        + session + git_coverage + scope
+        + (f"<h4>Investigate</h4><ul class='worker-events'>{signals}</ul>" if signals else "")
+        + (f"<h4>Activity</h4><ol class='worker-events'>{''.join(rows)}</ol>" if rows else "<p>No supported activity events captured.</p>")
+        + more + "</details>"
+    )
+
+
+def render_run(run, handoff, *, live, incomplete=False, runtime=None, workspace=None):
     elapsed = f" · {run['finished'] - run['started']:.1f}s" if run["finished"] is not None else ""
     exit_code = f" · exit {run['exit_code']}" if run["exit_code"] is not None else ""
     configuration = " / ".join(run_labels(run, handoff))
@@ -445,6 +546,9 @@ def render_run(run, handoff, *, live, incomplete=False, runtime=None):
         if type(heartbeat) in (int, float) and time() - heartbeat >= 30:
             trace["status"].update(running=False, offline=True, last_heartbeat_at=heartbeat)
     trace_prefix = f"run-{run['id']}"
+    full_url = '/worker-events?' + urlencode({'run': run['id']}) if live else ""
+    investigation = render_investigation(trace, {**run, "observed_until": (runtime or {}).get("last_heartbeat_at")},
+                                         handoff.get("allowed_files_at_launch"), workspace, trace_prefix, full_url=full_url)
     detailed = (f"<details data-detail='run-{run['id']}-trace'><summary>Detailed worker trace</summary>"
                 f"{trace_evidence(trace, limit=40 if live else None, prefix=trace_prefix, full_url='/worker-events?' + urlencode({'run': run['id']}) if live else None)}"
                 "</details>"
@@ -452,7 +556,7 @@ def render_run(run, handoff, *, live, incomplete=False, runtime=None):
     return (
         f"<p>{text(configuration)}</p>"
         f"<p>Process {text(run['phase'])}{elapsed}{exit_code}</p>"
-        f"<p>{text(metrics)}</p>{estimate}{capture}{timeline}{detailed}"
+        f"<p>{text(metrics)}</p>{estimate}{capture}{investigation}{timeline}{detailed}"
     )
 
 
@@ -502,7 +606,7 @@ def render_comparison(tickets, attempts, runs, *, unavailable=False, live=False,
     if not runs:
         return "<p class='empty-message'>No monitored attempts yet. Ticket performance will appear as workers report data.</p>"
     from workflow_performance import ticket_metrics
-    ticket_data = ticket_metrics(tickets, attempts, runs, since=since, until=until, policy=policy)
+    ticket_data = ticket_metrics(tickets, attempts, runs, policy=policy)
     recent_since = (datetime.now(timezone.utc).date() - timedelta(days=ticket_data["thresholds"]["recent_days"] - 1)).isoformat()
     filters_ticket = ""
     for field, title in (("type", "Ticket type"), ("domain", "Work domain"), ("difficulty", "Difficulty"), ("provider", "Provider")):
@@ -516,8 +620,8 @@ def render_comparison(tickets, attempts, runs, *, unavailable=False, live=False,
                    f"<div class='worker-filters'>{filters_ticket}"
                    f"<label>From (UTC) <input type='date' data-perf-since value='{recent_since}'></label>"
                    "<label>Through (UTC) <input type='date' data-perf-until></label>"
-                   "<label>Rank by <select data-perf-mode><option value='balanced'>Balanced</option><option value='quality'>Quality</option>"
-                   "<option value='cost'>Cost</option><option value='time'>Time</option></select></label>"
+                   "<label>Rank by <select data-perf-mode><option value='cost'>Cost</option><option value='quality'>Quality</option>"
+                   "<option value='time'>Time</option></select></label>"
                    "<label>Cost basis <select data-perf-basis><option value='estimated_cost'>Estimated</option>"
                    "<option value='reported_cost'>CLI reported</option></select></label></div>"
                    "<p class='panel-note' data-perf-notice aria-live='polite'></p>"
@@ -577,12 +681,12 @@ def render_comparison(tickets, attempts, runs, *, unavailable=False, live=False,
                     f"<option value=''>All</option>{options}</select></label>")
     dates = ""
     if live:
-        clear_dates = "<a href='/#performance'>Clear dates</a>" if since or until else ""
+        clear_dates = "<button name='clear-dates' value='1'>Clear attempt dates</button>" if since or until else ""
         dates = (
-            "<form class='worker-filters' method='get' action='/#performance'>"
-            f"<label>From (UTC) <input type='date' name='since' value='{since or ''}'></label>"
-            f"<label>Through (UTC) <input type='date' name='until' value='{until or ''}'></label>"
-            f"<button type='submit'>Apply dates</button>{clear_dates}</form>"
+            "<form class='worker-filters' method='get' action='/#performance' data-attempt-dates>"
+            f"<label>Attempt from (UTC) <input type='date' name='since' value='{since or ''}'></label>"
+            f"<label>Attempt through (UTC) <input type='date' name='until' value='{until or ''}'></label>"
+            f"<button type='submit'>Apply attempt dates</button>{clear_dates}</form>"
         )
     empty = "<p class='empty-message'>No monitored attempts in this date range.</p>" if not groups else ""
     cost = f"<p>{text(' · '.join(cost_text))}</p>" if cost_text else ""
@@ -605,7 +709,8 @@ def render_timeline(root, run_id, page):
         return None
     with read_connection(root) as conn:
         conn.row_factory = sqlite3.Row
-        run = conn.execute("SELECT ticket_id, attempt FROM runs WHERE id = ?", (run_id,)).fetchone()
+        conn.row_factory = sqlite3.Row
+        run = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
         if not run:
             return None
         page_size = 100
@@ -621,7 +726,22 @@ def render_timeline(root, run_id, page):
         pages.append(f"<a href='?run={run_id}&amp;page={page + 1}'>Next</a>")
     body = event_list(events[:page_size]) if events else "<p>No events on this page.</p>"
     trace = read_trace(root, run["ticket_id"], run["attempt"])
-    detailed = trace_evidence(trace) if trace else "<p>Detailed trace unavailable for this attempt.</p>"
+    prefix = f"run-{run_id}"
+    handoff_path = attempt_path(root, run["ticket_id"], run["attempt"])
+    try:
+        attempt, _ = read_record(handoff_path)
+    except (OSError, WorkflowError):
+        attempt = {}
+    try:
+        runtime = read_runtime(handoff_path) or {}
+    except (OSError, ValueError):
+        runtime = {}
+    workspace = root / ".worktrees" / run["ticket_id"] / f"H-{run['attempt']}"
+    run = dict(run)
+    run["usage"] = json.loads(run["usage"])
+    run["observed_until"] = runtime.get("last_heartbeat_at")
+    investigation = render_investigation(trace, run, attempt.get("allowed_files_at_launch"), workspace, prefix)
+    detailed = trace_evidence(trace, prefix=prefix)
     return (
         "<!doctype html><html lang='en'><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width, initial-scale=1'>"
@@ -637,6 +757,6 @@ def render_timeline(root, run_id, page):
         "time{color:#a1acad;font:500 12px ui-monospace,monospace}"
         f"a:focus-visible{{outline:2px solid #d4f36b;outline-offset:3px}}{SYNTAX_CSS}{HIGHLIGHT_CSS}{VIEWER_CSS}</style>"
         f"<header><div><a href='/#attempt-{text(run['ticket_id'])}-{run['attempt']}'>← Back to {handoff}</a>"
-        f"<h1>Worker timeline</h1></div></header><main><h2>Detailed trace</h2>{detailed}<h2>Summary events</h2>{body}"
+        f"<h1>Worker timeline</h1></div></header><main>{investigation}<h2>Detailed trace</h2>{detailed}<h2>Summary events</h2>{body}"
         f"<nav aria-label='Timeline pages'>{' · '.join(pages)}</nav></main>{highlight_script()}</html>"
     ).replace("<pre>", "<pre tabindex='0'>")
