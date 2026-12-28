@@ -1,0 +1,180 @@
+/* Shared foundations for the Board, snapshots, and worker timelines. */
+:root {
+  color-scheme: light;
+  font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --canvas: #f3f5fa;
+  --surface: #fff;
+  --raised: #f7f8fc;
+  --ink: #17213b;
+  --muted: #535f77;
+  --line: #dce1ec;
+  --line-strong: #a9b3c8;
+  --accent: #4138b8;
+  --accent-soft: #eeedfe;
+  --accent-on: #fff;
+  --lane: #e9edf6;
+  --navy: #1c2245;
+  --code: #151d33;
+  --code-ink: #e7edf9;
+  --backdrop: #11193685;
+  --shadow: 0 2px 4px #18234309, 0 8px 24px #18234308;
+  --shadow-dialog: 0 24px 80px #11193640;
+  --mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  --radius: 16px;
+  --radius-small: 9px;
+  --gap: 16px;
+  --touch: 44px;
+  color: var(--ink);
+  background: var(--canvas);
+}
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; }
+[hidden] { display: none !important; }
+h1, h2, h3, h4, p { margin: 0; }
+h1, h2, h3 { line-height: 1.2; letter-spacing: -.032em; }
+h2 { font-size: clamp(23px, 2.6vw, 30px); }
+h3 { font-size: 18px; }
+a { color: var(--accent); text-underline-offset: .2em; }
+button, input, select, textarea { min-width: 0; max-width: 100%; font: inherit; color: inherit; }
+button, select, summary { cursor: pointer; }
+button:disabled { cursor: not-allowed; opacity: .58; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+button, :is(input, select, textarea):not([type="hidden"]) {
+  min-height: var(--touch);
+  padding: 8px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-small);
+  background: var(--surface);
+}
+button { font-size: 13px; font-weight: 670; }
+button:not(:disabled):hover { border-color: var(--accent); color: var(--accent); }
+input::placeholder { color: var(--muted); }
+textarea { resize: vertical; }
+summary { padding-block: 10px; font-weight: 650; }
+.surface { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
+.panel-note { color: var(--muted); font-size: 13px; }
+.notice, .worker-health {
+  background: var(--warning-soft); color: var(--warning-ink);
+  padding: 12px 14px; border-radius: var(--radius-small); overflow-wrap: anywhere;
+}
+.empty-message {
+  padding: 20px; color: var(--muted); background: var(--raised); font-size: 14px;
+  border: 1px dashed var(--line-strong); border-radius: var(--radius-small);
+}
+:root {
+  --ready-ink: #445775; --ready-soft: #e9eef7; --ready-dot: #8998b5;
+  --active-ink: #4236b2; --active-soft: #eeecff; --active-dot: #8274ef;
+  --review-ink: #066475; --review-soft: #dff5f8; --review-dot: #4ab7c7;
+  --warning-ink: #844a06; --warning-soft: #fff0d6; --warning-dot: #edb253;
+  --danger-ink: #9a304c; --danger-soft: #fce8ee; --danger-dot: #e2819c;
+  --done-ink: #166448; --done-soft: #e1f4eb; --done-dot: #5dbc98;
+}
+:root:not([data-theme="light"]) {
+  color-scheme: dark;
+  --canvas: #0e1220;
+  --surface: #161c2d;
+  --raised: #1d2538;
+  --ink: #eef1ff;
+  --muted: #adb8d0;
+  --line: #313a52;
+  --line-strong: #66748f;
+  --accent: #bab1ff;
+  --accent-soft: #2e2850;
+  --accent-on: #201948;
+  --lane: #121827;
+  --navy: #20274e;
+  --code: #0c101b;
+  --backdrop: #060911bf;
+  --shadow: 0 2px 4px #06091138, 0 8px 24px #06091122;
+  --shadow-dialog: 0 24px 80px #06091180;
+  --ready-ink: #c0cde9; --ready-soft: #28334b;
+  --active-ink: #ccc0ff; --active-soft: #322957;
+  --review-ink: #8ce0ed; --review-soft: #183b49;
+  --warning-ink: #ffcc88; --warning-soft: #422f24;
+  --danger-ink: #ffafc5; --danger-soft: #45283b;
+  --done-ink: #91dec0; --done-soft: #1c3a35;
+}
+.theme-toggle {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  min-width: var(--touch); white-space: nowrap;
+}
+.theme-toggle::before { content: "☾"; font-size: 20px; line-height: 1; }
+.theme-toggle[aria-pressed="true"]::before { content: "☀"; }
+.open { --status-color: var(--accent); --status-soft: var(--accent-soft); --status-dot: var(--accent); }
+.ready { --status-color: var(--ready-ink); --status-soft: var(--ready-soft); --status-dot: var(--ready-dot); }
+.in-progress, .monitor-live {
+  --status-color: var(--active-ink); --status-soft: var(--active-soft); --status-dot: var(--active-dot);
+}
+.in-review { --status-color: var(--review-ink); --status-soft: var(--review-soft); --status-dot: var(--review-dot); }
+.needs-work, .monitor-attention {
+  --status-color: var(--warning-ink); --status-soft: var(--warning-soft); --status-dot: var(--warning-dot);
+}
+.blocked { --status-color: var(--danger-ink); --status-soft: var(--danger-soft); --status-dot: var(--danger-dot); }
+.done, .monitor-ended {
+  --status-color: var(--done-ink); --status-soft: var(--done-soft); --status-dot: var(--done-dot);
+}
+.badge {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px;
+  border-radius: 6px; background: var(--status-soft, var(--ready-soft));
+  color: var(--status-color, var(--ready-ink)); font-size: 12px; font-weight: 640;
+}
+pre {
+  padding: 14px; max-height: 30rem; overflow: auto;
+  white-space: pre-wrap; overflow-wrap: anywhere; border-radius: var(--radius-small);
+  background: var(--code); color: var(--code-ink); font: 13px/1.6 var(--mono);
+}
+dialog {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-dialog);
+}
+dialog::backdrop { background: var(--backdrop); }
+.sr-only {
+  position: absolute; width: 1px; height: 1px; margin: -1px;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
+
+.worker-activity, .monitor-summary {
+  border: 1px solid var(--line); border-radius: var(--radius-small); padding: 0 12px;
+}
+.monitor-summary { margin-block: 10px; background: var(--raised); }
+.monitor-summary nav a { display: inline-flex; align-items: center; min-height: var(--touch); }
+
+/* Trace viewer, embedded in a handoff or opened in the full timeline. */
+.trace-workspace { width: min(96vw, 1200px); max-width: none; height: 94dvh; max-height: none; padding: 0; }
+.trace-workspace header {
+  position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center;
+  justify-content: space-between; gap: 12px; padding: 16px 20px;
+  background: var(--surface); border-bottom: 1px solid var(--line);
+}
+.trace-workspace h2 { font-size: 20px; }
+.trace-workspace .trace-body { padding: 20px; overflow-wrap: anywhere; }
+.trace-actions, .trace-code-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.trace-note { color: var(--muted); margin-bottom: 16px; }
+.trace-workspace details { margin-block: 10px; border: 1px solid var(--line); border-radius: var(--radius-small); padding-inline: 12px; }
+.trace-workspace ol { padding-left: 24px; }
+.trace-filters { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; margin: 12px 0; }
+.trace-filters label { display: grid; gap: 5px; color: var(--muted); font-size: 13px; min-width: 0; }
+.trace-filters [data-event-count] { color: var(--muted); font-size: 13px; }
+.trace-workspace.no-wrap pre { white-space: pre; overflow-wrap: normal; }
+.trace-open { margin: 8px 0; }
+.trace-code-actions { justify-content: flex-end; margin-bottom: 4px; }
+
+.timeline > header { background: var(--surface); border-bottom: 1px solid var(--line); padding: 26px 16px; }
+.timeline > header > div, .timeline > main { max-width: 64rem; margin: auto; }
+.timeline-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.timeline h1 { margin-top: 8px; font-size: clamp(26px, 5vw, 42px); }
+.timeline > main { padding: 24px 16px; }
+.timeline > main h2 { margin-block: 20px 12px; }
+.timeline > main ol { padding: 10px 16px 10px 40px; margin: 0 0 16px; }
+.timeline > main li { padding: 7px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.timeline > main li:last-child { border: 0; }
+.timeline time { color: var(--muted); font: 12px var(--mono); }
+
+@media (max-width: 640px) {
+  :is(input, select, textarea):not([type="hidden"]) { font-size: 16px; }
+  .trace-workspace { width: 100%; height: 100dvh; margin: 0; border-radius: 0; }
+  .trace-workspace header, .trace-workspace .trace-body { padding: 14px; }
+}

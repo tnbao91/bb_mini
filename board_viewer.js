@@ -32,6 +32,7 @@ function revealWorkerEvidence(target) {
 document.addEventListener('DOMContentLoaded', () => {
   for (const input of document.querySelectorAll('.trace-content input[type="search"]')) filterTrace(input);
   const target = document.getElementById(location.hash.slice(1));
+  if (target?.matches('.monitor-summary')) target.open = true;
   if (target?.closest('main') && target.closest('.trace-content')) revealWorkerEvidence(target);
 });
 document.addEventListener('click', async (event) => {
@@ -57,6 +58,9 @@ document.addEventListener('click', async (event) => {
       '<button type="button" data-close-trace autofocus>Close</button></div></header>' +
       '<div class="trace-body"><p class="trace-note">View captured when opened. Close and reopen to see newer data.</p></div>';
     const content = source.cloneNode(true);
+    for (const item of content.querySelectorAll('[id]')) item.removeAttribute('id');
+    const type = content.querySelector('[data-event-kind]');
+    if (type) type.value = source.querySelector('[data-event-kind]').value;
     dialog.querySelector('.trace-body').append(content);
     const search = content.querySelector('input[type="search"]');
     if (search) filterTrace(search);

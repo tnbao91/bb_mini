@@ -40,42 +40,23 @@ HIGHLIGHT_CSS = (".hljs-keyword,.hljs-selector-tag,.hljs-literal{color:#c4a7ed}"
                  ".hljs-number,.hljs-symbol,.hljs-variable,.hljs-template-variable{color:#e8bd88}"
                  ".hljs-title,.hljs-section,.hljs-attr,.hljs-attribute,.hljs-built_in{color:#93c5fd}"
                  ".hljs-comment,.hljs-quote{color:#a1acad;font-style:italic}"
-                 ".hljs-deletion{color:#f3a5a5}"
-                 "pre:focus-visible{outline:2px solid #d4f36b;outline-offset:2px}")
-VIEWER_CSS = """
-.trace-workspace { box-sizing:border-box; width:min(96vw,1200px); max-width:none; height:94dvh;
- max-height:none; padding:0; border:1px solid #505d5e; border-radius:10px; color:#edf1ec;
- background:#171c1e; box-shadow:0 20px 80px #000a; }
-.trace-workspace::backdrop { background:#080c0ddd; }
-.trace-workspace *, .trace-panel * { box-sizing:border-box; }
-.trace-workspace header { position:sticky; top:0; z-index:1; display:flex; flex-wrap:wrap;
- align-items:center; justify-content:space-between; gap:12px; padding:16px 20px; background:#202628;
- border-bottom:1px solid #505d5e; }
-.trace-workspace h2 { margin:0; font:650 20px/1.3 system-ui,sans-serif; letter-spacing:0; }
-.trace-workspace .trace-body { padding:20px; font:15px/1.55 system-ui,sans-serif; overflow-wrap:anywhere; }
-.trace-workspace .trace-actions, .trace-code-actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
-.trace-workspace button, .trace-panel button { cursor:pointer; border:1px solid #505d5e; border-radius:5px;
- padding:8px 11px; background:#202628; color:#edf1ec; font:600 13px/1.3 system-ui,sans-serif; }
-.trace-workspace button:hover, .trace-panel button:hover { border-color:#d4f36b; }
-.trace-workspace :is(button,input,summary,[tabindex='0']):focus-visible, .trace-panel button:focus-visible
- { outline:2px solid #d4f36b; outline-offset:2px; }
-.trace-workspace .trace-note { color:#a1acad; margin:0 0 16px; }
-.trace-workspace details { margin:10px 0; border:1px solid #323b3d; border-radius:6px; padding:10px; }
-.trace-workspace summary { cursor:pointer; font-weight:600; overflow-wrap:anywhere; }
-.trace-workspace ol { padding-left:24px; }
-.trace-workspace input { color:#edf1ec; background:#14191b; border:1px solid #505d5e; border-radius:5px; padding:9px; max-width:100%; }
-.trace-filters { display:flex; gap:10px; flex-wrap:wrap; align-items:end; margin:12px 0; }
-.trace-filters label { display:grid; gap:5px; color:#a1acad; font:500 13px/1.4 system-ui,sans-serif; }
-.trace-filters :is(input,select) { min-height:38px; max-width:100%; color:#edf1ec; background:#14191b;
- border:1px solid #505d5e; border-radius:5px; padding:8px; font:14px system-ui,sans-serif; }
-.trace-filters [data-event-count] { color:#a1acad; font:13px system-ui,sans-serif; }
-.trace-workspace pre { color:#edf1ec; background:#101315; border-radius:5px; padding:14px;
- font:14px/1.6 ui-monospace,monospace; max-height:60vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; }
-.trace-workspace.no-wrap pre { white-space:pre; overflow-wrap:normal; }
-.trace-open { margin:8px 0; }
-.trace-code-actions { justify-content:flex-end; margin-bottom:4px; }
-@media(max-width:600px){.trace-workspace{width:100%;height:100dvh;border-radius:0}.trace-workspace header,.trace-workspace .trace-body{padding:14px}}
-"""
+                 ".hljs-deletion{color:#f3a5a5}")
+
+
+THEME_CONTROL = ("<button type='button' class='theme-toggle' data-theme-toggle "
+                 "aria-pressed='true' aria-label='Dark theme' title='Switch light or dark theme' hidden>"
+                 "<span class='theme-label' aria-hidden='true'>Theme</span></button>")
+
+
+def theme_script():
+    source = (Path(__file__).resolve().parent / "board_theme.js").read_text(encoding="utf-8")
+    return f"<script>{source}</script>"
+
+
+def design_css():
+    return (Path(__file__).resolve().parent / "board_design.css").read_text(encoding="utf-8")
+
+
 LANGUAGES = {"py": "python", "python": "python", "js": "javascript", "javascript": "javascript",
              "jsx": "javascript", "ts": "typescript", "typescript": "typescript", "tsx": "typescript",
              "sh": "bash", "shell": "bash", "bash": "bash", "zsh": "bash", "json": "json",
@@ -246,6 +227,17 @@ def event_list(events):
     return "<ol class='worker-events'>" + "".join(items) + "</ol>"
 
 
+def monitor_summary(events, prefix, *, note="", navigation="", expanded=False):
+    if not events and not navigation:
+        return ""
+    return (f"<details class='monitor-summary' id='{text(prefix)}-monitor' "
+            f"data-detail='{text(prefix)}-monitor'{' open' if expanded else ''}>"
+            "<summary>Monitor summary</summary>"
+            + (f"<p>{text(note)}</p>" if note else "")
+            + (event_list(events) if events else "<p>No monitor events on this page.</p>")
+            + navigation + "</details>")
+
+
 def read_trace(root, ticket, attempt):
     directory = trace_dir(root, ticket, attempt)
     if not directory.is_dir():
@@ -335,9 +327,9 @@ def trace_event_list(events, prefix="trace", offset=0):
     return "<ol class='worker-events trace-events'>" + "".join(items) + "</ol>"
 
 
-def trace_evidence(trace, *, limit=None, prefix="trace", full_url=None):
+def trace_evidence(trace, *, limit=None, prefix="trace", full_url=None, monitor=""):
     if trace is None:
-        return "<p>Detailed trace unavailable for this attempt.</p>"
+        return monitor or "<p>No worker activity recorded for this attempt.</p>"
     status = trace["status"]
     notes = []
     if status.get("running"):
@@ -418,10 +410,10 @@ def trace_evidence(trace, *, limit=None, prefix="trace", full_url=None):
                           f"<pre tabindex='0' aria-label='Untracked file content'>{code_text(content, language)}</pre></details>")
         git_html = (f"<details id='{text(prefix)}-git' data-detail='{text(prefix)}-git'><summary>Git evidence · base {text(trace['git'].get('base', 'unknown'))}</summary>"
                     + "".join(pieces) + "</details>")
-    full_link = f"<p><a href='{text(full_url)}'>Open full live timeline</a></p>" if full_url else ""
+    full_link = f"<p><a href='{text(full_url)}'>Open full activity log</a></p>" if full_url else ""
     return ("<section class='trace-panel'><button type='button' class='trace-open' data-open-trace>Open expanded trace</button>"
             "<div class='trace-content'><p>Provider events and Git evidence may omit activity. Redaction is best effort; "
-            "trace can contain sensitive data.</p>" + notices + full_link + search + body + recovery_html + git_html + "</div></section>")
+            "trace can contain sensitive data.</p>" + notices + full_link + monitor + search + body + recovery_html + git_html + "</div></section>")
 
 
 def render_investigation(trace, run, allowed_files, workspace, prefix, *, full_url=""):
@@ -489,7 +481,7 @@ def render_investigation(trace, run, allowed_files, workspace, prefix, *, full_u
     if not status.get("running") and not status.get("terminal_seen"):
         coverage = (coverage + " · " if coverage else "") + "terminal event unavailable"
     if trace.get("recovery"):
-        coverage = (coverage + " · " if coverage else "") + "recovered events without timestamps are in Detailed worker trace"
+        coverage = (coverage + " · " if coverage else "") + "recovered events without timestamps are in Worker activity"
     session = ""
     if sessions:
         ref, usage = sessions[-1]
@@ -529,17 +521,6 @@ def render_run(run, handoff, *, live, incomplete=False, runtime=None, workspace=
     basis = run["usage"].get("estimate_basis")
     estimate = f"<p>Estimate basis {text(basis)}</p>" if basis else ""
     capture = "<p>Telemetry capture may be incomplete.</p>" if incomplete else ""
-    events = run["events"]
-    timeline = ""
-    if events:
-        note = ""
-        if len(events) > EVENT_LIMIT:
-            note = f"<p>Showing the latest {EVENT_LIMIT} events.</p>"
-        all_events = f"<p><a href='/worker-events?{urlencode({'run': run['id']})}'>Full timeline</a></p>" if live else ""
-        timeline = (
-            f"<details data-detail='run-{run['id']}-events'><summary>Worker timeline</summary>"
-            f"{event_list(reversed(events[:EVENT_LIMIT]))}{note}{all_events}</details>"
-        )
     trace = run.get("trace")
     if trace is not None and runtime and runtime.get("phase") in ("starting", "running"):
         heartbeat = runtime.get("last_heartbeat_at")
@@ -549,14 +530,24 @@ def render_run(run, handoff, *, live, incomplete=False, runtime=None, workspace=
     full_url = '/worker-events?' + urlencode({'run': run['id']}) if live else ""
     investigation = render_investigation(trace, {**run, "observed_until": (runtime or {}).get("last_heartbeat_at")},
                                          handoff.get("allowed_files_at_launch"), workspace, trace_prefix, full_url=full_url)
-    detailed = (f"<details data-detail='run-{run['id']}-trace'><summary>Detailed worker trace</summary>"
-                f"{trace_evidence(trace, limit=40 if live else None, prefix=trace_prefix, full_url='/worker-events?' + urlencode({'run': run['id']}) if live else None)}"
-                "</details>"
-                if trace is not None else "")
+    events = run["events"]
+    monitor = monitor_summary(
+        list(reversed(events[:EVENT_LIMIT])), trace_prefix,
+        note=f"Showing the latest {EVENT_LIMIT} monitor events." if len(events) > EVENT_LIMIT else "",
+        navigation=f"<p><a href='{full_url}'>Open full activity log</a></p>" if full_url and trace is None else "",
+        expanded=not (trace and trace["events"]),
+    ) if events else ""
+    activity = ""
+    if trace is not None or monitor:
+        activity = (
+            f"<details class='worker-activity' data-detail='{trace_prefix}-activity'><summary>Worker activity</summary>"
+            f"{trace_evidence(trace, limit=EVENT_LIMIT if live else None, prefix=trace_prefix, full_url=full_url, monitor=monitor)}"
+            "</details>"
+        )
     return (
         f"<p>{text(configuration)}</p>"
         f"<p>Process {text(run['phase'])}{elapsed}{exit_code}</p>"
-        f"<p>{text(metrics)}</p>{estimate}{capture}{investigation}{timeline}{detailed}"
+        f"<p>{text(metrics)}</p>{estimate}{capture}{investigation}{activity}"
     )
 
 
@@ -613,29 +604,37 @@ def render_comparison(tickets, attempts, runs, *, unavailable=False, live=False,
         values = sorted({item[field] for item in ticket_data["groups"]})
         choices = "".join(f"<option value='{text(value)}'>{text(value)}</option>" for value in values)
         filters_ticket += f"<label>{title} <select data-perf-filter='{field}'><option value=''>All</option>{choices}</select></label>"
-    ticket_view = (f"<section id='ticket-performance' data-performance='{text(json.dumps(ticket_data, ensure_ascii=False))}'>"
+    ticket_view = (f"<section id='ticket-performance' class='surface' data-performance='{text(json.dumps(ticket_data, ensure_ascii=False))}'>"
                    "<h3>Ticket leaderboard</h3>"
-                   "<p class='panel-note'>Ticket-level results; select a comparable type, domain and difficulty to rank. "
-                   "Needs work is provisional. Multiple configurations and missing identities are excluded; requested model or effort is not proof of actual use.</p>"
-                   f"<div class='worker-filters'>{filters_ticket}"
+                   f"<div class='worker-filters'>{filters_ticket}</div>"
+                   "<details class='ranking-options' data-ranking-options><summary>Dates, ranking and cost basis</summary>"
+                   "<div class='worker-filters'>"
                    f"<label>From (UTC) <input type='date' data-perf-since value='{recent_since}'></label>"
                    "<label>Through (UTC) <input type='date' data-perf-until></label>"
                    "<label>Rank by <select data-perf-mode><option value='cost'>Cost</option><option value='quality'>Quality</option>"
                    "<option value='time'>Time</option></select></label>"
                    "<label>Cost basis <select data-perf-basis><option value='estimated_cost'>Estimated</option>"
-                   "<option value='reported_cost'>CLI reported</option></select></label></div>"
+                   "<option value='reported_cost'>CLI reported</option></select></label></div></details>"
                    "<p class='panel-note' data-perf-notice aria-live='polite'></p>"
-                   "<details data-mixed-details><summary>Tickets using multiple configurations</summary><div data-perf-mixed></div></details>"
+                   "<div class='worker-table' role='region' aria-label='Leaderboard results'>"
+                   "<table role='table' aria-label='Ticket-level model leaderboard'><thead role='rowgroup'><tr role='row'>"
+                   "<th scope='col' role='columnheader'>Configuration</th><th scope='col' role='columnheader'>Rank</th>"
+                   "<th scope='col' role='columnheader'>Completed</th><th scope='col' role='columnheader'>First pass</th>"
+                   "<th scope='col' role='columnheader'>Median cost</th><th scope='col' role='columnheader'>Median elapsed to Done</th>"
+                   "<th scope='col' role='columnheader'>Sample and coverage</th><th scope='col' role='columnheader'>Evidence</th>"
+                   "</tr></thead><tbody data-perf-rows role='rowgroup'></tbody></table></div>"
+                   "<p class='empty-message' data-perf-empty hidden>No configurations match these filters.</p>"
+                   "<details class='ranking-options' data-ranking-method><summary>How ranking works</summary>"
+                   "<p class='panel-note'>Ranks are descriptive. Needs work is provisional. Requested model or effort does not confirm actual use.</p>"
+                   "<p class='panel-note' data-perf-method></p></details>"
+                   "<details class='ranking-options' data-mixed-details><summary>Tickets using multiple configurations</summary><div data-perf-mixed></div></details>"
                    "<div class='performance-charts'><section class='performance-chart'><h4>Quality vs cost</h4>"
                    "<p class='panel-note'>Compare completion or first-pass rate with median cost; point size reflects sample size.</p>"
                    "<label>Quality measure <select data-perf-y><option value='completion_rate'>Completion rate</option>"
                    "<option value='first_pass_rate'>First-pass rate</option></select></label>"
                    "<div data-perf-scatter></div></section><section class='performance-chart'><h4>Compare effort</h4>"
                    "<label>Provider / model <select data-perf-model></select></label><div data-perf-efforts></div></section></div>"
-                   "<div class='worker-table'><table aria-label='Ticket-level model leaderboard'><thead><tr>"
-                   "<th>Rank</th><th>Provider / model / effort</th><th>Completed</th><th>First pass</th>"
-                   "<th>Median cost</th><th>Median elapsed to Done</th><th>Sample and coverage</th><th>Evidence</th>"
-                   "</tr></thead><tbody data-perf-rows></tbody></table></div></section>")
+                   "</section>")
     cost_text = []
     for key, values in completed_cost.items():
         if values:
@@ -664,15 +663,15 @@ def render_comparison(tickets, attempts, runs, *, unavailable=False, live=False,
             for _, handoff, ticket_id in group
         )
         rows.append(
-            f"<tr data-provider='{text(provider)}' data-type='{text(kind)}' data-difficulty='{text(difficulty)}'>"
-            f"<th scope='row' class='configuration'><strong>{text(model)}</strong>"
+            f"<tr role='row' data-provider='{text(provider)}' data-type='{text(kind)}' data-difficulty='{text(difficulty)}'>"
+            f"<th scope='row' role='rowheader' class='configuration'><strong>{text(model)}</strong>"
             f"<small>{text(provider)} · {text(effort)}</small></th>"
-            f"<td>{text(kind)} / {text(difficulty)}</td>"
-            f"<td>{len(group)} attempts · {len({item[2] for item in group})} tickets · {retries} retries</td>"
-            f"<td>{outcomes}</td>"
-            f"<td>{rate}</td><td>{timing}</td>"
-            f"<td class='usage-column'>{text(usage_summary([run for run, _, _ in group], coverage=True))}</td>"
-            f"<td><details><summary>Attempts</summary>{links}</details></td></tr>"
+            f"<td role='cell' data-label='Ticket type / Difficulty'>{text(kind)} / {text(difficulty)}</td>"
+            f"<td role='cell' data-label='Sample'>{len(group)} attempts · {len({item[2] for item in group})} tickets · {retries} retries</td>"
+            f"<td role='cell' data-label='Outcomes'>{outcomes}</td>"
+            f"<td role='cell' data-label='First-pass rate'>{rate}</td><td role='cell' data-label='Median / p90'>{timing}</td>"
+            f"<td role='cell' class='usage-column' data-label='Usage and cost'>{text(usage_summary([run for run, _, _ in group], coverage=True))}</td>"
+            f"<td role='cell' data-label='Evidence'><details><summary>Attempts</summary>{links}</details></td></tr>"
         )
     filters = ""
     for name, label, position in (("provider", "Provider", 0), ("type", "Ticket type", 3), ("difficulty", "Difficulty", 4)):
@@ -692,14 +691,18 @@ def render_comparison(tickets, attempts, runs, *, unavailable=False, live=False,
     cost = f"<p>{text(' · '.join(cost_text))}</p>" if cost_text else ""
     return (
         "<div id='worker-comparison'>"
-        f"{ticket_view}<details class='legacy-performance'><summary>Attempt-level telemetry</summary>"
+        f"{ticket_view}<details class='legacy-performance surface'><summary>Attempt-level telemetry</summary>"
         "<p class='panel-note'>Monitored attempts only. First-pass rate counts passes without requested changes, "
         "out of all judged first attempts.</p>"
         f"{cost}{dates}{empty}<div class='worker-filters'>{filters}</div>"
-        "<div class='worker-table'><table aria-label='Compare worker performance'>"
-        "<thead><tr><th>Model / Provider / Effort</th><th>Ticket type / Difficulty</th><th>Sample</th>"
-        "<th>Outcomes</th><th>First-pass rate</th><th>Median / p90</th><th>Usage and cost</th><th>Evidence</th>"
-        f"</tr></thead><tbody>{''.join(rows)}</tbody></table></div>"
+        "<div class='worker-table' role='region' aria-label='Attempt telemetry results'>"
+        "<table role='table' aria-label='Compare worker performance'>"
+        "<thead role='rowgroup'><tr role='row'>"
+        "<th scope='col' role='columnheader'>Configuration</th><th scope='col' role='columnheader'>Ticket type / Difficulty</th>"
+        "<th scope='col' role='columnheader'>Sample</th><th scope='col' role='columnheader'>Outcomes</th>"
+        "<th scope='col' role='columnheader'>First-pass rate</th><th scope='col' role='columnheader'>Median / p90</th>"
+        "<th scope='col' role='columnheader'>Usage and cost</th><th scope='col' role='columnheader'>Evidence</th>"
+        f"</tr></thead><tbody role='rowgroup'>{''.join(rows)}</tbody></table></div>"
         "<p id='no-performance-matches' class='empty-message' hidden>No configurations match these filters.</p></details></div>"
     )
 
@@ -708,7 +711,6 @@ def render_timeline(root, run_id, page):
     if not database_path(root).exists():
         return None
     with read_connection(root) as conn:
-        conn.row_factory = sqlite3.Row
         conn.row_factory = sqlite3.Row
         run = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
         if not run:
@@ -719,14 +721,16 @@ def render_timeline(root, run_id, page):
                LIMIT ? OFFSET ?""", (run_id, page_size + 1, page_size * (page - 1)),
         ).fetchall()
     handoff = f"{text(run['ticket_id'])} H-{run['attempt']}"
+    prefix = f"run-{run_id}"
     pages = []
     if page > 1:
-        pages.append(f"<a href='?run={run_id}&amp;page={page - 1}'>Previous</a>")
+        pages.append(f"<a href='?run={run_id}&amp;page={page - 1}#{prefix}-monitor'>Previous</a>")
     if len(events) > page_size:
-        pages.append(f"<a href='?run={run_id}&amp;page={page + 1}'>Next</a>")
-    body = event_list(events[:page_size]) if events else "<p>No events on this page.</p>"
+        pages.append(f"<a href='?run={run_id}&amp;page={page + 1}#{prefix}-monitor'>Next</a>")
+    navigation = f"<nav aria-label='Monitor summary pages'>{' · '.join(pages)}</nav>" if pages else ""
     trace = read_trace(root, run["ticket_id"], run["attempt"])
-    prefix = f"run-{run_id}"
+    monitor = monitor_summary(events[:page_size], prefix, navigation=navigation,
+                              expanded=page > 1 or not (trace and trace["events"]))
     handoff_path = attempt_path(root, run["ticket_id"], run["attempt"])
     try:
         attempt, _ = read_record(handoff_path)
@@ -741,22 +745,14 @@ def render_timeline(root, run_id, page):
     run["usage"] = json.loads(run["usage"])
     run["observed_until"] = runtime.get("last_heartbeat_at")
     investigation = render_investigation(trace, run, attempt.get("allowed_files_at_launch"), workspace, prefix)
-    detailed = trace_evidence(trace, prefix=prefix)
+    activity = trace_evidence(trace, prefix=prefix, monitor=monitor)
     return (
         "<!doctype html><html lang='en'><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width, initial-scale=1'>"
-        f"<title>{handoff} · Worker timeline</title>"
-        "<style>:root{color-scheme:dark}body{background:#101315;color:#edf1ec;font:15px/1.55 system-ui;margin:0}"
-        "body>header{background:#171c1e;border-bottom:1px solid #323b3d;padding:26px 16px}"
-        "body>header>div,body>main{max-width:64rem;margin:auto}"
-        "h1{margin:8px 0 0;font-size:clamp(25px,5vw,40px);letter-spacing:-.045em}body>main{padding:20px 16px}"
-        "a{color:#d4f36b;text-underline-offset:.2em}"
-        "body>main ol{padding:10px 16px 10px 40px;margin:0 0 16px;background:#171c1e;border:1px solid #323b3d;border-radius:7px}"
-        "body>main li{padding:7px 0;border-bottom:1px solid #323b3d;overflow-wrap:anywhere}body>main li:last-child{border:0}"
-        "body>main pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:30rem;overflow:auto}summary{cursor:pointer}"
-        "time{color:#a1acad;font:500 12px ui-monospace,monospace}"
-        f"a:focus-visible{{outline:2px solid #d4f36b;outline-offset:3px}}{SYNTAX_CSS}{HIGHLIGHT_CSS}{VIEWER_CSS}</style>"
-        f"<header><div><a href='/#attempt-{text(run['ticket_id'])}-{run['attempt']}'>← Back to {handoff}</a>"
-        f"<h1>Worker timeline</h1></div></header><main>{investigation}<h2>Detailed trace</h2>{detailed}<h2>Summary events</h2>{body}"
-        f"<nav aria-label='Timeline pages'>{' · '.join(pages)}</nav></main>{highlight_script()}</html>"
+        "<meta name='theme-color' content='#161c2d'>"
+        f"{theme_script()}<title>{handoff} · Worker activity</title>"
+        f"<style>{design_css()}{SYNTAX_CSS}{HIGHLIGHT_CSS}</style><body class='timeline'>"
+        f"<header><div><div class='timeline-heading'>"
+        f"<a href='/#attempt-{text(run['ticket_id'])}-{run['attempt']}'>← Back to {handoff}</a>{THEME_CONTROL}</div>"
+        f"<h1>Worker activity</h1></div></header><main>{investigation}{activity}</main>{highlight_script()}</body></html>"
     ).replace("<pre>", "<pre tabindex='0'>")

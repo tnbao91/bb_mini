@@ -10,9 +10,9 @@ Open [http://127.0.0.1:8765](http://127.0.0.1:8765). To use another port, run `.
 
 Create tickets with `bb new`. To edit a ticket, change its Markdown and run `bb touch T-1` to record the update. Start each worker from a terminal with `bb run` or `bb monitor`. Review feedback and merge recording also use the CLI. [Tickets and handoffs](tickets.md) · [Worker monitoring](worker-monitor.md)
 
-Use **Tickets** to search by ID, title, or worker and filter by status or ticket type. Select **Awaiting review** or **Blocked** in the summary to filter the tickets by that status. Switch between **Board** and **List** at any time. Narrow screens start in **List**.
+Use **Tickets** to see completion and the status breakdown. Select **Open tickets**, **In progress**, **Awaiting review**, or **Blocked** to filter the results below. Search by ID, title, or worker. On a phone, open **Filters** for status, ticket type, and sorting. Narrow screens start in **List**. Switch to **Board** to group tickets by status.
 
-Open a ticket to see its newest handoff, verdict, checks, evidence, and ticket record in the side panel. Monitored attempts include process status, usage, cost when available, and recent worker events. The live Board links to the full timeline. Ticket totals include failed and blocked attempts and show telemetry coverage. Links from **Worker monitors** and **Performance** open the matching handoff.
+Open a ticket to see its newest handoff, verdict, checks, evidence, and ticket record in a centered dialog on desktop and a full-screen dialog on mobile. Monitored attempts show process status, usage, cost when available, and a **Worker activity** section. Ticket totals include failed and blocked attempts and show telemetry coverage. Links from **Worker monitors** and **Performance** open the matching handoff.
 
 Open **Attempt investigation** in a handoff to inspect commands, observed tool results, turn or session usage, and signals worth reviewing. Follow the event links to view the captured inputs and outputs. New captures also identify the byte range in the original stdout log. The monitor uses provider-reported duration when available and otherwise shows the time between receiving the matched start and end events. Overlapping matched tool intervals count once toward elapsed time. Time outside those intervals stays unattributed. Costs remain at the scope reported by the provider.
 
@@ -24,11 +24,11 @@ For each handoff, **Evidence** shows submitted links and previews managed local 
 
 Code fences with a supported language, recognized untracked files, and captured shell commands use the bundled highlight.js syntax highlighter; unknown languages remain plain text. Trace events also show up to three explicitly labeled code snippets separately from the original JSON. JSON events and Git diffs keep their own colors and the original content. The highlighter works in offline snapshots. Large code blocks over 64 KiB remain plain text.
 
-Use **Open expanded trace** to inspect the currently displayed events in a larger view, search or filter them by event type, toggle line wrapping, and copy individual blocks. The expanded view is a snapshot taken when opened; close and reopen it to see updates. For monitored runs, the live Board shows the latest 40 trace events and links to the full live timeline; if only recovered trace files are available, it shows all available captured events. Snapshot exports contain the captured trace available at export time. Capture limits, recovery notices, and redaction caveats still apply.
+Open **Worker activity** to see captured events, Git evidence and recovered output when available. Expand **Monitor summary** for status changes and the monitor’s short event descriptions. On older attempts with summary data only, the summary opens by default. Use **Open expanded trace** to inspect the currently displayed events in a larger view, search or filter them by event type, toggle line wrapping, and copy individual blocks. The expanded view is a snapshot taken when opened; close and reopen it to see updates. For monitored runs, the live Board shows the latest 40 trace events and links to the full activity log; if only recovered trace files are available, it shows all available captured events. Snapshot exports contain the captured trace available at export time. Capture limits, recovery notices, and redaction caveats still apply.
 
 ## Performance
 
-The ticket leaderboard groups by provider, model, effort, type, domain, and difficulty. Choose a specific type, domain, and difficulty to rank configurations by cost, quality, or elapsed time. Historical groups with missing labels remain visible without a rank. The leaderboard date filters work in the live Board and exported snapshots. They use the first monitored attempt in UTC and keep all attempts for each matching ticket. The scatter plot compares completion or first-pass rate against median cost. Effort bars show completion, first-pass rate, and cost for the selected model.
+The ticket leaderboard groups by provider, model, effort, type, domain, and difficulty. Choose a specific type, domain, and difficulty to rank configurations by cost, quality, or elapsed time. Historical groups with missing labels remain visible without a rank. Open **Dates, ranking and cost basis** to adjust the leaderboard. Its date filters work in the live Board and exported snapshots. On narrow screens, each configuration appears as a card with the same metrics and evidence links. They use the first monitored attempt in UTC and keep all attempts for each matching ticket. The scatter plot compares completion or first-pass rate against median cost. Effort bars show completion, first-pass rate, and cost for the selected model.
 
 Expand **Attempt-level telemetry** for sample sizes, outcomes, median and p90 worker duration, usage and cost coverage, and contributing handoffs. Its first-pass rate is the share of judged first attempts with a `PASS` and no requested changes. This table has its own provider, type, and difficulty filters. On the live Board, **Apply attempt dates** filters this table by run start in UTC. The leaderboard uses its own dates and the first monitored attempt of each ticket.
 
@@ -44,6 +44,10 @@ The initial thresholds for ranking and recommendations are 20 evaluated tickets,
 
 Both the leaderboard and the CLI require CLI-reported model and effort on evaluated tickets. A group with pending or provisional failed tickets needs review. Ranking by cost and automatic selection require a known median cost, including when the coverage threshold is zero. The leaderboard also checks elapsed-time coverage when ranking by time. The CLI checks for a fresh catalog entry matching the model and effort. With multiple eligible configurations, the lowest median cost must be below the next median by at least the configured `cost_gap` fraction, with non-overlapping approximate cost intervals. The CLI returns `selected`, `review`, or `insufficient`; use the user's explicit choice when provided. The recommendation is based on observed runs.
 
+## Appearance
+
+The Board opens in dark theme. Select **Theme** in the header to switch to light or dark. The live Board and its timeline share the browser preference. Exported snapshots also support both themes offline, with the preference retained when the browser allows local storage for the file.
+
 ## Refresh and ticket timestamps
 
 The visible tab refreshes every **60 seconds**. Use **Refresh** to read the local records immediately.
@@ -54,7 +58,7 @@ Ticket cards show the latest recorded update, and ticket details show creation, 
 
 ## Worker monitors
 
-**Worker monitors** shows the latest handoff for each assigned ticket. Use **Active**, **Needs attention**, or **Ended** to focus the list. On the live Board, this view refreshes every five seconds while open and visible.
+Open **Workers** to see the latest handoff for each assigned ticket. Each monitor card links directly to its handoff and shows the available actions. Use **Active**, **Needs attention**, or **Ended** to focus the list. On the live Board, this view refreshes every five seconds while open and visible.
 
 When a monitored worker invokes `bb ask`, **Worker monitors** displays its question and **Waiting for input**. Submit an answer there; the status remains **Answer sent · awaiting worker** until the waiting command receives it. The exchange is also shown in the attempt handoff.
 
@@ -66,4 +70,4 @@ Use **Stop worker** and confirm to stop the selected worker process and close it
 ./.bb/bb board --output /path/to/board.html
 ```
 
-Run `./.bb/bb board` to export a standalone snapshot to `board.html` under the workflow root. Use `--output` to choose another path. The live board renders current data from `board_template.html`.
+Run `./.bb/bb board` to export a standalone snapshot to `board.html` under the workflow root. Use `--output` to choose another path. Live and snapshot use the same template and design assets. The snapshot embeds its styles and scripts so it can open offline.

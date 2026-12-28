@@ -54,7 +54,7 @@ class SyntaxRenderingTests(unittest.TestCase):
         self.assertIn("data-open-trace", rendered)
         self.assertIn("data-event-kind", rendered)
         self.assertIn("data-event-type='tool.completed'", rendered)
-        self.assertIn("Open full live timeline", rendered)
+        self.assertIn("Open full activity log", rendered)
         self.assertIn("&lt;unsafe&gt;", rendered)
         self.assertNotIn("<unsafe>", rendered)
         event["event"]["item"]["output"] = '```python\nprint("<unsafe>")\n```\n'
@@ -265,7 +265,12 @@ class TelemetryTests(unittest.TestCase):
         for expected in ("Compare worker performance", "bug / easy", "npm test · exit 1", "update workflow.py",
                          "example-model (requested)", "1 fail", "1/1 (100%)", "CLI cost per merged ticket"):
             self.assertIn(expected, html)
-        self.assertIn("Full timeline", html)
+        self.assertIn("Open full activity log", html)
+        self.assertEqual(html.count("<summary>Worker activity</summary>"), 2)
+        self.assertNotIn("<summary>Worker timeline</summary>", html)
+        self.assertNotIn("<summary>Detailed worker trace</summary>", html)
+        self.assertIn("<h1>Worker activity</h1>", timeline)
+        self.assertIn("<summary>Monitor summary</summary>", timeline)
         self.assertIn("npm test · exit 1", timeline)
         self.assertIn("npm test --verbose", timeline)
         self.assertIn("[redacted]", timeline)

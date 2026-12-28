@@ -21,13 +21,13 @@ from worker_questions import answer_worker, question_alive, read_questions
 from worker_trace import recover_trace, redact, trace_dir
 from workflow_evidence import PREFIX, local_evidence, open_evidence
 from workflow_store import (
-    ROOT, STATES, WorkflowError, atomic_write, attempt_path, load_attempts, load_project_records, monitor_lock, pending_dependencies,
+    RESULT_STATES, ROOT, STATES, WorkflowError, atomic_write, attempt_path, load_attempts, load_project_records, monitor_lock, pending_dependencies,
     ticket_id, ticket_paths, ticket_state, timestamp,
 )
 from workflow_telemetry_view import (
     evidence_link, load_telemetry, read_trace, render_comparison, render_investigation, render_run, render_ticket_totals,
     render_timeline, trace_evidence,
-    ticket_label, syntax_text, highlight_script, VIEWER_CSS,
+    ticket_label, syntax_text, highlight_script, design_css, theme_script, HIGHLIGHT_CSS, SYNTAX_CSS, THEME_CONTROL,
 )
 
 BOARD_REFRESH_SECONDS = 60
@@ -178,18 +178,17 @@ def render_monitors(root, attempts, control_token=None):
         identifier = html_text(identifier)
         group = ("live", "attention", "ended")[priority]
         rows.append((priority,
-            f"<tr data-monitor-group='{group}'><th scope='row'>{html_text(attempt['worker'])}</th>"
-            f"<td><a href='#attempt-{identifier}-{sequence}'>{identifier} H-{sequence}</a></td>"
-            f"<td><span class='badge monitor-{group}'>{label}</span></td><td>{control}</td></tr>"
+            f"<article class='monitor-card surface' data-monitor-group='{group}'>"
+            f"<div><h3>{html_text(attempt['worker'])}</h3>"
+            f"<a href='#attempt-{identifier}-{sequence}'>{identifier} · H-{sequence} ↗</a></div>"
+            f"<span class='badge monitor-{group}'>{label}</span>"
+            f"<div class='monitor-actions'>{control}</div></article>"
         ))
     if not rows:
-        return "<p>No worker handoffs yet.</p>"
+        return "<p class='empty-message'>No worker handoffs yet.</p>"
     rows.sort(key=lambda row: row[0])
-    return (
-        "<div class='worker-table'><table><thead><tr><th scope='col'>Worker</th><th scope='col'>Handoff</th>"
-        "<th scope='col'>Monitor status</th><th scope='col'>Action</th></tr></thead><tbody>"
-        + "".join(row for _, row in rows) + "</tbody></table></div>"
-    )
+    return "".join(row for _, row in rows)
+
 
 
 def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False):
@@ -203,8 +202,10 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False):
     for attempt, handoff_body in reversed(attempts):
         handoff = attempt_path(root, ticket["id"], attempt["attempt"])
         result = html_text(attempt["result"] or "Active attempt")
+        tone = STATE_STYLES[RESULT_STATES[attempt["result"]]] if attempt["result"] else "in-progress"
         if attempt.get("review"):
             result += " · Changes requested"
+            tone = "needs-work"
         worker = html_text(attempt["worker"])
         summary = f"<p class='attempt-summary'>{html_text(attempt['summary'])}</p>" if attempt.get("summary") else ""
         model = " / ".join(attempt.get(key) or "" for key in ("provider", "model", "effort")).strip(" /")
@@ -258,7 +259,7 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False):
                 timing = {"started": (runtime or {}).get("started_at"), "finished": (runtime or {}).get("finished_at"),
                           "observed_until": (runtime or {}).get("last_heartbeat_at")}
                 telemetry_html += render_investigation(recovered, timing, attempt.get("allowed_files_at_launch"), workspace, prefix)
-                telemetry_html += (f"<details data-detail='{html_text(prefix)}-trace'><summary>Detailed worker trace</summary>"
+                telemetry_html += (f"<details class='worker-activity' data-detail='{html_text(prefix)}-activity'><summary>Worker activity</summary>"
                                    f"{trace_evidence(recovered, prefix=prefix)}</details>")
         reference = attempt.get("reference")
         evidence = (f"<p>Verification reference · {evidence_link(reference)}</p>" if reference else "") + render_evidence(root, ticket["id"], attempt, live=live)
@@ -288,7 +289,7 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False):
         history.append(
             f"<details class='handoff' id='attempt-{identifier}-{attempt['attempt']}' "
             f"data-detail='{identifier}-{handoff.stem}'{' open' if not history else ''}>"
-            f"<summary><span>Handoff {handoff.stem} · {worker}</span><span class='badge'>{result}</span></summary>"
+            f"<summary><span>Handoff {handoff.stem} · {worker}</span><span class='badge {tone}'>{result}</span></summary>"
             f"<div class='attempt-body'>{summary}{blocker}{checkout}{checks_html}{evidence}{health_html}{model_html}{staged_report}{questions_html}{telemetry_html}"
             f"<details data-detail='{identifier}-{handoff.stem}-record'><summary>Handoff record</summary>"
             f"<pre>{syntax_text(handoff_body.strip(), 'markdown')}</pre></details></div></details>"
@@ -323,8 +324,7 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False):
         f"<span class='badge card-state'>{state}</span></div>"
         f"<h3><a href='#ticket-{identifier}'>{title}</a></h3>"
         f"{waiting_html}<div class='card-tags'>{tags}</div><p class='card-date'>Updated {time_html(updated)}</p>"
-        f"<div class='card-foot'><span>{current}</span><a href='#ticket-{identifier}' "
-        f"aria-label='Open {identifier}'>↗</a></div></div>"
+        f"<p class='card-foot'>{current}</p></div>"
         f"<details class='ticket-record' id='ticket-{identifier}' data-detail='{identifier}-ticket'>"
         f"<summary>Ticket details</summary><div class='ticket-content'>"
         f"<div class='ticket-overview'><p>Created: {time_html(created)}</p><p>Last recorded update: {time_html(updated)}</p><p>Completed: {time_html(completed)}</p>{merge_html}{render_ticket_totals(ticket_runs, attempts)}"
@@ -369,7 +369,7 @@ def render_board(root, *, live=False, since=None, until=None, control_token=None
     if skipped:
         empty = f"Could not read the ticket or handoffs for {', '.join(skipped)}. Check the Markdown records."
     mode = (
-        '<button id="refresh-board" type="button"><span aria-hidden="true">↻</span> Refresh</button>'
+        '<button id="refresh-board" type="button"><span aria-hidden="true">↻</span><span class="refresh-label">Refresh</span></button>'
         if live else ""
     )
     template = (ROOT / "board_template.html").read_text(encoding="utf-8")
@@ -388,18 +388,34 @@ def render_board(root, *, live=False, since=None, until=None, control_token=None
         ("in-review", len(groups["In Review"]), "Awaiting review"),
         ("blocked", len(groups["Blocked"]), "Blocked"),
     )
+    progress = (
+        f"<p class='progress-copy'><span>Completed</span><strong>{len(groups['Done'])} / {sum(map(len, groups.values()))}</strong></p>"
+        "<div class='progress-track' aria-hidden='true'>"
+        + "".join(f"<span class='{STATE_STYLES[state]}' style='--portion:{len(cards)}'></span>"
+                  for state, cards in groups.items() if cards)
+        + "</div><p class='progress-key'>"
+        + "".join(f"<span class='status-dot {STATE_STYLES[state]}'>{len(cards)} {state.lower()}</span>"
+                  for state, cards in groups.items() if cards)
+        + "</p>"
+    )
     values = {
         "UPDATED": timestamp(),
+        "UPDATED_LABEL": "Updated" if live else "Exported",
+        "PROGRESS": progress,
         "MODE": mode,
-        "MODE_LABEL": "Live board" if live else "Snapshot",
+        "MODE_LABEL": "Live" if live else "Snapshot",
         "MODE_CLASS": "live" if live else "snapshot",
         "HIGHLIGHT_SCRIPT": highlight_script(),
-        "VIEWER_CSS": VIEWER_CSS,
+        "DESIGN_CSS": design_css(),
+        "THEME_CONTROL": THEME_CONTROL,
+        "THEME_SCRIPT": theme_script(),
+        "BOARD_CSS": (ROOT / "board.css").read_text(encoding="utf-8"),
+        "SYNTAX_CSS": SYNTAX_CSS + HIGHLIGHT_CSS,
         "PERFORMANCE_SCRIPT": (ROOT / "board_performance.js").read_text(encoding="utf-8"),
         "PROJECT": html_text(root.parent.name if root.name == ".bb" else root.name),
         "METRICS": "".join(
             f"<button class='metric {key}' type='button' data-focus-status='{key}' aria-pressed='false'>"
-            f"<span>{label}</span><strong>{count}</strong><span class='metric-arrow' aria-hidden='true'>↗</span>"
+            f"<span class='status-dot'>{label}</span><strong>{count}</strong><span class='metric-arrow' aria-hidden='true'>↗</span>"
             "</button>" for key, count, label in metrics
         ),
         "STATUS_OPTIONS": "".join(

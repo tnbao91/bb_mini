@@ -70,7 +70,8 @@ function initPerformance() {
   });
   const excluded = data.excluded || {};
   root.querySelector('[data-perf-notice]').textContent =
-    `${since && until && since > until ? 'Start date is after end date. ' : ''}${comparable ? 'Ranks are descriptive, not an automatic recommendation.' : 'Choose a specific type, domain and difficulty for ranking.'} ` +
+    `${since && until && since > until ? 'Start date is after end date. ' : ''}${comparable ? '' : 'Choose a specific type, domain and difficulty for ranking.'}`.trim();
+  root.querySelector('[data-perf-method]').textContent =
     `Thresholds: ${thresholds.evaluated} evaluated, ${thresholds.completed} completed, ` +
     `${Math.round(thresholds.quality*100)}% completed, ${Math.round(thresholds.cost_coverage*100)}% cost coverage, confirmed identity and no unfinished tickets. ` +
     `Excluded totals before these UI filters: ${excluded.mixed || 0} mixed configuration, ${excluded.unknown_configuration || 0} unknown configuration, ${excluded.unmonitored || 0} unmonitored. Dates use first monitored attempt in UTC.`;
@@ -96,16 +97,38 @@ function initPerformance() {
   }
   const rows = root.querySelector('[data-perf-rows]');
   rows.replaceChildren();
+  rows.closest(".worker-table").hidden = !shown.length;
+  root.querySelector('[data-perf-empty]').hidden = Boolean(shown.length);
+  const headings = [...root.querySelectorAll('[role="columnheader"]')];
   const pct = (n, d) => d ? `${n}/${d} (${Math.round(100*n/d)}%)` : '—';
   let rank = 0;
   for (const g of shown) {
     const tr = document.createElement('tr');
     const cost = g.costs[basis];
-    const cells = [eligible(g) ? String(++rank) : eligibility(g), `${g.provider} / ${g.model} / ${g.effort} · ${g.type} / ${g.domain} / ${g.difficulty}`,
+    tr.setAttribute('role', 'row');
+    const configuration = document.createElement('th');
+    configuration.scope = 'row';
+    configuration.setAttribute('role', 'rowheader');
+    configuration.className = 'configuration';
+    configuration.textContent = g.model;
+    const configurationDetail = document.createElement('small');
+    configurationDetail.textContent = `${g.provider} · ${g.effort} · ${g.type} / ${g.domain} / ${g.difficulty}`;
+    configuration.append(configurationDetail);
+    tr.append(configuration);
+    const cells = [eligible(g) ? String(++rank) : eligibility(g),
       pct(g.completed,g.evaluated), pct(g.first_pass,g.evaluated), cost.median == null ? 'Unavailable' : `$${cost.median.toFixed(4)}`,
       g.duration_median == null ? 'Unavailable' : `${(g.duration_median / 60).toFixed(1)} min`,
       `${g.evaluated} evaluated · ${g.needs_work} needs work · ${g.pending} pending · ${g.blocked} blocked · ${g.infrastructure} infrastructure · ${cost.covered}/${cost.total} cost`, ''];
-    for (const cell of cells) { const td = document.createElement('td'); td.textContent = cell; tr.append(td); }
+    cells.forEach((value, index) => {
+      const cell = document.createElement('td');
+      cell.setAttribute('role', 'cell');
+      const label = document.createElement('span');
+      label.className = 'cell-label';
+      label.setAttribute('aria-hidden', 'true');
+      label.textContent = headings[index + 1].textContent;
+      cell.append(label, document.createTextNode(value));
+      tr.append(cell);
+    });
     const details = document.createElement('details'), summary = document.createElement('summary');
     summary.textContent = `${g.tickets.length} tickets`; details.append(summary);
     const list = document.createElement('ul');
@@ -145,7 +168,7 @@ function initPerformance() {
     }
     const y = document.createElement('span'); y.className = 'scatter-y'; y.textContent = `${qualityMetric === 'first_pass_rate' ? 'First pass' : 'Completion'} 0–100%`;
     const x = document.createElement('span'); x.className = 'scatter-x'; x.textContent = `Median cost $0–$${maxCost.toFixed(4)}`;
-    const detail = document.createElement('p'); detail.dataset.perfPoint=''; detail.className='panel-note'; detail.textContent='Select a point for details. Rows below link to evidence.';
+    const detail = document.createElement('p'); detail.dataset.perfPoint=''; detail.className='panel-note'; detail.textContent='Select a point for details. Leaderboard rows link to evidence.';
     scatter.append(y,grid,x,detail);
   }
   const modelSelect = root.querySelector('[data-perf-model]');

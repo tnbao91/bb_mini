@@ -3,6 +3,9 @@ LICENSE
 README.md
 bb
 board_template.html
+board.css
+board_design.css
+board_theme.js
 board_performance.js
 board_viewer.js
 docs/board.md
