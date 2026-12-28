@@ -5,7 +5,7 @@ from pathlib import Path
 import shutil
 import subprocess
 
-from workflow_store import WorkflowError, atomic_write, attempt_path, write_record
+from bb_mini.store import WorkflowError, atomic_write, attempt_path, write_record
 
 
 def git(project, env, *args, accepted=(0,)):

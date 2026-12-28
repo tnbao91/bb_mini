@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import tempfile
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 TICKET_ID = re.compile(r"[A-Z][A-Z0-9]*-[1-9][0-9]*")
 HANDOFF_FILE = re.compile(r"H-([1-9][0-9]*)\.md")
 STATES = ("Ready", "In Progress", "In Review", "Needs Work", "Blocked", "Done")

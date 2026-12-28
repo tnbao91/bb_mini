@@ -6,10 +6,10 @@ import unittest
 from datetime import date, datetime, timezone, timedelta
 from pathlib import Path
 
-from workflow_performance import load_policy, recommendation, ticket_metrics
-from workflow_board import render_board
-from workflow_store import WorkflowError, write_record
-from worker_telemetry import SCHEMA
+from bb_mini.performance import load_policy, recommendation, ticket_metrics
+from bb_mini.board.server import render_board
+from bb_mini.store import WorkflowError, write_record
+from bb_mini.workers.telemetry import SCHEMA
 
 
 class PerformanceTests(unittest.TestCase):

@@ -14,17 +14,18 @@ from time import time
 from threading import Event, Thread
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from worker_health import (
+from bb_mini.workers.monitor import (
     TERMINAL_HEALTH, health_notices, monitor_active, process_start_marker, read_runtime, request_monitor_stop, stop_requested,
 )
-from worker_questions import answer_worker, question_alive, read_questions
-from worker_trace import recover_trace, redact, trace_dir
-from workflow_evidence import PREFIX, local_evidence, open_evidence
-from workflow_store import (
+from bb_mini.workers.questions import answer_worker, question_alive, read_questions
+from bb_mini.workers.trace import recover_trace, redact, trace_dir
+from bb_mini.evidence import PREFIX, local_evidence, open_evidence
+from bb_mini.store import (
     RESULT_STATES, ROOT, STATES, WorkflowError, atomic_write, attempt_path, load_attempts, load_project_records, monitor_lock, pending_dependencies,
     ticket_id, ticket_paths, ticket_state, timestamp,
 )
-from workflow_telemetry_view import (
+from bb_mini.board import ASSETS
+from bb_mini.board.views import (
     evidence_link, load_telemetry, read_trace, render_comparison, render_investigation, render_run, render_ticket_totals,
     render_timeline, trace_evidence,
     ticket_label, syntax_text, highlight_script, design_css, theme_script, HIGHLIGHT_CSS, SYNTAX_CSS, THEME_CONTROL,
@@ -372,8 +373,8 @@ def render_board(root, *, live=False, since=None, until=None, control_token=None
         '<button id="refresh-board" type="button"><span aria-hidden="true">↻</span><span class="refresh-label">Refresh</span></button>'
         if live else ""
     )
-    template = (ROOT / "board_template.html").read_text(encoding="utf-8")
-    from workflow_performance import load_policy
+    template = (ASSETS / "board_template.html").read_text(encoding="utf-8")
+    from bb_mini.performance import load_policy
     try:
         policy = load_policy(root)
     except WorkflowError as error:
@@ -409,9 +410,9 @@ def render_board(root, *, live=False, since=None, until=None, control_token=None
         "DESIGN_CSS": design_css(),
         "THEME_CONTROL": THEME_CONTROL,
         "THEME_SCRIPT": theme_script(),
-        "BOARD_CSS": (ROOT / "board.css").read_text(encoding="utf-8"),
+        "BOARD_CSS": (ASSETS / "board.css").read_text(encoding="utf-8"),
         "SYNTAX_CSS": SYNTAX_CSS + HIGHLIGHT_CSS,
-        "PERFORMANCE_SCRIPT": (ROOT / "board_performance.js").read_text(encoding="utf-8"),
+        "PERFORMANCE_SCRIPT": (ASSETS / "board_performance.js").read_text(encoding="utf-8"),
         "PROJECT": html_text(root.parent.name if root.name == ".bb" else root.name),
         "METRICS": "".join(
             f"<button class='metric {key}' type='button' data-focus-status='{key}' aria-pressed='false'>"

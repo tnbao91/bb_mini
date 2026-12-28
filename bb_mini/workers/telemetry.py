@@ -9,8 +9,8 @@ import sqlite3
 import sys
 from time import time
 
-from workflow_store import atomic_write, write_lock
-from worker_trace import Trace
+from bb_mini.store import atomic_write, write_lock
+from bb_mini.workers.trace import Trace
 
 PROVIDERS = {"codex": "OpenAI", "claude": "Anthropic", "agy": "Google"}
 TOKEN_KEYS = ("input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens")

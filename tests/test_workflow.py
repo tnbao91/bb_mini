@@ -16,9 +16,9 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-import sync_models
-import workflow_install
-from workflow_store import WorkflowError
+from bb_mini import models as sync_models
+from bb_mini import install as workflow_install
+from bb_mini.store import WorkflowError
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -205,6 +205,34 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(unrelated.read_bytes(), b"# Local tool\n")
         result = self.run_cli(ROOT / "bb", "update", self.project)
         self.assertIn("already up to date", result.stdout)
+
+    def test_update_backs_up_and_removes_legacy_package_files(self):
+        manifest = self.workflow / "install-manifest.txt"
+        legacy = self.workflow / "workflow_board.py"
+        legacy.write_text("# Local modification to an old managed file\n")
+        custom = self.workflow / "worker_trace.py"
+        custom.write_text("# A local file absent from the old manifest\n")
+        vendor = self.workflow / "vendor"
+        vendor.mkdir()
+        (vendor / "highlight.min.js").write_text("// bundled legacy asset\n")
+        manifest.write_text(manifest.read_text() + "workflow_board.py\nvendor/highlight.min.js\n")
+        self.new_ticket("T-1")
+        ticket = self.workflow / "tickets/T-1.md"
+        original = ticket.read_bytes()
+
+        self.run_cli(ROOT / "bb", "update", self.project)
+
+        backup, = (self.workflow / "backups").glob("update-*")
+        self.assertEqual((backup / legacy.name).read_text(), "# Local modification to an old managed file\n")
+        self.assertEqual((backup / "vendor/highlight.min.js").read_text(), "// bundled legacy asset\n")
+        self.assertFalse(legacy.exists())
+        self.assertFalse(vendor.exists())
+        self.assertEqual(custom.read_text(), "# A local file absent from the old manifest\n")
+        self.assertEqual(ticket.read_bytes(), original)
+        output = self.project / "board.html"
+        self.run_cli(self.cli, "board", "--output", output)
+        self.assertIn("Ticket T-1", output.read_text())
+        self.assertIn("already up to date", self.run_cli(ROOT / "bb", "update", self.project).stdout)
 
     def test_install_and_update_set_up_root_agent_guidance_without_replacing_project_rules(self):
         for name in ("AGENTS.md", "CLAUDE.md"):
@@ -575,7 +603,7 @@ class WorkflowTests(unittest.TestCase):
 from pathlib import Path
 import sys
 from time import monotonic, sleep
-import sync_models
+from bb_mini import models as sync_models
 
 output = Path(sys.argv[1])
 provider = sys.argv[2]

@@ -6,7 +6,16 @@ import subprocess
 import sys
 import tempfile
 
-from workflow_store import ROOT, WorkflowError, atomic_write, write_lock
+from bb_mini.store import ROOT, WorkflowError, atomic_write, write_lock
+
+LEGACY_PACKAGE_FILES = {
+    "board.css", "board_design.css", "board_performance.js", "board_template.html",
+    "board_theme.js", "board_viewer.js", "vendor/highlight-LICENSE", "vendor/highlight.min.js",
+    "worker_health.py", "worker_questions.py", "worker_telemetry.py", "worker_trace.py",
+    "workflow_board.py", "workflow_evidence.py", "workflow_github.py", "workflow_install.py",
+    "workflow_investigation.py", "workflow_performance.py", "workflow_store.py",
+    "workflow_telemetry_view.py", "workflow_worktree.py",
+}
 
 
 DEFAULT_GITIGNORE = """# Generated workflow files
@@ -146,6 +155,22 @@ def remove_retired_queue(destination):
         queue_dir.rmdir()
 
 
+def retired_package_files(destination, managed):
+    manifest = destination / "install-manifest.txt"
+    if manifest.is_symlink():
+        return []
+    try:
+        previous = set(manifest.read_text(encoding="utf-8").splitlines())
+    except (FileNotFoundError, UnicodeError):
+        return []
+    retired = []
+    for name in sorted((previous & LEGACY_PACKAGE_FILES) - managed):
+        path = destination / name
+        if path.resolve() == path and path.is_file():
+            retired.append(name)
+    return retired
+
+
 def update_project(project):
     project = project.resolve()
     destination = project / ".bb"
@@ -156,7 +181,9 @@ def update_project(project):
 
     with write_lock(destination):
         changes = []
-        for name in package_files():
+        files = package_files()
+        managed = set(files)
+        for name in files:
             source = ROOT / name
             target = destination / name
             for parent in Path(name).parents:
@@ -172,6 +199,8 @@ def update_project(project):
                 or (source.stat().st_mode & 0o111) != (target.stat().st_mode & 0o111)
             ):
                 changes.append((name, existed))
+        retired = retired_package_files(destination, managed)
+        changes.extend((name, True) for name in retired)
         if not changes:
             add_default_gitignore(destination)
             remove_retired_queue(destination)
@@ -187,7 +216,8 @@ def update_project(project):
         with tempfile.TemporaryDirectory(prefix=".update-", dir=destination) as staging:
             prepared = Path(staging)
             for name, existed in changes:
-                copy_file(ROOT / name, prepared / name)
+                if name in managed:
+                    copy_file(ROOT / name, prepared / name)
                 if existed:
                     copy_file(destination / name, backup / name)
 
@@ -197,17 +227,23 @@ def update_project(project):
                     target = destination / name
                     target.parent.mkdir(parents=True, exist_ok=True)
                     installed.append((name, existed))
-                    (prepared / name).replace(target)
+                    if name in managed:
+                        (prepared / name).replace(target)
+                    else:
+                        target.unlink()
                 add_default_gitignore(destination)
             except (OSError, KeyboardInterrupt):
                 for name, existed in reversed(installed):
                     target = destination / name
                     if existed:
-                        shutil.copy2(backup / name, prepared / name)
+                        copy_file(backup / name, prepared / name)
                         (prepared / name).replace(target)
                     else:
                         target.unlink(missing_ok=True)
                 raise
+        vendor = destination / "vendor"
+        if any(name.startswith("vendor/") for name in retired) and not any(vendor.iterdir()):
+            vendor.rmdir()
         remove_retired_queue(destination)
         add_project_agent_guidance(project)
     print(f"Updated {destination}")

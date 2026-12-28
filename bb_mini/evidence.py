@@ -4,7 +4,7 @@ from pathlib import Path
 import os
 from urllib.parse import urlsplit
 
-from workflow_store import WorkflowError, atomic_write, attempt_path, ticket_id, timestamp, write_record
+from bb_mini.store import WorkflowError, atomic_write, attempt_path, ticket_id, timestamp, write_record
 
 PREFIX = 'managed:'
 

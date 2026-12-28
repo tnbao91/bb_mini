@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 from time import time
 
-from workflow_store import atomic_write
+from bb_mini.store import atomic_write
 
 MAX_TRACE_BYTES = 4 * 1024 * 1024
 MAX_EVENT_BYTES = 32 * 1024
@@ -41,8 +41,8 @@ def trace_dir(root, ticket, attempt):
 
 def recover_trace(root, ticket, attempt):
     """Rebuild a bounded trace snapshot without relaunching or signalling a worker."""
-    from worker_health import monitor_active, read_runtime
-    from workflow_store import WorkflowError, attempt_path, monitor_lock
+    from bb_mini.workers.monitor import monitor_active, read_runtime
+    from bb_mini.store import WorkflowError, attempt_path, monitor_lock
 
     if type(attempt) is not int or attempt < 1:
         raise WorkflowError("Use a positive attempt number.")
@@ -117,8 +117,8 @@ def recover_trace(root, ticket, attempt):
 def follow_recovery(root, ticket, attempt):
     """Follow saved output without claiming ownership or exit status of the worker."""
     from time import sleep
-    from worker_health import process_start_marker, read_runtime
-    from workflow_store import WorkflowError, monitor_lock, attempt_path
+    from bb_mini.workers.monitor import process_start_marker, read_runtime
+    from bb_mini.store import WorkflowError, monitor_lock, attempt_path
 
     directory = trace_dir(root, ticket, attempt)
     with monitor_lock(root, f"recover-follow-{ticket}-{attempt}"):

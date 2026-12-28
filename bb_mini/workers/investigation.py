@@ -5,7 +5,7 @@ import json
 from pathlib import PurePosixPath
 import re
 
-from worker_telemetry import amount, codex_turn_ended, mapping, normalized_usage
+from bb_mini.workers.telemetry import amount, codex_turn_ended, mapping, normalized_usage
 
 
 LONG_SECONDS = 30

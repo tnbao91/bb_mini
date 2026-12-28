@@ -15,10 +15,10 @@ from html.parser import HTMLParser
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from workflow_board import render_board, render_monitors, render_timeline, ticket_times
-from workflow_telemetry_view import code_text, syntax_text, ticket_label, trace_evidence, trace_event_list
-from worker_health import process_start_marker
-from workflow_store import load_attempts
+from bb_mini.board.server import render_board, render_monitors, render_timeline, ticket_times
+from bb_mini.board.views import code_text, syntax_text, ticket_label, trace_evidence, trace_event_list
+from bb_mini.workers.monitor import process_start_marker
+from bb_mini.store import load_attempts
 
 
 CLI = Path(__file__).resolve().parents[1] / "bb"

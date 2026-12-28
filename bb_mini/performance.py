@@ -6,8 +6,8 @@ import json
 from math import floor, isfinite, sqrt
 from statistics import median
 
-from workflow_store import WorkflowError, load_project_records
-from workflow_telemetry_view import load_telemetry, ticket_label
+from bb_mini.store import WorkflowError, load_project_records
+from bb_mini.board.views import load_telemetry, ticket_label
 
 MIN_EVALUATED = 20
 MIN_COMPLETED = 10

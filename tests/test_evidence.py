@@ -6,9 +6,9 @@ import unittest
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from workflow_board import render_board
-from workflow_evidence import cleanup_evidence
-from workflow_store import WorkflowError, load_attempts
+from bb_mini.board.server import render_board
+from bb_mini.evidence import cleanup_evidence
+from bb_mini.store import WorkflowError, load_attempts
 
 CLI = Path(__file__).resolve().parents[1] / 'bb'
 

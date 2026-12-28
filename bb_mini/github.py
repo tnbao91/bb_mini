@@ -4,8 +4,8 @@ import json
 import re
 import subprocess
 
-from workflow_store import WorkflowError, timestamp
-from workflow_worktree import git
+from bb_mini.store import WorkflowError, timestamp
+from bb_mini.worktree import git
 
 
 REPOSITORY = r"([a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+?)"

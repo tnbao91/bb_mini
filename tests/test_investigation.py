@@ -1,8 +1,8 @@
 from pathlib import Path
 import unittest
 
-from workflow_investigation import allowed_paths, analyze_trace
-from workflow_telemetry_view import render_investigation, trace_evidence
+from bb_mini.workers.investigation import allowed_paths, analyze_trace
+from bb_mini.board.views import render_investigation, trace_evidence
 
 
 class InvestigationTests(unittest.TestCase):

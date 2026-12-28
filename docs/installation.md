@@ -34,34 +34,18 @@ A fresh install creates this structure under the project root:
 ├── LICENSE
 ├── README.md
 ├── bb                        # CLI entry point
-├── board_template.html
-├── board_performance.js      # Ticket-level leaderboard and charts
-├── board_viewer.js           # Shared expanded trace viewer
+├── bb_mini/                  # Python application package
+│   ├── board/                 # Board server and HTML rendering
+│   │   └── assets/            # HTML, CSS, JavaScript and bundled highlighter
+│   ├── workers/               # Monitor, telemetry, trace and questions
+│   ├── cli.py                 # Command handling
+│   └── …                      # Storage, verification, installation and model catalog
 ├── docs/
-│   ├── board.md
-│   ├── installation.md
-│   ├── model-sync.md
-│   ├── tickets.md
-│   └── worker-monitor.md
-├── handoffs/                 # Empty at installation
+├── handoffs/                  # Empty at installation
 ├── install-manifest.txt
-├── sync_models.py
-├── vendor/                   # Bundled syntax highlighter and license
-├── tickets/                  # Empty at installation
-├── worker_health.py
-├── worker_questions.py
-├── worker_telemetry.py
-├── worker_trace.py
-├── workflow.py
-├── workflow_board.py
-├── workflow_evidence.py
-├── workflow_github.py
-├── workflow_install.py
-├── workflow_investigation.py
-├── workflow_performance.py
-├── workflow_store.py
-├── workflow_telemetry_view.py
-└── workflow_worktree.py
+├── sync_models.py             # Compatibility entry point for model sync
+├── tickets/                   # Empty at installation
+└── workflow.py                # Compatibility entry point for the CLI
 ```
 
 Initialization syncs provider models when available. Running workers generates data such as:
@@ -99,7 +83,7 @@ curl -fsSL https://raw.githubusercontent.com/tnbao91/bb_mini/main/install.sh | s
 
 Append a project path after `--update` to target another project. To update from a local checkout, run `python3 /path/to/updated/bb_mini/workflow.py update .` from the target project.
 
-The updater installs new or changed files from `install-manifest.txt` and backs up replaced copies under `.bb/backups/`. It removes the retired ticket queue module, saved queue state, and queue lock from older installations. The updater adds the default Git rules if `.bb/.gitignore` is missing and preserves tickets, handoffs, and other project data. Restart a running Board server to load the update. Export a fresh snapshot to refresh a saved HTML copy.
+The updater installs new or changed files from `install-manifest.txt` and backs up replaced copies under `.bb/backups/`. When migrating a pre-package installation, it also backs up the old managed Python modules and Board assets before removing them from their former paths. It removes the retired ticket queue module, saved queue state, and queue lock from older installations. The updater adds the default Git rules if `.bb/.gitignore` is missing and preserves tickets, handoffs, and other project data. Restart a running Board server to load the update. Export a fresh snapshot to refresh a saved HTML copy.
 
 Updating also adds any missing agent guidance. It keeps existing pointers so repeated updates do not duplicate them.
 

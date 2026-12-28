@@ -10,7 +10,7 @@ import sys
 from time import monotonic, sleep, time
 from uuid import uuid4
 
-from workflow_store import atomic_write
+from bb_mini.store import atomic_write
 
 HEARTBEAT_SECONDS = 5
 STALE_SECONDS = 30

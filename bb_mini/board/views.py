@@ -5,18 +5,18 @@ from datetime import datetime, timedelta, timezone
 from html import escape
 import json
 import re
-from pathlib import Path
 from math import ceil
 import sqlite3
 from statistics import median
 from time import time
 from urllib.parse import urlencode
 
-from worker_health import read_runtime
-from worker_telemetry import TOKEN_KEYS, database_path, read_connection
-from worker_trace import trace_dir
-from workflow_investigation import analyze_trace
-from workflow_store import WorkflowError, attempt_path, read_record
+from bb_mini.board import ASSETS
+from bb_mini.workers.monitor import read_runtime
+from bb_mini.workers.telemetry import TOKEN_KEYS, database_path, read_connection
+from bb_mini.workers.trace import trace_dir
+from bb_mini.workers.investigation import analyze_trace
+from bb_mini.store import WorkflowError, attempt_path, read_record
 
 EVENT_LIMIT = 40
 MEASURES = dict(zip(
@@ -49,12 +49,12 @@ THEME_CONTROL = ("<button type='button' class='theme-toggle' data-theme-toggle "
 
 
 def theme_script():
-    source = (Path(__file__).resolve().parent / "board_theme.js").read_text(encoding="utf-8")
+    source = (ASSETS / "board_theme.js").read_text(encoding="utf-8")
     return f"<script>{source}</script>"
 
 
 def design_css():
-    return (Path(__file__).resolve().parent / "board_design.css").read_text(encoding="utf-8")
+    return (ASSETS / "board_design.css").read_text(encoding="utf-8")
 
 
 LANGUAGES = {"py": "python", "python": "python", "js": "javascript", "javascript": "javascript",
@@ -73,8 +73,8 @@ def code_text(value, language):
 
 
 def highlight_script():
-    source = (Path(__file__).resolve().parent / "vendor/highlight.min.js").read_text(encoding="utf-8")
-    viewer = (Path(__file__).resolve().parent / "board_viewer.js").read_text(encoding="utf-8")
+    source = (ASSETS / "vendor/highlight.min.js").read_text(encoding="utf-8")
+    viewer = (ASSETS / "board_viewer.js").read_text(encoding="utf-8")
     if "</script" in source.lower() or "</script" in viewer.lower():
         raise ValueError("Invalid embedded highlighter source")
     return ("<script>" + source + "</script><script>"
@@ -596,7 +596,7 @@ def render_comparison(tickets, attempts, runs, *, unavailable=False, live=False,
                     completed_cost[key].append(sum(run["usage"][key] for run in ticket_runs))
     if not runs:
         return "<p class='empty-message'>No monitored attempts yet. Ticket performance will appear as workers report data.</p>"
-    from workflow_performance import ticket_metrics
+    from bb_mini.performance import ticket_metrics
     ticket_data = ticket_metrics(tickets, attempts, runs, policy=policy)
     recent_since = (datetime.now(timezone.utc).date() - timedelta(days=ticket_data["thresholds"]["recent_days"] - 1)).isoformat()
     filters_ticket = ""
