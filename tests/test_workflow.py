@@ -69,7 +69,7 @@ class WorkflowTests(unittest.TestCase):
 
     def record_pass(self, identifier):
         self.run_cli(self.cli, "result", identifier, "1", "PASS", "--summary", "Verified",
-                     "--check", "Tests passed", "--reference", "commit")
+                     "--check", "Tests passed", "--reference", "commit", "--evidence", "https://example.invalid/evidence")
 
     def test_install_and_update_leave_another_workflow_alone(self):
         self.new_ticket("T-1")
@@ -144,7 +144,7 @@ class WorkflowTests(unittest.TestCase):
                     sleep(0.02)
                 self.assertTrue(started.exists())
                 result = self.run_cli(self.cli, "result", "T-1", "1", "FAIL",
-                                      "--summary", "Early result", status=1)
+                                      "--summary", "Early result", "--evidence", "https://example.invalid/evidence", status=1)
                 self.assertIn("still has a worker monitor or process running", result.stderr)
                 result = self.run_cli(self.cli, "assign", "T-1", "worker-2", status=1)
                 self.assertIn("active attempt", result.stderr)
@@ -267,14 +267,17 @@ class WorkflowTests(unittest.TestCase):
             "if ticket != 'T-3':\n"
             "    verdict = 'FAIL' if ticket == 'T-1' and handoff.stem == 'H-1' else 'PASS'\n"
             "    name = f'change-{ticket}'\n"
+            "    evidence = Path(os.environ['BB_EVIDENCE_DIR']) / 'verification.txt'\n"
+            "    evidence.write_text(ticket)\n"
             "    if verdict == 'PASS' and not (ticket == 'T-4' and handoff.stem == 'H-1'):\n"
             "        Path(name).write_text(ticket)\n"
             "        subprocess.run(['git', 'add', name], check=True)\n"
             "        subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',\n"
             "                        'commit', '-qm', ticket], check=True)\n"
             "    subprocess.run([os.environ['BB_CLI_PATH'], 'report', verdict, '--summary', 'Checked',\n"
-            "                    '--check', 'Verified', '--reference', 'fixture', '--evidence', name], check=True)\n"
+            "                    '--check', 'Verified', '--reference', 'fixture', '--evidence', str(evidence)], check=True)\n"
             "if ticket == 'T-2':\n"
+            "    (Path(os.environ['BB_EVIDENCE_DIR']) / 'unreported.txt').write_text('preserve')\n"
             "    Path('local-only').touch()\n"
             "    handoff.with_suffix('.ready').touch()\n"
             "    while not handoff.with_suffix('.release').exists(): sleep(0.02)\n"
@@ -364,6 +367,7 @@ class WorkflowTests(unittest.TestCase):
                 first.with_suffix(".release").touch()
 
                 awaiting = wait_for(queue, lambda html: "Queue awaiting merge" in html)
+                self.assertTrue((self.workflow / '.evidence/T-2/H-1/verification.txt').is_file())
                 stop_board(board)
                 board, url = start_board()
                 token = re.search(r"name='token' value='([^']+)'", read("/"))[1]
@@ -379,6 +383,7 @@ class WorkflowTests(unittest.TestCase):
                 self.assertEqual(dirty.exception.code, 409)
                 blocked = wait_for(queue, lambda html: "Queue paused" in html)
                 self.assertIn("contains local changes or files", blocked)
+                self.assertTrue((self.workflow / '.evidence/T-2/H-1/verification.txt').is_file())
                 self.assertFalse((handoffs / "T-1").exists())
                 stop_board(board)
                 board, url = start_board()
@@ -387,6 +392,12 @@ class WorkflowTests(unittest.TestCase):
                 self.assertFalse((handoffs / "T-1").exists())
                 (self.workflow / ".worktrees/T-2/H-1/local-only").unlink()
                 submit("resolve", action="retry", revision=revision(blocked))
+
+                evidence_blocked = wait_for(queue, lambda html: "Unreported files remain" in html)
+                self.assertTrue((self.workflow / '.evidence/T-2/H-1/verification.txt').is_file())
+                self.assertTrue((self.workflow / '.evidence/T-2/H-1/unreported.txt').is_file())
+                (self.workflow / '.evidence/T-2/H-1/unreported.txt').unlink()
+                submit("resolve", action="retry", revision=revision(evidence_blocked))
 
                 failed = wait_for(queue, lambda html: "Worker reported FAIL" in html)
                 self.assertIn("T-2 H-1</a> <span class='badge'>Done", failed)
@@ -423,7 +434,8 @@ class WorkflowTests(unittest.TestCase):
                 self.assertIn('"result": "PASS"', (handoffs / "T-4" / "H-2.md").read_text())
                 self.assertFalse((self.project / "change-T-2").exists())
                 self.assertFalse((self.workflow / ".worktrees/T-2/H-1").exists())
-                self.assertEqual((handoffs / "T-2/H-1.evidence/1-change-T-2").read_text(), "T-2")
+                self.assertFalse((self.workflow / '.evidence/T-2/H-1/verification.txt').exists())
+                self.assertIn('Managed temporary evidence was removed', (handoffs / 'T-2/H-1.md').read_text())
                 self.run_cli("git", "-C", self.project, "show-ref", "--verify", "--quiet",
                              "refs/heads/ticket/second", status=1)
             finally:
@@ -443,7 +455,7 @@ class WorkflowTests(unittest.TestCase):
             "subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', "
             "'commit', '-qm', 'Worker change'], check=True)\n"
             "subprocess.run([os.environ['BB_CLI_PATH'], 'report', 'PASS', '--summary', 'Checked', "
-            "'--check', 'Verified', '--reference', sys.argv[1]], check=True)\n", pr,
+            "'--check', 'Verified', '--reference', sys.argv[1], '--evidence', 'https://example.invalid/evidence'], check=True)\n", pr,
         ]
         self.run_cli(self.cli, "run", "T-1", "worker", "--", *command)
         self.run_cli("git", "-C", self.project, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
@@ -532,7 +544,7 @@ class WorkflowTests(unittest.TestCase):
             sys.executable, "-c",
             "import os, subprocess\n"
             "subprocess.run([os.environ['BB_CLI_PATH'], 'report', 'PASS', '--summary', 'Checked', "
-            "'--check', 'Verified', '--reference', 'fixture'], check=True)\n"
+            "'--check', 'Verified', '--reference', 'fixture', '--evidence', 'https://example.invalid/evidence'], check=True)\n"
             "subprocess.run(['git', 'checkout', '-qb', 'fixture/changed-branch'], check=True)\n",
         ]
         result = self.run_cli(self.cli, "run", "T-1", "worker", "--", *command, status=1)
@@ -552,7 +564,7 @@ class WorkflowTests(unittest.TestCase):
             "subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', "
             "'commit', '-qm', 'Worker change'], check=True)\n"
             "subprocess.run([os.environ['BB_CLI_PATH'], 'report', 'PASS', '--summary', 'Checked', "
-            "'--check', 'Verified', '--reference', 'fixture'], check=True)\n",
+            "'--check', 'Verified', '--reference', 'fixture', '--evidence', 'https://example.invalid/evidence'], check=True)\n",
         ]
         self.run_cli(self.cli, "run", "T-1", "worker", "--", *command)
         worktree = self.workflow / ".worktrees/T-1/H-1"

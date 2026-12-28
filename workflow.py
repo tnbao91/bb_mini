@@ -3,15 +3,18 @@
 
 import argparse
 from contextlib import nullcontext
+from datetime import date, datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
 from time import time
 
 from worker_health import monitor_command, new_runtime, read_runtime, runtime_path, worktree_setup_failed
 from worker_telemetry import flush_recording, start_recording
 from worker_trace import follow_recovery, recover_trace, snapshot
+from workflow_evidence import cleanup_evidence, evidence_dir, normalize_evidence
 from workflow_board import render_board, serve_board
 from workflow_github import verify_github_pr
 from workflow_install import init_project, update_project
@@ -49,6 +52,8 @@ def create_ticket(root, args):
     }
     if args.type:
         ticket["type"] = args.type
+    if args.domain:
+        ticket["domain"] = args.domain
     if args.difficulty:
         ticket["difficulty"] = args.difficulty
     body = f"# {args.title}\n\n## Description\n\n{args.description}"
@@ -132,8 +137,10 @@ RESULT_FIELDS = ("result", "summary", "check", "reference", "blocker", "branch",
 
 
 def validate_result(args):
+    if args.result in ("PASS", "FAIL") and not args.evidence:
+        raise WorkflowError(f"{args.result} requires evidence; use BLOCKED if no evidence can be produced.")
     if args.result == "PASS" and (not args.check or not args.reference):
-        raise WorkflowError("PASS requires a recorded check and a PR or commit reference.")
+        raise WorkflowError("PASS requires a recorded check, a PR or commit reference, and evidence.")
     if args.result == "BLOCKED" and not args.blocker:
         raise WorkflowError("BLOCKED requires a description of the blocker.")
     if args.result != "BLOCKED" and args.blocker:
@@ -143,6 +150,7 @@ def validate_result(args):
 def finish_attempt(root, args, *, reported_by_worker=False):
     attempt, body = active_attempt(root, args.ticket, args.attempt)
     validate_result(args)
+    args.evidence = normalize_evidence(root, args.ticket, args.attempt, args.evidence)
     if attempt.get("worktree") and args.branch and args.branch != attempt["branch"]:
         raise WorkflowError(f"Attempt {args.attempt} ran on branch {attempt['branch']}.")
     attempt.update(
@@ -195,6 +203,7 @@ def report_worker_result(args):
             raise WorkflowError(f"Invalid monitor record for {identifier} attempt {attempt}.") from error
         if not runtime or runtime.get("phase") not in ("starting", "running"):
             raise WorkflowError(f"The monitor for {identifier} attempt {attempt} is no longer running.")
+        args.evidence = normalize_evidence(root, identifier, attempt, args.evidence)
         payload = {key: getattr(args, key) for key in RESULT_FIELDS}
         atomic_write(worker_result_path(handoff), json.dumps(payload) + "\n", mode=0o600)
     print(f"Submitted {args.result} for {identifier} H-{attempt}. The monitor records it after exit.")
@@ -286,6 +295,8 @@ def mark_done(root, args):
         if managed:
             try:
                 clean_merged_worktrees(root, project, env, managed, merge["commit"], merge["worker_head"])
+                with write_lock(root):
+                    cleanup_evidence(root, load_attempts(root, args.ticket))
             except (OSError, WorkflowError) as error:
                 merge.update(cleanup="blocked", cleanup_error=str(error))
                 with write_lock(root):
@@ -330,6 +341,7 @@ def monitor_attempt(root, args, *, assign=False):
                 write_record(handoff, latest, body)
             try:
                 project, worktree, branch, worker_env, base_ref = prepare_worktree(root, latest, args.base_commit)
+                evidence_path = evidence_dir(root, args.ticket, attempt, create=True)
             except (OSError, WorkflowError) as error:
                 state.update(phase="launch_failed", finished_at=time(), worktree_error=str(error))
                 save(state)
@@ -346,6 +358,7 @@ def monitor_attempt(root, args, *, assign=False):
             **worker_env, "BB_CLI_PATH": str(ROOT / "bb"), "BB_GUIDE_PATH": str(ROOT / "AI.md"),
             "BB_TICKET_PATH": str(ticket_path(root, args.ticket)), "BB_HANDOFF_PATH": str(handoff),
             "BB_WORKTREE_PATH": str(worktree), "BB_WORKER_BRANCH": branch,
+            "BB_EVIDENCE_DIR": str(evidence_path),
         }
         try:
             status = monitor_command(
@@ -401,6 +414,13 @@ def port_number(value):
     return port
 
 
+def utc_date(value):
+    try:
+        return date.fromisoformat(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("Use a date in YYYY-MM-DD format.") from error
+
+
 def assignment_options(command):
     for option in ("provider", "model", "effort", "branch", "note"):
         command.add_argument(f"--{option}", type=nonempty)
@@ -437,7 +457,11 @@ def main():
     new.add_argument("--attach", action="append", default=[], type=nonempty)
     new.add_argument("--spec", type=nonempty)
     new.add_argument("--type", type=nonempty, help="Ticket type for worker comparisons, such as bug or feature.")
-    new.add_argument("--difficulty", type=nonempty, help="Difficulty assigned before work starts.")
+    new.add_argument("--domain", type=lambda value: nonempty(value).casefold(),
+                     choices=("frontend", "backend", "full-stack", "infrastructure", "data", "general"),
+                     help="Primary work domain for Performance comparisons.")
+    new.add_argument("--difficulty", type=lambda value: nonempty(value).casefold(),
+                     choices=("easy", "medium", "hard"), help="Difficulty assigned before work starts.")
 
     touch = commands.add_parser("touch", help="Record a manual ticket content update.")
     touch.add_argument("ticket")
@@ -469,6 +493,10 @@ def main():
     recovery.add_argument("attempt", type=int)
     recovery.add_argument("--follow", action="store_true", help="Continue reading saved output until the worker is no longer observed.")
 
+    evidence = commands.add_parser("evidence-dir", help="Create or locate the managed evidence directory for an attempt.")
+    evidence.add_argument("ticket")
+    evidence.add_argument("attempt", type=int)
+
     finish = commands.add_parser("finish", help="Record the result of a worker attempt.")
     finish.add_argument("ticket")
     finish.add_argument("--attempt", type=int, required=True)
@@ -493,6 +521,17 @@ def main():
     board.add_argument("--output", type=Path, help="Destination. Defaults to board.html under the workflow root.")
     serve = commands.add_parser("serve", help="Serve the board on localhost.")
     serve.add_argument("--port", type=port_number, default=8765)
+
+    performance = commands.add_parser("performance", help="Report ticket-level model performance and a conservative recommendation as JSON.")
+    performance.add_argument("--type", dest="task_type", type=lambda value: nonempty(value).casefold())
+    performance.add_argument("--domain", type=lambda value: nonempty(value).casefold(),
+                             choices=("frontend", "backend", "full-stack", "infrastructure", "data", "general"))
+    performance.add_argument("--difficulty", type=lambda value: nonempty(value).casefold(), choices=("easy", "medium", "hard"))
+    performance.add_argument("--cost-basis", choices=("reported", "estimated"), default="estimated")
+    performance.add_argument("--since", type=utc_date, help="First monitored attempt on or after this UTC date.")
+    performance.add_argument("--until", type=utc_date, help="First monitored attempt on or before this UTC date.")
+    performance.add_argument("--all-time", action="store_true", help="Use all historical data rather than the default recent window.")
+    performance.add_argument("--details", action="store_true", help="Include per-ticket evidence in JSON output.")
 
     args = parser.parse_args()
     root = args.root.resolve()
@@ -523,13 +562,47 @@ def main():
             print(f"Recovered {len(result['events'])} events through byte {result['recovered_to']} of {result['source_size']}; worker status unknown.")
             if args.follow:
                 follow_recovery(root, args.ticket, args.attempt)
+        elif args.command == "evidence-dir":
+            ticket_id(args.ticket)
+            if load_ticket(root, args.ticket)[0].get("merge"):
+                raise WorkflowError("The ticket is already done; its temporary evidence directory cannot be reopened.")
+            if not any(handoff["attempt"] == args.attempt for handoff, _ in load_attempts(root, args.ticket)):
+                raise WorkflowError("The requested handoff does not exist.")
+            print(evidence_dir(root, args.ticket, args.attempt, create=True))
         elif args.command == "board":
             path = args.output or root / "board.html"
             atomic_write(path, render_board(root))
             print(f"Board written to {path}")
+        elif args.command == "performance":
+            from workflow_performance import load_policy, read_metrics, recommendation
+            if args.all_time and args.since:
+                raise WorkflowError("Use either --all-time or --since, not both.")
+            start = args.since
+            if not start and not args.all_time:
+                start = datetime.now(timezone.utc).date() - timedelta(days=load_policy(root)["recent_days"] - 1)
+            if start and args.until and start > args.until:
+                raise WorkflowError("The start date must not be after the end date.")
+            metrics = read_metrics(root, since=start, until=args.until)
+            try:
+                catalog = json.loads((root / "provider_models.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                catalog = {}
+            decision = recommendation(metrics, catalog, args.task_type, args.domain, args.difficulty, args.cost_basis + "_cost")
+            metrics["groups"] = [group for group in metrics["groups"] if all(
+                not requested or group[field] == requested for field, requested in
+                (("type", args.task_type), ("domain", args.domain), ("difficulty", args.difficulty)))]
+            if not args.details:
+                metrics.pop("mixed_tickets", None)
+                for group in metrics["groups"]:
+                    group.pop("tickets", None)
+                for group in decision.get("candidates", []):
+                    group.pop("tickets", None)
+                if isinstance(decision.get("selection"), dict):
+                    decision["selection"].pop("tickets", None)
+            print(json.dumps({"metrics": metrics, "recommendation": decision}, ensure_ascii=False, indent=2))
         else:
             serve_board(root, args.port)
-    except (OSError, WorkflowError, KeyError, TypeError) as error:
+    except (OSError, WorkflowError, KeyError, TypeError, sqlite3.Error) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
     return 0

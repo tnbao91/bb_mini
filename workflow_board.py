@@ -4,19 +4,22 @@ from datetime import date, datetime, timezone
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 import re
 from secrets import compare_digest, token_urlsafe
 import sqlite3
+import stat
 import subprocess
 from time import time
 from threading import Event, Thread
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from worker_health import (
     TERMINAL_HEALTH, health_notices, monitor_active, process_start_marker, read_runtime, request_monitor_stop, stop_requested,
 )
 from workflow_queue import PROVIDERS, BoardQueue
 from worker_trace import recover_trace, redact, trace_dir
+from workflow_evidence import PREFIX, local_evidence, open_evidence
 from workflow_store import (
     ROOT, STATES, WorkflowError, atomic_write, attempt_path, load_attempts, load_ticket, monitor_lock, pending_dependencies,
     ticket_id, ticket_paths, ticket_state, timestamp,
@@ -61,6 +64,42 @@ def time_html(value):
 
 def html_text(value):
     return escape(str(value))
+
+
+def render_evidence(root, identifier, attempt, *, live=False):
+    entries = attempt.get("evidence") or []
+    if not entries:
+        return "<p class='panel-note'>No evidence recorded for this attempt.</p>"
+    items = []
+    for index, entry in enumerate(entries):
+        if not isinstance(entry, str):
+            continue
+        if not entry.startswith(PREFIX):
+            items.append(f"<li>{evidence_link(entry)}</li>")
+            continue
+        name = entry[len(PREFIX):]
+        if attempt.get("evidence_cleaned_at"):
+            items.append(f"<li>{html_text(name)} · removed after verified merge and cleanup</li>")
+            continue
+        try:
+            path = local_evidence(root, identifier, attempt["attempt"], name)
+        except (OSError, WorkflowError):
+            items.append(f"<li>{html_text(name)} · unavailable</li>")
+            continue
+        if not live:
+            items.append(f"<li>{html_text(name)} · local evidence is available on the live Board, not embedded in this snapshot</li>")
+            continue
+        url = "/worker-evidence?" + urlencode({"ticket": identifier, "attempt": attempt["attempt"], "index": index})
+        link = f"<a href='{html_text(url)}' target='_blank' rel='noreferrer'>{html_text(name)}</a>"
+        suffix = path.suffix.casefold()
+        if suffix in (".png", ".jpg", ".jpeg", ".gif", ".webp"):
+            preview = f"<a href='{html_text(url)}' target='_blank' rel='noreferrer'><img loading='lazy' src='{html_text(url)}' alt='Evidence: {html_text(name)}'></a>"
+        elif suffix in (".mp4", ".webm"):
+            preview = f"<video controls preload='metadata' src='{html_text(url)}' aria-label='Evidence: {html_text(name)}'></video>"
+        else:
+            preview = ""
+        items.append(f"<li>{link}{preview}</li>")
+    return "<h4>Evidence</h4><ul class='attempt-evidence'>" + "".join(items) + "</ul>"
 
 
 def render_queue_status(queue, token):
@@ -297,7 +336,7 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False):
                 telemetry_html += (f"<details data-detail='{html_text(prefix)}-trace'><summary>Detailed worker trace</summary>"
                                    f"{trace_evidence(recovered, prefix=prefix)}</details>")
         reference = attempt.get("reference")
-        evidence = f"<p>Verification reference · {evidence_link(reference)}</p>" if reference else ""
+        evidence = (f"<p>Verification reference · {evidence_link(reference)}</p>" if reference else "") + render_evidence(root, ticket["id"], attempt, live=live)
         checkout = ""
         if attempt.get("worktree"):
             checkout = (
@@ -334,8 +373,8 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False):
     if merge and merge.get("cleanup_error"):
         merge_html += f"<p class='worker-health'>{html_text(merge['cleanup_error'])}</p>"
     history_html = "".join(history) if history else "<p>No handoffs yet.</p>"
-    tags = "".join(f"<span class='badge'>{html_text(ticket[key])}</span>"
-                   for key in ("type", "difficulty") if ticket.get(key))
+    tags = "".join(f"<span class='badge'>{html_text(ticket_label(ticket, key) if key == 'difficulty' else ticket[key])}</span>"
+                   for key in ("type", "domain", "difficulty") if ticket.get(key))
     current = (
         f"H-{latest['attempt']} · {html_text(latest['worker'])}" if latest is not None else "No handoff"
     )
@@ -411,8 +450,9 @@ def render_board(root, *, live=False, since=None, until=None, control_token=None
         if live else ""
     )
     template = (ROOT / "board_template.html").read_text(encoding="utf-8")
+    from workflow_performance import load_policy
     comparison = render_comparison(
-        tickets, attempts, runs, unavailable=telemetry_unavailable, live=live, since=since, until=until,
+        tickets, attempts, runs, unavailable=telemetry_unavailable, live=live, since=since, until=until, policy=load_policy(root),
     )
     metrics = (
         ("open", sum(map(len, groups.values())) - len(groups["Done"]), "Open tickets"),
@@ -427,6 +467,7 @@ def render_board(root, *, live=False, since=None, until=None, control_token=None
         "MODE_CLASS": "live" if live else "snapshot",
         "HIGHLIGHT_SCRIPT": highlight_script(),
         "VIEWER_CSS": VIEWER_CSS,
+        "PERFORMANCE_SCRIPT": (ROOT / "board_performance.js").read_text(encoding="utf-8"),
         "PROJECT": html_text(root.parent.name if root.name == ".bb" else root.name),
         "METRICS": "".join(
             f"<button class='metric {key}' type='button' data-focus-status='{key}' aria-pressed='false'>"
@@ -508,6 +549,77 @@ def serve_board(root, port):
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
             self.wfile.write(payload)
+
+        def send_evidence(self, params):
+            identifier = ticket_id(params["ticket"][0])
+            sequence, index = int(params["attempt"][0]), int(params["index"][0])
+            if sequence < 1 or index < 0:
+                raise ValueError
+            attempts = load_attempts(root, identifier)
+            record = next((attempt for attempt, _ in attempts if attempt["attempt"] == sequence), None)
+            if not record or record.get("evidence_cleaned_at"):
+                self.send_error(404)
+                return
+            entries = record.get("evidence") or []
+            if index >= len(entries) or not isinstance(entries[index], str) or not entries[index].startswith(PREFIX):
+                self.send_error(404)
+                return
+            try:
+                path, source = open_evidence(root, identifier, sequence, entries[index][len(PREFIX):])
+            except (OSError, WorkflowError):
+                self.send_error(404)
+                return
+            with source:
+                info = os.fstat(source.fileno())
+                if not stat.S_ISREG(info.st_mode):
+                    self.send_error(404)
+                    return
+                size = info.st_size
+                start, end = 0, size - 1
+                requested = self.headers.get("Range")
+                if requested:
+                    match = re.fullmatch(r"bytes=(\d*)-(\d*)", requested)
+                    if not match or not any(match.groups()) or size == 0:
+                        self.send_error(416)
+                        return
+                    if match[1]:
+                        start = int(match[1])
+                        end = min(int(match[2]), size - 1) if match[2] else size - 1
+                    else:
+                        amount = int(match[2])
+                        if amount < 1:
+                            self.send_error(416)
+                            return
+                        start = max(0, size - amount)
+                    if start >= size or end < start:
+                        self.send_error(416)
+                        return
+                mime = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+                        ".webp": "image/webp", ".mp4": "video/mp4", ".webm": "video/webm",
+                        ".txt": "text/plain; charset=utf-8", ".log": "text/plain; charset=utf-8"}.get(path.suffix.casefold(), "application/octet-stream")
+                self.send_response(206 if requested else 200)
+                self.send_header("Content-Type", mime)
+                self.send_header("Content-Length", str(max(0, end - start + 1)))
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Security-Policy", "default-src 'none'; sandbox")
+                if mime == "application/octet-stream":
+                    self.send_header("Content-Disposition", "attachment")
+                if requested:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                self.end_headers()
+                source.seek(start)
+                remaining = max(0, end - start + 1)
+                while remaining:
+                    chunk = source.read(min(remaining, 65536))
+                    if not chunk:
+                        break
+                    try:
+                        self.wfile.write(chunk)
+                    except (BrokenPipeError, ConnectionResetError):
+                        return
+                    remaining -= len(chunk)
 
         def do_POST(self):
             if not self.local_host():
@@ -598,10 +710,13 @@ def serve_board(root, port):
                 return
             url = urlsplit(self.path)
             params = parse_qs(url.query)
-            if url.path not in ("/", "/worker-events", "/worker-monitors", "/worker-queue"):
+            if url.path not in ("/", "/worker-events", "/worker-monitors", "/worker-queue", "/worker-evidence"):
                 self.send_error(404)
                 return
             try:
+                if url.path == "/worker-evidence":
+                    self.send_evidence(params)
+                    return
                 if url.path == "/worker-events":
                     run = int(params["run"][0])
                     page = int(params.get("page", ["1"])[0])

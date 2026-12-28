@@ -275,6 +275,28 @@
   .worker-table .configuration { min-width: 150px; }
   .worker-table .configuration small { display: block; color: var(--muted); font-weight: 540; }
   .worker-table .usage-column { min-width: 190px; }
+  #ticket-performance h3 { font-size:19px; margin:0 0 8px; }
+  #ticket-performance h4 { font-size:15px; margin:0 0 7px; }
+  #ticket-performance > .panel-note { margin:9px 0; }
+  .performance-charts { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; margin:18px 0; }
+  .performance-chart { min-width:0; background:var(--lanes); border:1px solid var(--line); border-radius:6px; padding:15px; }
+  .performance-chart > label { display:grid; gap:6px; margin:12px 0; font-size:13px; color:var(--muted); }
+  .performance-chart select { min-height:38px; color:var(--ink); background:var(--raised); border:1px solid var(--line-strong); border-radius:5px; padding:8px; }
+  .scatter { display:grid; grid-template-columns:auto minmax(0,1fr); gap:6px 10px; margin-top:14px; }
+  .scatter-y { writing-mode:vertical-rl; transform:rotate(180deg); color:var(--muted); font-size:11px; text-align:center; }
+  .scatter-grid { position:relative; height:210px; margin:12px; border-left:1px solid var(--line-strong); border-bottom:1px solid var(--line-strong);
+    background-image:linear-gradient(var(--line) 1px,transparent 1px),linear-gradient(90deg,var(--line) 1px,transparent 1px); background-size:25% 25%; }
+  .scatter-dot { position:absolute; transform:translate(-50%,50%); border:2px solid var(--accent); background:#d4f36780; border-radius:50%; padding:0; }
+  .scatter-dot:hover, .scatter-dot:focus-visible { background:var(--accent); z-index:2; }
+  .scatter-x, .scatter > p { grid-column:2; color:var(--muted); font-size:11px; }
+  .chart-empty { color:var(--muted); padding:20px 0; font-size:13px; }
+  .effort-bars { display:grid; gap:14px; margin-top:16px; }
+  .effort-row { display:grid; grid-template-columns:minmax(70px,auto) minmax(0,1fr); gap:5px 10px; font-size:13px; align-items:center; }
+  .effort-row small { grid-column:2; color:var(--muted); }
+  .effort-track { height:12px; border-radius:4px; background:var(--raised); overflow:hidden; }
+  .effort-fill { height:100%; background:var(--accent); }
+  .legacy-performance { border-top:1px solid var(--line); margin-top:24px; padding-top:16px; }
+  .legacy-performance > summary { font-size:16px; font-weight:650; }
   #monitor-rows [type="submit"] {
     font-size: 13px; padding: 8px 10px; white-space: nowrap; color: var(--ink);
     border: 1px solid var(--line-strong); border-radius: 5px; background: var(--raised);
@@ -351,6 +373,10 @@
   .attempt-body details { margin-top: 10px; }
   .attempt-summary { font-weight: 680; }
   .checks, .worker-events { margin: 6px 0 9px; padding-left: 21px; }
+  .attempt-evidence { display:grid; gap:12px; margin:8px 0 14px; padding-left:20px; }
+  .attempt-evidence li { min-width:0; overflow-wrap:anywhere; }
+  .attempt-evidence :is(img,video) { display:block; max-width:100%; max-height:360px; margin-top:7px;
+    border:1px solid var(--line); border-radius:5px; background:var(--lanes); }
   .worker-events pre, .attempt-body pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 28rem; overflow: auto; }
   :is(.checks, .worker-events) li { padding-block: 3px; }
   .worker-events time { color: var(--muted); font: 500 11px var(--mono); }
@@ -376,6 +402,7 @@
   .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
   @media (max-width: 910px) {
+    .performance-charts { grid-template-columns:minmax(0,1fr); }
     .monitor-grid:has(#worker-queue) { display: flex; flex-direction: column; }
     #worker-queue, .monitor-list { align-self: stretch; }
     .list .card-main { grid-template-columns: minmax(130px, 1fr) minmax(180px, 2fr);
@@ -505,6 +532,7 @@
 </dialog>
 {{HIGHLIGHT_SCRIPT}}
 <script>
+{{PERFORMANCE_SCRIPT}}
   const byId = (id) => document.getElementById(id);
   const board = byId("ticket-board");
   const search = byId("ticket-search");
@@ -635,7 +663,7 @@
 
   function filterPerformance() {
     const filters = Array.from(telemetry.querySelectorAll("select[data-filter]"));
-    const rows = Array.from(telemetry.querySelectorAll("tbody tr"));
+    const rows = Array.from(telemetry.querySelectorAll(".legacy-performance tbody tr"));
     for (const row of rows) {
       row.hidden = filters.some((filter) => filter.value && row.dataset[filter.dataset.filter] !== filter.value);
     }
@@ -870,12 +898,28 @@
       if (!telemetry.contains(document.activeElement)) {
         const selected = new Map(Array.from(telemetry.querySelectorAll("select[data-filter]"),
           (item) => [item.dataset.filter, item.value]));
+        const perfSelected = new Map(Array.from(telemetry.querySelectorAll("#ticket-performance select, #ticket-performance input[type=date]"),
+          (item) => [item.getAttribute("data-perf-filter") || item.getAttributeNames().find(name => name.startsWith("data-perf-")), item.value]));
         telemetry.replaceChildren(...next.getElementById("worker-telemetry").childNodes);
         for (const item of telemetry.querySelectorAll("select[data-filter]")) {
           const previous = selected.get(item.dataset.filter);
           if (Array.from(item.options).some((option) => option.value === previous)) item.value = previous;
         }
+        for (const item of telemetry.querySelectorAll("#ticket-performance select, #ticket-performance input[type=date]")) {
+          const key = item.getAttribute("data-perf-filter") || item.getAttributeNames().find(name => name.startsWith("data-perf-"));
+          if (perfSelected.has(key)) {
+            item.value = perfSelected.get(key);
+            if (item.hasAttribute("data-perf-filter")) item.dataset.initialized = "true";
+          }
+        }
         filterPerformance();
+        initPerformance();
+        const previousModel = perfSelected.get("data-perf-model");
+        const modelChoice = telemetry.querySelector("[data-perf-model]");
+        if (modelChoice && Array.from(modelChoice.options).some(option => option.value === previousModel)) {
+          modelChoice.value = previousModel;
+          initPerformance();
+        }
       }
       refreshButton.innerHTML = '<span aria-hidden="true">↻</span> Refresh';
     } catch {

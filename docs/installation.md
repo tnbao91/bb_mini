@@ -35,6 +35,7 @@ A fresh install creates this structure under the project root:
 ├── README.md
 ├── bb                        # CLI entry point
 ├── board_template.html
+├── board_performance.js      # Ticket-level leaderboard and charts
 ├── board_viewer.js           # Shared expanded trace viewer
 ├── docs/
 │   ├── board.md
@@ -52,8 +53,10 @@ A fresh install creates this structure under the project root:
 ├── worker_trace.py
 ├── workflow.py
 ├── workflow_board.py
+├── workflow_evidence.py
 ├── workflow_github.py
 ├── workflow_install.py
+├── workflow_performance.py
 ├── workflow_queue.py
 ├── workflow_store.py
 ├── workflow_telemetry_view.py
@@ -70,6 +73,7 @@ Initialization syncs provider models when available. Running workers and startin
 │   ├── streams/              # Unredacted CLI output; retained locally
 │   ├── traces/               # Redacted event and Git evidence
 │   └── workers.sqlite3
+├── .evidence/                # Temporary attempt-owned review evidence
 ├── .worktrees/
 │   └── T-1/
 │       └── H-1/              # Git worktree for the worker

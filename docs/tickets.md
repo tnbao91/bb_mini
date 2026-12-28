@@ -2,7 +2,9 @@
 
 Ticket creation time is recorded automatically. After editing ticket content directly, run `./.bb/bb touch T-1` to record the update time; the Board also uses recorded assignment, result, review, and merge times. Direct edits without this command are not timestamped. Older tickets can have unknown update or completion times.
 
-Set optional `--type bug` and `--difficulty small` on `bb new` to group comparable tickets on the Board. Without a label, the Board uses `unclassified`.
+Set optional `--type bug` and `--difficulty easy` on `bb new` to group comparable tickets on the Board. Difficulty accepts `easy`, `medium`, or `hard`. Without a label, the Board uses `unclassified`. For display and Performance grouping, legacy `small`, `normal`, and `large` values are read as `easy`, `medium`, and `hard` respectively; ticket files are not rewritten. Other existing labels remain separate.
+
+Use `--domain frontend`, `backend`, `full-stack`, `infrastructure`, `data`, or `general` for the ticket's main work domain. Type, domain, and difficulty are independent labels; classify consistently. Changing them later changes how existing ticket evidence is grouped, and historical labels are not retained.
 
 Run the examples from the root of a project with [bb_mini installed](installation.md).
 
@@ -45,7 +47,8 @@ A ticket allows one active attempt at a time. An assignment records model and ef
 ./.bb/bb result T-1 1 PASS \
   --summary "An invalid save leaves the active game intact." \
   --check "Save-file tests passed." \
-  --reference "https://github.com/OWNER/REPO/pull/12"
+  --reference "https://github.com/OWNER/REPO/pull/12" \
+  --evidence "https://example.com/test-report"
 ```
 
 `result` is a shortcut for `finish T-1 --attempt 1 --result PASS`. Use the active attempt number. Every result needs a summary.
@@ -54,11 +57,15 @@ A monitored worker normally submits its own verdict with `bb report` after runni
 
 | Result | Required details | Board state |
 | --- | --- | --- |
-| `PASS` | At least one reported check and a PR or commit reference | In Review |
-| `FAIL` | Summary of the failure | Needs Work |
+| `PASS` | At least one reported check, evidence, and a PR or commit reference | In Review |
+| `FAIL` | Summary of the failure and evidence | Needs Work |
 | `BLOCKED` | A description in `--blocker` | Blocked |
 
-Use `--branch`, `--reference`, repeatable `--check` and `--evidence`, or `--next-step` to record what the next worker needs.
+Use `--branch`, `--reference`, repeatable `--check` and `--evidence`, or `--next-step` to record what the next worker needs. For local evidence, save files under the attempt's managed directory (`BB_EVIDENCE_DIR` in a monitored worker, or `./.bb/bb evidence-dir T-1 1` for a manual result), then pass their absolute path or path relative to that directory. HTTP(S) URLs are also accepted but are not fetched or verified by bb_mini. PASS and FAIL require at least one existing, nonempty managed file or URL. BLOCKED can be recorded without evidence when producing it is impossible; explain why.
+
+This checks that a file exists and is nonempty, or that a URL is syntactically valid; it does not prove the artifact is relevant or that a check actually ran. The user reviews that evidence before deciding whether to merge.
+
+On the live Board, the handoff shows local screenshots and supported videos, plus links to other evidence. Local files are not embedded in exported snapshots. Review evidence before merging. After a monitored ticket's merge is verified and all worktree cleanup succeeds, bb_mini removes only submitted files in the attempt's managed evidence directory and records the cleanup in its handoff. Unexpected or unreported files block evidence cleanup for inspection. External URLs and project files are never removed. For manually recorded, unmonitored handoffs, bb_mini does not verify the merge and therefore retains managed evidence for manual review and cleanup.
 
 ## Review and merge
 
@@ -77,7 +84,7 @@ After reviewing and merging the change in your Git workflow, fetch the target br
 ./.bb/bb done T-1 --merge-ref MERGE_COMMIT_SHA
 ```
 
-For a monitored ticket, bb_mini verifies the worker's reviewed changes against a commit on the integration branch or its fetched upstream. It records **Done**, retains handoffs and telemetry, archives attached files from a clean worker checkout, and removes the ticket's clean, verified local worktrees and branches. Exact squash merges can also be verified. A worktree with local changes, untracked or ignored files, or unmerged branch commits stays in place. After preserving those files or commits, repeat the command with the same merge SHA to retry cleanup. A queued ticket holds its position until cleanup succeeds.
+For a monitored ticket, bb_mini verifies the worker's reviewed changes against a commit on the integration branch or its fetched upstream. It records **Done**, retains handoffs and telemetry, and removes the ticket's clean, verified local worktrees and branches. Legacy evidence in a worker checkout may still be archived; new managed temporary evidence is removed after cleanup. Exact squash merges can also be verified. A worktree with local changes, untracked or ignored files, or unmerged branch commits stays in place. After preserving those files or commits, repeat the command with the same merge SHA to retry cleanup. A queued ticket holds its position until cleanup succeeds.
 
 Handoffs without a managed worker worktree can record a descriptive merge reference.
 

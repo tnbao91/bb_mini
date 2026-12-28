@@ -15,7 +15,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from workflow_board import render_board, render_monitors, render_timeline, ticket_times
-from workflow_telemetry_view import code_text, syntax_text, trace_evidence, trace_event_list
+from workflow_telemetry_view import code_text, syntax_text, ticket_label, trace_evidence, trace_event_list
 from worker_health import process_start_marker
 from workflow_store import load_attempts
 
@@ -24,6 +24,13 @@ CLI = Path(__file__).resolve().parents[1] / "bb"
 
 
 class SyntaxRenderingTests(unittest.TestCase):
+    def test_legacy_difficulties_are_grouped_without_changing_the_record(self):
+        for old, new in (("Small", "easy"), ("Normal", "medium"), ("Large", "hard")):
+            ticket = {"difficulty": old}
+            self.assertEqual(ticket_label(ticket, "difficulty"), new)
+            self.assertEqual(ticket["difficulty"], old)
+        self.assertEqual(ticket_label({"difficulty": "Custom"}, "difficulty"), "custom")
+
     def test_highlighted_code_is_escaped_and_unknown_languages_are_plain(self):
         source = 'print("<script>alert(1)</script>")\n'
         rendered = syntax_text('```python\n' + source + '```\n', 'markdown')
@@ -118,8 +125,23 @@ class TelemetryTests(unittest.TestCase):
 
     def assign(self, ticket):
         self.run_cli("new", ticket, "--title", ticket, "--description", "Example",
-                     "--acceptance", "Checks pass", "--type", "Bug", "--difficulty", "Small")
+                     "--acceptance", "Checks pass", "--type", "Bug", "--difficulty", "Easy")
         self.run_cli("start", ticket, "--worker", "worker", "--effort", "medium")
+
+    def test_ticket_creation_accepts_new_difficulty_and_board_reads_old_values(self):
+        self.run_cli("new", "T-1", "--title", "Example", "--description", "Test",
+                     "--acceptance", "Pass", "--difficulty", "Medium")
+        path = self.root / "tickets/T-1.md"
+        record = path.read_text(encoding="utf-8")
+        self.assertEqual(json.loads(record.splitlines()[1])["difficulty"], "medium")
+        path.write_text(record.replace('"difficulty": "medium"', '"difficulty": "normal"'), encoding="utf-8")
+        board = render_board(self.root)
+        self.assertIn("<span class='badge'>medium</span>", board)
+        self.assertEqual(json.loads(path.read_text().splitlines()[1])["difficulty"], "normal")
+        result = subprocess.run(self.command("new", "T-2", "--title", "Example", "--description", "Test",
+                                "--acceptance", "Pass", "--difficulty", "small"), capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("invalid choice", result.stderr)
 
     def test_manual_ticket_update_is_recorded_and_shown(self):
         self.run_cli("new", "T-1", "--title", "Example", "--description", "Test",
@@ -198,9 +220,9 @@ class TelemetryTests(unittest.TestCase):
             self.run_cli("monitor", "T-2", "1", "--", claude)
             _, stderr = first.communicate(timeout=10)
             self.assertEqual(first.returncode, 0, stderr)
-        self.run_cli("finish", "T-1", "--attempt", "1", "--result", "FAIL", "--summary", "Check failed")
+        self.run_cli("finish", "T-1", "--attempt", "1", "--result", "FAIL", "--summary", "Check failed", "--evidence", "https://example.invalid/evidence")
         self.run_cli("finish", "T-2", "--attempt", "1", "--result", "PASS", "--summary", "Verified",
-                     "--check", "Test passed", "--reference", "commit")
+                     "--check", "Test passed", "--reference", "commit", "--evidence", "https://example.invalid/evidence")
         self.run_cli("done", "T-2", "--merge-ref", "HEAD")
         rows = self.runs()
         codex_run, codex_usage = rows["T-1"]
@@ -217,7 +239,7 @@ class TelemetryTests(unittest.TestCase):
         })
         html = render_board(self.root, live=True)
         timeline = render_timeline(self.root, codex_run["id"], 1)
-        for expected in ("Compare worker performance", "bug / small", "npm test · exit 1", "update workflow.py",
+        for expected in ("Compare worker performance", "bug / easy", "npm test · exit 1", "update workflow.py",
                          "example-model (requested)", "1 fail", "1/1 (100%)", "CLI cost per merged ticket"):
             self.assertIn(expected, html)
         self.assertIn("Full timeline", html)
@@ -513,7 +535,7 @@ class TelemetryTests(unittest.TestCase):
         self.assertEqual(duplicate.returncode, 1)
         self.assertFalse((handoffs / "H-2.md").exists())
 
-        self.run_cli("finish", "T-4", "--attempt", "1", "--result", "FAIL", "--summary", "Retry")
+        self.run_cli("finish", "T-4", "--attempt", "1", "--result", "FAIL", "--summary", "Retry", "--evidence", "https://example.invalid/evidence")
         self.run_cli("run", "--effort", "high", "T-4", "worker", "--", worker)
         self.assertTrue((handoffs / "H-2.runtime.json").is_file())
         with sqlite3.connect(self.root / ".telemetry/workers.sqlite3") as connection:
@@ -533,7 +555,7 @@ class TelemetryTests(unittest.TestCase):
             "invalid = subprocess.run([cli, 'report', 'PASS', '--summary', 'No evidence'])\n"
             "assert invalid.returncode != 0\n"
             "subprocess.run([cli, 'report', 'PASS', '--summary', 'Verified by worker', "
-            "'--check', 'Test suite passed', '--reference', 'abc123'], check=True)\n"
+            "'--check', 'Test suite passed', '--reference', 'abc123', '--evidence', 'https://example.invalid/evidence'], check=True)\n"
             "assert json.loads(handoff.read_text().splitlines()[1])['result'] is None\n"
             "print(json.dumps({'type': 'turn.completed', "
             "'usage': {'input_tokens': 8, 'cached_input_tokens': 0, 'output_tokens': 2}}))\n",

@@ -3,6 +3,7 @@ LICENSE
 README.md
 bb
 board_template.html
+board_performance.js
 board_viewer.js
 docs/board.md
 docs/installation.md
@@ -18,8 +19,10 @@ worker_telemetry.py
 worker_trace.py
 workflow.py
 workflow_board.py
+workflow_evidence.py
 workflow_github.py
 workflow_install.py
+workflow_performance.py
 workflow_queue.py
 workflow_store.py
 workflow_telemetry_view.py

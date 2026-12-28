@@ -106,7 +106,7 @@ class RunningQueueTests(unittest.TestCase):
                 "(project / ('started-' + ticket)).touch()\n"
                 f"while not Path({str(release)!r}).exists(): time.sleep(0.05)\n"
                 "subprocess.run([os.environ['BB_CLI_PATH'],'report','PASS','--summary','OK',"
-                "'--check','Checked','--reference','fixture'],check=True)\n"
+                "'--check','Checked','--reference','fixture','--evidence','https://example.invalid/evidence'],check=True)\n"
                 "print(json.dumps({'type':'turn.completed','usage':{'input_tokens':1,'output_tokens':1}}))\n")
             worker.chmod(0o700)
             queue = BoardQueue(root)
@@ -201,7 +201,7 @@ class RunningQueueTests(unittest.TestCase):
                 f"Path({str(started)!r}).touch()\n"
                 f"while not Path({str(release)!r}).exists(): time.sleep(0.05)\n"
                 "subprocess.run([os.environ['BB_CLI_PATH'],'report','PASS','--summary','OK',"
-                "'--check','Checked','--reference','fixture'],check=True)\n"
+                "'--check','Checked','--reference','fixture','--evidence','https://example.invalid/evidence'],check=True)\n"
                 "print(json.dumps({'type':'turn.completed','usage':{'input_tokens':1,'output_tokens':1}}))\n")
             worker.chmod(0o700)
             queue = BoardQueue(root)

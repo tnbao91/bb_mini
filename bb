@@ -11,6 +11,7 @@ Usage: bb COMMAND [OPTIONS]
   assign TICKET WORKER [OPTIONS]          Create a worker handoff.
   run [OPTIONS] TICKET WORKER -- COMMAND Assign and launch with monitoring.
   report RESULT [OPTIONS]                Submit the current worker's result.
+  evidence-dir TICKET ATTEMPT           Locate temporary evidence for an attempt.
   result TICKET ATTEMPT RESULT [OPTIONS]  Record PASS, FAIL, or BLOCKED.
   monitor TICKET ATTEMPT -- COMMAND       Run and monitor a headless worker.
   recover-trace TICKET ATTEMPT           Recover available output without restarting a worker.

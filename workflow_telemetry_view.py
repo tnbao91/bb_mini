@@ -1,7 +1,7 @@
 """Read worker telemetry and summarize monitored handoffs for the Board."""
 
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from html import escape
 import json
 import re
@@ -472,10 +472,13 @@ def render_ticket_totals(runs, attempts):
 
 def ticket_label(ticket, field):
     value = ticket.get(field)
-    return value.strip().casefold() if isinstance(value, str) and value.strip() else "unclassified"
+    value = value.strip().casefold() if isinstance(value, str) and value.strip() else "unclassified"
+    if field == "difficulty":
+        return {"small": "easy", "normal": "medium", "large": "hard"}.get(value, value)
+    return value
 
 
-def render_comparison(tickets, attempts, runs, *, unavailable=False, live=False, since=None, until=None):
+def render_comparison(tickets, attempts, runs, *, unavailable=False, live=False, since=None, until=None, policy=None):
     if unavailable:
         return "<p>Worker telemetry unavailable.</p>"
     groups = defaultdict(list)
@@ -497,7 +500,38 @@ def render_comparison(tickets, attempts, runs, *, unavailable=False, live=False,
                 if ticket_runs and all(run and key in run["usage"] and not run["usage_partial"] for run in ticket_runs):
                     completed_cost[key].append(sum(run["usage"][key] for run in ticket_runs))
     if not runs:
-        return ""
+        return "<p class='empty-message'>No monitored attempts yet. Ticket performance will appear as workers report data.</p>"
+    from workflow_performance import ticket_metrics
+    ticket_data = ticket_metrics(tickets, attempts, runs, since=since, until=until, policy=policy)
+    recent_since = (datetime.now(timezone.utc).date() - timedelta(days=ticket_data["thresholds"]["recent_days"] - 1)).isoformat()
+    filters_ticket = ""
+    for field, title in (("type", "Ticket type"), ("domain", "Work domain"), ("difficulty", "Difficulty"), ("provider", "Provider")):
+        values = sorted({item[field] for item in ticket_data["groups"]})
+        choices = "".join(f"<option value='{text(value)}'>{text(value)}</option>" for value in values)
+        filters_ticket += f"<label>{title} <select data-perf-filter='{field}'><option value=''>All</option>{choices}</select></label>"
+    ticket_view = (f"<section id='ticket-performance' data-performance='{text(json.dumps(ticket_data, ensure_ascii=False))}'>"
+                   "<h3>Ticket leaderboard</h3>"
+                   "<p class='panel-note'>Ticket-level results; select a comparable type, domain and difficulty to rank. "
+                   "Needs work is provisional. Multiple configurations and missing identities are excluded; requested model or effort is not proof of actual use.</p>"
+                   f"<div class='worker-filters'>{filters_ticket}"
+                   f"<label>From (UTC) <input type='date' data-perf-since value='{recent_since}'></label>"
+                   "<label>Through (UTC) <input type='date' data-perf-until></label>"
+                   "<label>Rank by <select data-perf-mode><option value='balanced'>Balanced</option><option value='quality'>Quality</option>"
+                   "<option value='cost'>Cost</option><option value='time'>Time</option></select></label>"
+                   "<label>Cost basis <select data-perf-basis><option value='estimated_cost'>Estimated</option>"
+                   "<option value='reported_cost'>CLI reported</option></select></label></div>"
+                   "<p class='panel-note' data-perf-notice aria-live='polite'></p>"
+                   "<details data-mixed-details><summary>Tickets using multiple configurations</summary><div data-perf-mixed></div></details>"
+                   "<div class='performance-charts'><section class='performance-chart'><h4>Quality vs cost</h4>"
+                   "<p class='panel-note'>Compare completion or first-pass rate with median cost; point size reflects sample size.</p>"
+                   "<label>Quality measure <select data-perf-y><option value='completion_rate'>Completion rate</option>"
+                   "<option value='first_pass_rate'>First-pass rate</option></select></label>"
+                   "<div data-perf-scatter></div></section><section class='performance-chart'><h4>Compare effort</h4>"
+                   "<label>Provider / model <select data-perf-model></select></label><div data-perf-efforts></div></section></div>"
+                   "<div class='worker-table'><table aria-label='Ticket-level model leaderboard'><thead><tr>"
+                   "<th>Rank</th><th>Provider / model / effort</th><th>Completed</th><th>First pass</th>"
+                   "<th>Median cost</th><th>Median elapsed to Done</th><th>Sample and coverage</th><th>Evidence</th>"
+                   "</tr></thead><tbody data-perf-rows></tbody></table></div></section>")
     cost_text = []
     for key, values in completed_cost.items():
         if values:
@@ -554,6 +588,7 @@ def render_comparison(tickets, attempts, runs, *, unavailable=False, live=False,
     cost = f"<p>{text(' · '.join(cost_text))}</p>" if cost_text else ""
     return (
         "<div id='worker-comparison'>"
+        f"{ticket_view}<details class='legacy-performance'><summary>Attempt-level telemetry</summary>"
         "<p class='panel-note'>Monitored attempts only. First-pass rate counts passes without requested changes, "
         "out of all judged first attempts.</p>"
         f"{cost}{dates}{empty}<div class='worker-filters'>{filters}</div>"
@@ -561,7 +596,7 @@ def render_comparison(tickets, attempts, runs, *, unavailable=False, live=False,
         "<thead><tr><th>Model / Provider / Effort</th><th>Ticket type / Difficulty</th><th>Sample</th>"
         "<th>Outcomes</th><th>First-pass rate</th><th>Median / p90</th><th>Usage and cost</th><th>Evidence</th>"
         f"</tr></thead><tbody>{''.join(rows)}</tbody></table></div>"
-        "<p id='no-performance-matches' class='empty-message' hidden>No configurations match these filters.</p></div>"
+        "<p id='no-performance-matches' class='empty-message' hidden>No configurations match these filters.</p></details></div>"
     )
 
 

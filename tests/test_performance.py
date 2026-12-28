@@ -1,0 +1,142 @@
+import json
+import sqlite3
+import subprocess
+import tempfile
+import unittest
+from datetime import datetime, timezone, timedelta
+from pathlib import Path
+
+from workflow_performance import load_policy, recommendation, ticket_metrics
+from workflow_store import WorkflowError, write_record
+from worker_telemetry import SCHEMA
+
+
+class PerformanceTests(unittest.TestCase):
+    def fixture(self, outcomes, *, cost=0.1, reported=True, prefix='T', model='model-a'):
+        tickets, attempts, runs = {}, {}, {}
+        for i, outcome in enumerate(outcomes, 1):
+            ident = f'{prefix}-{i}'
+            tickets[ident] = {'type': 'bug', 'domain': 'frontend', 'difficulty': 'easy',
+                              'merge': {'reference': 'fixture', 'recorded_at': '2024-01-02T00:00:00+00:00'} if outcome == 'completed' else None}
+            result = {'completed': 'PASS', 'needs_work': 'FAIL', 'blocked': 'BLOCKED', 'pending': None, 'quota': 'BLOCKED'}[outcome]
+            attempts[ident] = [({'attempt': 1, 'provider': 'codex', 'model': model, 'effort': 'low', 'result': result}, '')]
+            runs[(ident, 1)] = {'cli': 'codex', 'model': model, 'effort': 'low', 'model_reported': reported,
+                                'effort_reported': reported, 'started': 1704067200.0, 'finished': 1704067260.0,
+                                'phase': 'rate_limited' if outcome == 'quota' else 'exited',
+                                'usage': {} if cost is None else {'estimated_cost_usd': cost}, 'usage_partial': 0}
+        return tickets, attempts, runs
+
+    def catalog(self):
+        return {'providers': {'codex': {'updated_at': datetime.now(timezone.utc).isoformat(),
+            'models': [{'id': 'model-a', 'effort_levels': ['low']}, {'id': 'model-b', 'effort_levels': ['low']}]}}}
+
+    def test_ticket_outcomes_cost_and_elapsed_are_not_attempt_counts(self):
+        tickets, attempts, runs = self.fixture(['completed', 'needs_work', 'quota', 'blocked', 'pending'])
+        attempts['T-1'].insert(0, ({'attempt': 2, 'provider': 'codex', 'model': 'model-a', 'effort': 'low', 'result': 'FAIL'}, ''))
+        runs[('T-1', 2)] = dict(runs[('T-1', 1)])
+        data = ticket_metrics(tickets, attempts, runs)
+        group = data['groups'][0]
+        self.assertEqual((group['completed'], group['needs_work'], group['infrastructure'], group['blocked'], group['pending']), (1,1,1,1,1))
+        self.assertEqual(group['evaluated'], 2)
+        self.assertEqual(group['first_pass'], 0)
+        self.assertAlmostEqual(group['costs']['estimated_cost']['median'], 0.2)
+        self.assertIsNone(group['costs']['reported_cost']['median'])
+        self.assertEqual(group['duration_median'], 86400)
+
+    def test_mixed_configs_are_excluded_and_costs_remain_visible(self):
+        tickets, attempts, runs = self.fixture(['completed'])
+        attempts['T-1'].append(({'attempt': 2, 'provider': 'codex', 'model': 'model-b', 'effort': 'low', 'result': 'PASS'}, ''))
+        runs[('T-1', 2)] = dict(runs[('T-1', 1)], model='model-b')
+        data = ticket_metrics(tickets, attempts, runs)
+        self.assertEqual(data['groups'], [])
+        self.assertEqual(data['excluded']['mixed'], 1)
+        self.assertAlmostEqual(data['mixed_tickets'][0]['estimated_cost'], .2)
+        self.assertEqual(len(data['mixed_tickets'][0]['attempts']), 2)
+
+    def test_missing_telemetry_and_mismatched_report_are_not_attributed(self):
+        tickets, attempts, runs = self.fixture(['completed', 'completed', 'completed'])
+        del runs[('T-1', 1)]
+        runs[('T-2', 1)]['model'] = 'different-reported-model'
+        runs[('T-3', 1)]['usage_partial'] = 1
+        data = ticket_metrics(tickets, attempts, runs)
+        self.assertEqual(data['excluded']['unmonitored'], 1)
+        self.assertEqual(data['excluded']['unknown_configuration'], 1)
+        self.assertEqual(data['groups'][0]['costs']['estimated_cost']['covered'], 0)
+
+    def test_recommendation_requires_thresholds_confirmed_identity_and_fresh_catalog(self):
+        tickets, attempts, runs = self.fixture(['completed'] * 20)
+        data = ticket_metrics(tickets, attempts, runs)
+        self.assertEqual(recommendation(data, self.catalog(), 'bug', 'frontend', 'easy')['status'], 'selected')
+        runs[('T-1', 1)]['effort_reported'] = 0
+        data = ticket_metrics(tickets, attempts, runs)
+        self.assertEqual(recommendation(data, self.catalog(), 'bug', 'frontend', 'easy')['status'], 'insufficient')
+        stale = self.catalog()
+        stale['providers']['codex']['updated_at'] = (datetime.now(timezone.utc) - timedelta(days=31)).isoformat()
+        runs[('T-1', 1)]['effort_reported'] = 1
+        data = ticket_metrics(tickets, attempts, runs)
+        self.assertEqual(recommendation(data, stale, 'bug', 'frontend', 'easy')['status'], 'insufficient')
+
+    def test_provisional_outcomes_and_invalid_policy_fail_closed(self):
+        data = ticket_metrics(*self.fixture(['completed'] * 19 + ['needs_work']))
+        self.assertEqual(recommendation(data, self.catalog(), 'bug', 'frontend', 'easy')['status'], 'review')
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'performance-policy.json').write_text('{"quality": 4}')
+            with self.assertRaises(WorkflowError):
+                load_policy(root)
+            (root / 'performance-policy.json').write_text('{"evaluated": 30}')
+            self.assertEqual(load_policy(root)['evaluated'], 30)
+
+    def test_close_costs_require_user_decision(self):
+        a = self.fixture(['completed'] * 20, cost=.1)
+        b = self.fixture(['completed'] * 20, cost=.11, prefix='B', model='model-b')
+        combined = [{**left, **right} for left, right in zip(a, b)]
+        data = ticket_metrics(*combined)
+        self.assertEqual(recommendation(data, self.catalog(), 'bug', 'frontend', 'easy')['status'], 'review')
+        self.assertEqual(recommendation(data, self.catalog(), 'bug', None, 'easy')['status'], 'insufficient')
+
+    def test_overlapping_cost_intervals_require_user_decision(self):
+        a = self.fixture(['completed'] * 20, cost=.1)
+        b = self.fixture(['completed'] * 20, cost=.16, prefix='B', model='model-b')
+        for index in range(1, 21):
+            a[2][(f'T-{index}', 1)]['usage']['estimated_cost_usd'] = .01 if index <= 10 else .19
+        data = ticket_metrics(*[{**left, **right} for left, right in zip(a, b)])
+        result = recommendation(data, self.catalog(), 'bug', 'frontend', 'easy')
+        self.assertEqual(result['status'], 'review')
+        self.assertIn('intervals overlap', result['reason'])
+
+    def test_cli_reports_insufficient_without_data_and_supports_domain(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cli = Path(__file__).resolve().parents[1] / 'bb'
+            created = subprocess.run([cli, '--root', folder, 'new', 'T-1', '--title', 'A', '--description', 'B',
+                '--acceptance', 'C', '--type', 'bug', '--domain', 'frontend', '--difficulty', 'easy'], capture_output=True, text=True)
+            self.assertEqual(created.returncode, 0, created.stderr)
+            result = subprocess.run([cli, '--root', folder, 'performance', '--type', 'bug', '--domain', 'frontend',
+                                     '--difficulty', 'easy'], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)['recommendation']['status'], 'insufficient')
+
+    def test_cli_defaults_to_recent_data_and_supports_all_time(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            tickets, attempts, runs = self.fixture(['completed'])
+            tickets['T-1'].update(id='T-1', title='Historic', dependencies=[])
+            attempts['T-1'][0][0].update(ticket_id='T-1', worker='fixture')
+            write_record(root / 'tickets/T-1.md', tickets['T-1'], '# Historic')
+            write_record(root / 'handoffs/T-1/H-1.md', attempts['T-1'][0][0], '# Handoff')
+            (root / '.telemetry').mkdir()
+            with sqlite3.connect(root / '.telemetry/workers.sqlite3') as connection:
+                connection.executescript(SCHEMA)
+                connection.execute("INSERT INTO runs(ticket_id,attempt,started,finished,phase,cli,model,effort,model_reported,effort_reported,usage) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                                   ('T-1', 1, 1704067200, 1704067260, 'exited', 'codex', 'model-a', 'low', 1, 1, '{"estimated_cost_usd":0.1}'))
+            cli = Path(__file__).resolve().parents[1] / 'bb'
+            command = [cli, '--root', str(root), 'performance', '--type', 'bug', '--domain', 'frontend', '--difficulty', 'easy']
+            recent = json.loads(subprocess.run(command, check=True, capture_output=True, text=True).stdout)
+            history = json.loads(subprocess.run(command + ['--all-time'], check=True, capture_output=True, text=True).stdout)
+            self.assertEqual(recent['metrics']['groups'], [])
+            self.assertEqual(history['metrics']['groups'][0]['evaluated'], 1)
+            self.assertIsNone(history['metrics']['period']['since'])
+
+
+if __name__ == '__main__':
+    unittest.main()
