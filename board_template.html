@@ -254,12 +254,9 @@
 
   #monitors, #performance { padding: clamp(13px, 2.2vw, 25px); }
   .monitor-grid { display: grid; gap: 16px; }
-  .monitor-grid:has(#worker-queue) { grid-template-columns: minmax(0, 1fr) minmax(285px, 335px); }
-  .monitor-grid:has(#worker-queue) .monitor-list { grid-area: 1 / 1; }
-  .monitor-grid #worker-queue { grid-area: 1 / 2; }
   .monitor-list { min-width: 0; align-self: start; }
   .monitor-list .section-heading { margin-bottom: 10px; }
-  .monitor-list h3, #worker-queue h3 {
+  .monitor-list h3 {
     margin: 0 0 10px; font: 650 11px/1.45 var(--mono); letter-spacing: .09em; text-transform: uppercase;
   }
   .worker-table { overflow-x: auto; border: 1px solid var(--line); border-radius: 6px; }
@@ -303,7 +300,7 @@
   }
   #monitor-rows [type="submit"]:hover { border-color: var(--accent); }
   #monitor-rows form[action$="/stop"] [type="submit"] { color:#f3a7a7; border-color:#755054; background:#302124; }
-  :is(#monitor-status, #queue-message):empty { display: none; }
+  #monitor-status:empty { display: none; }
   #monitor-status { margin-top: 9px; }
   .worker-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 14px 0; }
   .worker-filters label { display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--muted); min-width: 0; }
@@ -312,31 +309,6 @@
     background: var(--raised); font-size: 13px; font-weight: 650;
   }
   .worker-filters button:not(:disabled):hover, .drawer [data-close]:hover { border-color: var(--accent); }
-  #worker-queue {
-    min-width: 0; align-self: start; padding: 16px; border: 1px solid var(--line);
-    border-radius: 6px; background: var(--lanes); overflow-wrap: anywhere;
-  }
-  #queue-state { color: var(--muted); font-size: 13px; line-height: 1.5; }
-  #queue-state strong { color: var(--ink); }
-  #queue-state .worker-filters label { display: grid; gap: 5px; width: 100%; }
-  #queue-draft { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 3px; }
-  #queue-draft .worker-filters label { display:grid; grid-template-columns:72px minmax(0,1fr); width:100%; gap:8px; }
-  #queue-draft :is(select, input) { width:100%; }
-  #queue-add { width:100%; }
-  #queue-draft .worker-filters:last-child { margin-bottom: 0; }
-  #queue-start {
-    width: 100%; color: var(--accent-ink); border-color: var(--accent); background: var(--accent);
-  }
-  #queue-start:disabled { color: var(--muted); border-color: var(--line); background: var(--raised); }
-  #queue-start:not(:disabled):hover { background: #e1ff88; }
-  .queue-items { margin: 8px 0; padding-left: 24px; font-size: 13px; }
-  .queue-items li { padding: 5px 0; }
-  .queue-items li p { margin: 4px 0; }
-  .queue-items .worker-filters { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); margin:8px 0; gap:6px; }
-  .queue-items .worker-filters button { min-height:34px; padding:6px 8px; font-size:12px; }
-  .queue-items .worker-filters :is(select,input:not([type="hidden"])) { grid-column:1 / -1; width:100%; }
-  #queue-state button[value="cancel"], #queue-state button[value="remove"] { color:#f3a7a7; border-color:#755054; }
-
   .drawer {
     position: fixed; inset: 0 0 0 auto; margin: 0; width: min(100%, 594px); max-width: none;
     height: 100dvh; max-height: none; padding: 0; border: 0; border-left: 1px solid var(--line-strong);
@@ -403,8 +375,6 @@
 
   @media (max-width: 910px) {
     .performance-charts { grid-template-columns:minmax(0,1fr); }
-    .monitor-grid:has(#worker-queue) { display: flex; flex-direction: column; }
-    #worker-queue, .monitor-list { align-self: stretch; }
     .list .card-main { grid-template-columns: minmax(130px, 1fr) minmax(180px, 2fr);
       grid-template-areas: "meta title" "date handoff" "tags tags"; }
     .list .card-blocker { grid-row:4; grid-column:1 / -1; }
@@ -432,9 +402,6 @@
     .list .card-blocker { grid-row:6; }
     .list .card-foot { justify-content: space-between; }
     .drawer-head, .drawer-body { padding-inline: 15px; }
-    #queue-draft .worker-filters label { display:grid; grid-template-columns:minmax(0,1fr); gap:5px; }
-    #queue-draft :is(select,input) { width:100%; max-width:100%; }
-    #worker-queue, .monitor-list { width:100%; min-width:0; }
   }
 </style>
 </head>
@@ -491,11 +458,11 @@
   </section>
 
   <section id="monitors" class="pane surface" aria-labelledby="monitors-heading">
+    {{CONTROL_TOKEN}}
     <div class="section-heading">
       <h2 id="monitors-heading">Worker monitors</h2>
     </div>
     <div class="monitor-grid">
-      {{QUEUE}}
       <section class="monitor-list" aria-labelledby="monitor-list-heading">
         <div class="section-heading">
           <h3 id="monitor-list-heading">Latest handoffs</h3>
@@ -543,14 +510,6 @@
   const monitorFilters = byId("monitor-filters");
   const monitorRows = byId("monitor-rows");
   const monitorStatus = byId("monitor-status");
-  const queue = byId("worker-queue");
-  const queueState = byId("queue-state");
-  const queueDraft = byId("queue-draft");
-  const queueTicket = byId("queue-ticket");
-  const queueOrder = byId("queue-order");
-  const queueAdd = byId("queue-add");
-  const queueStart = byId("queue-start");
-  const queueMessage = byId("queue-message");
   const telemetry = byId("worker-telemetry");
   const drawer = byId("ticket-drawer");
   const drawerBody = byId("drawer-body");
@@ -563,10 +522,6 @@
   let refreshing = false;
   let monitorRequest = false;
   let monitorPending = false;
-  let queueBusy = false;
-  let queueRefreshing = false;
-  let queueRequestVersion = 0;
-  const draftTickets = [];
 
   function confirmAction(title, message, action) {
     return new Promise((resolve) => {
@@ -775,95 +730,6 @@
     }
   }
 
-  function updateQueueButtons() {
-    queueAdd.disabled = !queueTicket.value || draftTickets.some((item) => item.id === queueTicket.value)
-      || draftTickets.length === 100;
-    const dependencyErrors = [];
-    draftTickets.forEach((item, index) => {
-      for (const dependency of item.dependencies) {
-        const position = draftTickets.findIndex((entry) => entry.id === dependency);
-        if (position < 0) dependencyErrors.push(`${item.id} requires ${dependency} in the queue.`);
-        else if (position >= index) dependencyErrors.push(`${item.id} requires ${dependency} earlier in the queue.`);
-      }
-    });
-    byId("queue-dependencies").textContent = dependencyErrors.join(" ");
-    queueStart.textContent = draftTickets.length === 1 ? "Run ticket" : "Start queue";
-    queueStart.disabled = queueBusy || !draftTickets.length || dependencyErrors.length > 0
-      || !!queueState.querySelector("[data-queue-active='true']");
-  }
-
-  function renderQueueDraft() {
-    queueOrder.replaceChildren(...draftTickets.map((item, index) => {
-      const { id, label } = item;
-      const row = document.createElement("li");
-      row.textContent = label;
-      row.dataset.ticket = id;
-      const config = document.createElement("div");
-      config.className = "worker-filters";
-      const provider = document.createElement("select");
-      provider.name = `config_${id}_provider`;
-      provider.dataset.catalogProvider = "";
-      provider.setAttribute("aria-label", `Provider for ${id}`);
-      provider.add(new Option("Queue default provider", ""));
-      for (const option of queueDraft.elements.provider.options) provider.add(new Option(option.text, option.value));
-      provider.value = item.provider || "";
-      provider.addEventListener("change", () => { item.provider = provider.value; });
-      config.append(provider);
-      for (const key of ["model", "effort"]) {
-        const input = document.createElement("select");
-        input.name = `config_${id}_${key}`;
-        input.dataset[key === "model" ? "catalogModel" : "catalogEffort"] = "";
-        input.dataset.selected = item[key] || "";
-        input.setAttribute("aria-label", `${key} for ${id}`);
-        input.addEventListener("change", () => { item[key] = input.value; });
-        config.append(input);
-      }
-      row.append(config);
-      const actions = document.createElement("span");
-      actions.className = "worker-filters";
-      for (const [action, title, disabled] of [
-        ["up", "Move up", index === 0], ["down", "Move down", index === draftTickets.length - 1],
-        ["remove", "Remove", false],
-      ]) {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.textContent = title;
-        button.setAttribute("aria-label", `${title} ${id}`);
-        button.dataset.action = action;
-        button.dataset.index = index;
-        button.disabled = disabled;
-        actions.append(button);
-      }
-      row.append(actions);
-      return row;
-    }));
-    updateQueueButtons();
-    if (queue) queue.querySelectorAll("#queue-order [data-catalog-model]").forEach(input => {
-      input.dispatchEvent(new FocusEvent("focusin", {bubbles: true}));
-    });
-  }
-
-  async function refreshQueue(force = false) {
-    if (!queue || queueBusy || queueRefreshing || (!force && queueState.contains(document.activeElement))) return;
-    const version = queueRequestVersion;
-    queueRefreshing = true;
-    try {
-      const fragment = await fetchFragment("/worker-queue");
-      if (version === queueRequestVersion && !queueBusy && (force || !queueState.contains(document.activeElement))) {
-        const template = document.createElement("template");
-        template.innerHTML = fragment;
-        if (template.innerHTML.trim() !== queueState.innerHTML.trim()) {
-          queueState.replaceChildren(template.content);
-          updateQueueButtons();
-        }
-      }
-    } catch {
-      queueMessage.textContent = "Could not refresh the ticket queue.";
-    } finally {
-      queueRefreshing = false;
-    }
-  }
-
   async function refreshBoard() {
     if (refreshing) return;
     refreshing = true;
@@ -887,14 +753,6 @@
       formatTimestamp();
       if (!metrics.contains(document.activeElement)) metrics.replaceChildren(...next.getElementById("ticket-metrics").childNodes);
       if (document.activeElement !== typeFilter) replaceOptions(typeFilter, next.getElementById("type-filter"));
-      if (queueDraft) {
-        queueDraft.elements.token.value = next.getElementById("queue-draft").elements.token.value;
-        queue.dataset.catalog = next.getElementById("worker-queue").dataset.catalog;
-      }
-      if (queueTicket && document.activeElement !== queueTicket) {
-        replaceOptions(queueTicket, next.getElementById("queue-ticket"));
-        updateQueueButtons();
-      }
       filterTickets();
       board.scrollLeft = left;
 
@@ -989,138 +847,6 @@
     if (returnFocus?.isConnected) returnFocus.focus({ preventScroll: true });
   });
 
-  if (queue) {
-    function updateCatalog(group, reset = false) {
-      if (!group) return;
-      let catalog = {};
-      try { catalog = JSON.parse(queue.dataset.catalog || "{}"); } catch { return; }
-      const providerSelect = group.querySelector("[data-catalog-provider]");
-      const model = group.querySelector("[data-catalog-model]");
-      const effort = group.querySelector("[data-catalog-effort]");
-      if (!model || !effort) return;
-      const provider = providerSelect?.value || queueDraft.elements.provider.value;
-      const entries = Array.isArray(catalog[provider]) ? catalog[provider] : [];
-      const oldModel = reset ? "" : (model.dataset.selected ?? model.value);
-      const oldEffort = reset ? "" : (effort.dataset.selected ?? effort.value);
-      delete model.dataset.selected;
-      delete effort.dataset.selected;
-      model.replaceChildren(new Option("Default model", ""), ...entries.map(item => new Option(item.id, item.id)));
-      if (oldModel && !entries.some(item => item.id === oldModel || item.alias === oldModel))
-        model.add(new Option(`${oldModel} (not in catalog)`, oldModel));
-      const match = entries.find(item => item.id === oldModel || item.alias === oldModel);
-      model.value = match?.id || oldModel || "";
-      const levels = Array.isArray(match?.efforts) ? match.efforts : [];
-      effort.replaceChildren(new Option("Default effort", ""), ...levels.map(value => new Option(value, value)));
-      if (oldEffort && !levels.includes(oldEffort)) effort.add(new Option(`${oldEffort} (not in catalog)`, oldEffort));
-      effort.value = oldEffort || "";
-      if (group.closest("#queue-order")) {
-        const item = draftTickets.find(entry => entry.id === group.closest("li")?.dataset.ticket);
-        if (item) { item.model = model.value; item.effort = effort.value; }
-      }
-    }
-    function updateAllCatalogs() {
-      queue.querySelectorAll("[data-catalog-model]").forEach(input => updateCatalog(input.closest(".worker-filters")));
-    }
-    queue.addEventListener("focusin", event => {
-      if (event.target.matches("[data-catalog-model], [data-catalog-effort]")) updateCatalog(event.target.closest(".worker-filters"));
-    });
-    queue.addEventListener("change", event => {
-      const group = event.target.closest(".worker-filters");
-      if (event.target.matches("[data-catalog-provider]")) {
-        updateCatalog(group, true);
-        if (event.target.name === "provider") updateAllCatalogs();
-      } else if (event.target.matches("[data-catalog-model]")) {
-        const effort = group.querySelector("[data-catalog-effort]");
-        if (effort) effort.value = "";
-        updateCatalog(group);
-      }
-    });
-    byId("sync-models").addEventListener("click", async event => {
-      const button = event.currentTarget;
-      button.disabled = true;
-      queueMessage.textContent = "Syncing models…";
-      try {
-        const body = new URLSearchParams({token: queueDraft.elements.token.value, provider: queueDraft.elements.provider.value});
-        const response = await fetch("/models/sync", {method: "POST", body});
-        const message = await response.text();
-        await refreshBoard();
-        updateAllCatalogs();
-        queueMessage.textContent = message;
-      } catch { queueMessage.textContent = "Could not sync models."; }
-      finally { button.disabled = false; }
-    });
-    updateAllCatalogs();
-    queueTicket.addEventListener("change", updateQueueButtons);
-    queueAdd.addEventListener("click", () => {
-      const option = queueTicket.selectedOptions[0];
-      draftTickets.push({ id: option.value, label: option.textContent, dependencies: JSON.parse(option.dataset.dependencies || "[]") });
-      queueTicket.value = "";
-      renderQueueDraft();
-      queueTicket.focus();
-    });
-    queueOrder.addEventListener("click", (event) => {
-      const button = event.target.closest("[data-action]");
-      if (!button) return;
-      const index = Number(button.dataset.index);
-      const action = button.dataset.action;
-      const [item] = draftTickets.splice(index, 1);
-      const destination = action === "up" ? index - 1 : index + 1;
-      if (action !== "remove") draftTickets.splice(destination, 0, item);
-      renderQueueDraft();
-      const next = queueOrder.children[destination]?.querySelector(`[data-action="${action}"]:enabled`);
-      (next || queueOrder.children[action === "remove" ? index : destination]?.querySelector('[data-action="remove"]')
-        || queueTicket).focus();
-    });
-    queue.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      if (queueBusy) return;
-      const form = event.target;
-      const button = event.submitter;
-      const starting = form === queueDraft;
-      if (button?.value === "cancel" && !await confirmAction("Cancel queue?", "Waiting tickets will be removed from the queue. The current worker will continue to completion.", "Cancel queue")) return;
-      const body = new URLSearchParams(new FormData(form));
-      if (starting) {
-        for (const item of draftTickets) body.append("ticket", item.id);
-      } else if (button?.name === "action") {
-        body.set("action", button.value);
-      }
-      queueBusy = true;
-      queueRequestVersion += 1;
-      queueMessage.textContent = "";
-      updateQueueButtons();
-      if (button) button.disabled = true;
-      try {
-        const response = await fetch(form.action, { method: "POST", body });
-        if (!response.ok) {
-          const conflict = response.status === 409 ? await response.text() : "Could not update the ticket queue.";
-          queueMessage.textContent = conflict;
-          return;
-        }
-        queueState.innerHTML = await response.text();
-        if (starting) {
-          draftTickets.length = 0;
-          renderQueueDraft();
-        }
-        queueMessage.textContent = starting ? "Queue started." : "Queue updated.";
-        refreshMonitors(true);
-      } catch {
-        queueMessage.textContent = "Could not update the ticket queue.";
-      } finally {
-        queueBusy = false;
-        if (button) button.disabled = false;
-        updateQueueButtons();
-        refreshQueue(true);
-      }
-    });
-    queueState.addEventListener("click", async (event) => {
-      const link = event.target.closest('a[href^="#attempt-"]');
-      if (!link || byId(link.hash.slice(1)) || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-      event.preventDefault();
-      await refreshBoard();
-      location.hash = link.hash;
-    });
-  }
-
   if (refreshButton) {
     monitorRows.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -1148,12 +874,10 @@
     refreshButton.addEventListener("click", () => {
       refreshBoard();
       refreshMonitors(true);
-      refreshQueue(true);
     });
     setInterval(() => {
       if (!document.hidden && view === "monitors") {
         refreshMonitors();
-        refreshQueue();
       }
     }, 5000);
     setInterval(() => {
@@ -1162,7 +886,6 @@
     window.addEventListener("hashchange", () => {
       if (view === "monitors") {
         refreshMonitors(true);
-        refreshQueue();
       }
     });
   }

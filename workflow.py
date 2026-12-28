@@ -107,8 +107,6 @@ def start_attempt(root, args):
         "reference": None,
         "blocker": None,
     }
-    if getattr(args, "dispatch_id", None):
-        data["queue_dispatch"] = args.dispatch_id
     path = attempt_path(root, args.ticket, sequence)
     body = f"# {args.ticket} Handoff {path.stem}\n\n"
     body += f"[Read the ticket](../../tickets/{args.ticket}.md)"
@@ -336,10 +334,6 @@ def monitor_attempt(root, args, *, assign=False):
             if existing_runtime is not None and not worktree_setup_failed(existing_runtime):
                 raise WorkflowError(f"Attempt {attempt} already has a monitor record. Use a new attempt to rerun.")
             state = new_runtime()
-            if args.dispatch_id and not assign:
-                latest, body = active_attempt(root, args.ticket, attempt)
-                latest["queue_dispatch"] = args.dispatch_id
-                write_record(handoff, latest, body)
             try:
                 project, worktree, branch, worker_env, base_ref = prepare_worktree(root, latest, args.base_commit)
                 evidence_path = evidence_dir(root, args.ticket, attempt, create=True)
@@ -478,14 +472,12 @@ def main():
     )
     assignment_options(run)
     run.add_argument("--base-commit", type=nonempty, help="Start from this commit or require it on a selected branch.")
-    run.add_argument("--dispatch-id", help=argparse.SUPPRESS)
     run.add_argument("ticket")
     run.add_argument("worker", type=nonempty)
     run.add_argument("argv", nargs=argparse.REMAINDER, metavar="-- COMMAND")
 
     monitor = commands.add_parser("monitor", help="Run and monitor one headless worker command.")
     monitor.add_argument("--base-commit", type=nonempty, help="Start from this commit or require it on the assigned branch.")
-    monitor.add_argument("--dispatch-id", help=argparse.SUPPRESS)
     monitor.add_argument("ticket")
     monitor.add_argument("attempt", type=int)
     monitor.add_argument("argv", nargs=argparse.REMAINDER, metavar="-- COMMAND")

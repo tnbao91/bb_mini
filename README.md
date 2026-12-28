@@ -25,7 +25,7 @@ Open a new Codex, Claude Code, or Antigravity session from the project root to u
 ./.bb/bb serve
 ```
 
-Open the [local Board](http://127.0.0.1:8765) to monitor workers or queue tickets. The queue survives a Board restart and waits for a verified merge and cleanup before starting the next ticket. [Board guide](docs/board.md#ticket-queue)
+Open the [local Board](http://127.0.0.1:8765) to monitor workers. [Board guide](docs/board.md)
 
 ## Documentation
 
@@ -34,7 +34,7 @@ Open the [local Board](http://127.0.0.1:8765) to monitor workers or queue ticket
 | [Installation and updates](docs/installation.md) | Install, update, back up tool files, and use another project path |
 | [Tickets and handoffs](docs/tickets.md) | Create tickets, assign workers, record results, review, and close after merge |
 | [Worker monitoring](docs/worker-monitor.md) | Run workers in isolated Git worktrees and understand telemetry and token usage |
-| [Board](docs/board.md) | Monitor workers, manage the persistent ticket queue, and export snapshots |
+| [Board](docs/board.md) | Monitor workers and export snapshots |
 | [Model catalog](docs/model-sync.md) | Sync Claude Code, Codex, and Antigravity model and effort options |
 | [AI session guide](AI.md) | Ask an AI session with terminal access to run workflow commands |
 

@@ -84,7 +84,7 @@ After reviewing and merging the change in your Git workflow, fetch the target br
 ./.bb/bb done T-1 --merge-ref MERGE_COMMIT_SHA
 ```
 
-For a monitored ticket, bb_mini verifies the worker's reviewed changes against a commit on the integration branch or its fetched upstream. It records **Done**, retains handoffs and telemetry, and removes the ticket's clean, verified local worktrees and branches. Legacy evidence in a worker checkout may still be archived; new managed temporary evidence is removed after cleanup. Exact squash merges can also be verified. A worktree with local changes, untracked or ignored files, or unmerged branch commits stays in place. After preserving those files or commits, repeat the command with the same merge SHA to retry cleanup. A queued ticket holds its position until cleanup succeeds.
+For a monitored ticket, bb_mini verifies the worker's reviewed changes against a commit on the integration branch or its fetched upstream. It records **Done**, retains handoffs and telemetry, and removes the ticket's clean, verified local worktrees and branches. Legacy evidence in a worker checkout may still be archived; new managed temporary evidence is removed after cleanup. Exact squash merges can also be verified. A worktree with local changes, untracked or ignored files, or unmerged branch commits stays in place. After preserving those files or commits, repeat the command with the same merge SHA to retry cleanup.
 
 Handoffs without a managed worker worktree can record a descriptive merge reference.
 

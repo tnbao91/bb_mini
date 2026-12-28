@@ -19,7 +19,6 @@ from worker_health import (
     TERMINAL_HEALTH, health_notices, monitor_active, process_start_marker, read_runtime, request_monitor_stop, stop_requested,
 )
 from worker_questions import answer_worker, question_alive, read_questions
-from workflow_queue import PROVIDERS, BoardQueue
 from worker_trace import recover_trace, redact, trace_dir
 from workflow_evidence import PREFIX, local_evidence, open_evidence
 from workflow_store import (
@@ -102,121 +101,6 @@ def render_evidence(root, identifier, attempt, *, live=False):
             preview = ""
         items.append(f"<li>{link}{preview}</li>")
     return "<h4>Evidence</h4><ul class='attempt-evidence'>" + "".join(items) + "</ul>"
-
-
-def render_queue_status(queue, token):
-    revision, position, provider, worker, items, configs, held, cancelled = queue.snapshot()
-    if not items:
-        return "<p>No tickets queued.</p>"
-    paused = position < len(items) and items[position][1] == "Paused"
-    awaiting = position < len(items) and items[position][1] == "Awaiting merge"
-    changes = position < len(items) and items[position][1] == "Awaiting changes"
-    status = ("Queue cancelled" if cancelled else "Queue finished") if position == len(items) else (
-        "Queue cancelling after current worker" if cancelled else "Queue paused after current worker" if held else
-        "Queue paused" if paused else "Queue awaiting merge" if awaiting
-        else "Queue awaiting changes" if changes else "Queue running"
-    )
-    rows = []
-    for index, (identifier, state, sequence, detail, _) in enumerate(items):
-        destination = f"attempt-{identifier}-{sequence}" if sequence else f"ticket-{identifier}"
-        label = f"{identifier} H-{sequence}" if sequence else identifier
-        reason = f"<p>{html_text(detail)}</p>" if detail else ""
-        config = configs[index]
-        label_config = " / ".join(part for part in (config.get("provider") or provider,
-                                config.get("model") or "default model", config.get("effort") or "default effort") if part)
-        edit = ""
-        if index > position or (index == position and not config.get("dispatch") and not sequence and not config.get("awaiting_review")):
-            options = "".join(f"<option value='{key}'{' selected' if key == (config.get('provider') or provider) else ''}>{name}</option>"
-                              for key, (name, _, _) in PROVIDERS.items())
-            edit = (f"<form action='/worker-queue/edit' method='post' class='worker-filters'>"
-                    f"<input type='hidden' name='token' value='{html_text(token)}'><input type='hidden' name='revision' value='{revision}'>"
-                    f"<input type='hidden' name='ticket' value='{html_text(identifier)}'>"
-                    f"<select name='provider' data-catalog-provider aria-label='Provider for {html_text(identifier)}'>{options}</select>"
-                    f"<select name='model' data-catalog-model data-selected='{html_text(config.get('model') or '')}' aria-label='Model for {html_text(identifier)}'></select>"
-                    f"<select name='effort' data-catalog-effort data-selected='{html_text(config.get('effort') or '')}' aria-label='Effort for {html_text(identifier)}'></select>"
-                    "<button name='action' value='configure'>Save</button><button name='action' value='up'>Move up</button>"
-                    "<button name='action' value='down'>Move down</button><button name='action' value='remove'>Remove</button></form>")
-        rows.append(
-            f"<li><a href='#{html_text(destination)}'>{html_text(label)}</a>"
-            f" <span class='badge'>{html_text(state)}</span><p>{html_text(label_config)}</p>{reason}{edit}</li>"
-        )
-    controls = ""
-    if paused or awaiting or changes:
-        action = "merge" if awaiting else "resolve"
-        fields = (
-            "<label>Merge commit <input name='reference' required maxlength='64' autocomplete='off'></label>"
-            "<button type='submit'>Record merge</button>" if awaiting else
-            "<button name='action' value='retry' type='submit'>Retry ticket</button>"
-        )
-        if paused and not items[position][4]:
-            fields += "<button name='action' value='skip' type='submit'>Skip ticket</button>"
-        controls = (
-            f"<form action='/worker-queue/{action}' method='post' class='worker-filters'>"
-            f"<input type='hidden' name='token' value='{html_text(token)}'>"
-            f"<input type='hidden' name='revision' value='{revision}'>{fields}</form>"
-        )
-    if position < len(items) and not cancelled:
-        action = "continue" if held else "pause"
-        controls += (f"<form action='/worker-queue/control' method='post' class='worker-filters'>"
-                     f"<input type='hidden' name='token' value='{html_text(token)}'><input type='hidden' name='revision' value='{revision}'>"
-                     f"<button name='action' value='{action}'>{action.title()} queue</button>"
-                     "<button name='action' value='cancel'>Cancel queue</button></form>")
-        choices = []
-        for path in ticket_paths(queue.root):
-            if path.stem not in {entry[0] for entry in items}:
-                choices.append(f"<option value='{html_text(path.stem)}'>{html_text(path.stem)}</option>")
-        controls += (f"<form action='/worker-queue/edit' method='post' class='worker-filters'>"
-                     f"<input type='hidden' name='token' value='{html_text(token)}'><input type='hidden' name='revision' value='{revision}'>"
-                     f"<select name='ticket' required><option value=''>Select ticket</option>{''.join(choices)}</select>"
-                     "<button name='action' value='add'>Add waiting ticket</button></form>")
-    return (
-        f"<p data-queue-active='{str(position < len(items)).lower()}'><strong>{status}</strong>"
-        f" · {html_text(worker)} · {PROVIDERS[provider][0]}</p>"
-        f"<ol class='queue-items'>{''.join(rows)}</ol>{controls}"
-    )
-
-
-def render_queue(queue, token, tickets):
-    if queue is None:
-        return ""
-    choices = "".join(
-        f"<option value='{html_text(identifier)}' data-dependencies='{html_text(json.dumps([d for d in ticket.get('dependencies', []) if not tickets.get(d, {}).get('merge') or tickets[d]['merge'].get('cleanup') in ('pending', 'blocked')]))}'>{html_text(identifier)} · {html_text(ticket['title'])}</option>"
-        for identifier, ticket in tickets.items() if not ticket.get("merge")
-    )
-    providers = "".join(f"<option value='{key}'>{name}</option>" for key, (name, _, _) in PROVIDERS.items())
-    try:
-        catalog = json.loads((queue.root / "provider_models.json").read_text(encoding="utf-8"))
-        catalog_options = {}
-        for provider in PROVIDERS:
-            entries = catalog.get("providers", {}).get(provider, {}).get("models", [])
-            catalog_options[provider] = [
-                {"id": model["id"], "alias": model.get("cli_alias") or "", "efforts": model.get("effort_levels") or []}
-                for model in entries if isinstance(model, dict) and isinstance(model.get("id"), str)
-                and (model.get("effort_levels") is None or isinstance(model.get("effort_levels"), list))
-            ]
-    except (OSError, ValueError, TypeError, AttributeError):
-        catalog_options = {}
-    return (
-        f"<section id='worker-queue' aria-labelledby='queue-heading' data-catalog='{html_text(json.dumps(catalog_options, ensure_ascii=False))}'>"
-        "<h3 id='queue-heading'>Ticket queue</h3>"
-        "<button type='button' id='sync-models'>Sync models for selected provider</button>"
-        "<div id='queue-state'>" + render_queue_status(queue, token) + "</div>"
-        "<form id='queue-draft' action='/worker-queue/start' method='post'>"
-        f"<input type='hidden' name='token' value='{html_text(token)}'>"
-        "<div class='worker-filters'>"
-        f"<label>Ticket <select id='queue-ticket'><option value=''>Select a ticket</option>{choices}</select></label>"
-        "<button type='button' id='queue-add' disabled>Add ticket</button></div>"
-        "<ol id='queue-order' class='queue-items'></ol>"
-        "<p id='queue-dependencies' class='panel-note' role='status'></p>"
-        "<p class='panel-note'>Defaults apply to tickets without overrides. Model and effort suggestions follow the selected provider.</p>"
-        "<div class='worker-filters'>"
-        f"<label>Provider <select name='provider' data-catalog-provider>{providers}</select></label>"
-        "<label>Model <select name='model' data-catalog-model><option value=''>CLI default</option></select></label>"
-        "<label>Effort <select name='effort' data-catalog-effort><option value=''>CLI default</option></select></label>"
-        "<input type='hidden' name='worker' value='__auto__'><p>Worker name is generated from the ticket ID and attempt.</p>"
-        "<button type='submit' id='queue-start' disabled>Start queue</button></div></form>"
-        "<p id='queue-message' class='panel-note' role='status'></p></section>"
-    )
 
 
 def render_monitors(root, attempts, control_token=None):
@@ -442,7 +326,7 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False, co
     )
 
 
-def render_board(root, *, live=False, since=None, until=None, control_token=None, queue=None):
+def render_board(root, *, live=False, since=None, until=None, control_token=None):
     records = {}
     skipped = []
     for path in ticket_paths(root):
@@ -524,7 +408,7 @@ def render_board(root, *, live=False, since=None, until=None, control_token=None
         "EMPTY": empty,
         "COMPARISON": comparison,
         "MONITORS": render_monitors(root, attempts, control_token),
-        "QUEUE": render_queue(queue, control_token, tickets),
+        "CONTROL_TOKEN": (f"<input type='hidden' name='token' value='{html_text(control_token)}'>" if control_token else ""),
         "COLUMNS": "".join(columns),
     }
     return re.sub(r"\{\{([A-Z_]+)\}\}", lambda match: values[match[1]], template).replace("<pre>", "<pre tabindex='0'>")
@@ -532,7 +416,6 @@ def render_board(root, *, live=False, since=None, until=None, control_token=None
 
 def serve_board(root, port):
     control_token = token_urlsafe(32)
-    queue = BoardQueue(root)
     recovery_closed = Event()
     ticket_creation_lock = Lock()
 
@@ -668,17 +551,15 @@ def serve_board(root, port):
             if not self.local_host():
                 self.send_error(403)
                 return
-            queue_request = self.path in ("/worker-queue/start", "/worker-queue/resolve", "/worker-queue/merge",
-                                          "/worker-queue/control", "/worker-queue/edit")
-            if self.path not in ("/worker-monitors/stop", "/worker-monitors/recover", "/worker-monitors/answer") and not queue_request and self.path not in ("/tickets/create", "/tickets/edit", "/models/sync"):
+            if self.path not in ("/worker-monitors/stop", "/worker-monitors/recover", "/worker-monitors/answer") and self.path not in ("/tickets/create", "/tickets/edit"):
                 self.send_error(404)
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                limit = 65536 if queue_request or self.path in ("/tickets/create", "/tickets/edit", "/models/sync", "/worker-monitors/answer") else 4096
+                limit = 65536 if self.path in ("/tickets/create", "/tickets/edit", "/worker-monitors/answer") else 4096
                 if not 0 < length <= limit or self.headers.get_content_type() != "application/x-www-form-urlencoded":
                     raise ValueError
-                fields = parse_qs(self.rfile.read(length).decode("ascii"), max_num_fields=512 if queue_request or self.path in ("/tickets/create", "/tickets/edit", "/models/sync", "/worker-monitors/answer") else 4)
+                fields = parse_qs(self.rfile.read(length).decode("ascii"), max_num_fields=512 if self.path in ("/tickets/create", "/tickets/edit", "/worker-monitors/answer") else 4)
                 token = fields["token"][0].encode("ascii")
                 if not compare_digest(token, control_token.encode("ascii")):
                     self.send_error(403)
@@ -709,20 +590,6 @@ def serve_board(root, port):
                         write_record(ticket_path(root, identifier), ticket, body)
                     self.send_content("Ticket saved.", 200, "text/plain")
                     return
-                if self.path == "/models/sync":
-                    provider = fields["provider"][0]
-                    if provider not in PROVIDERS:
-                        raise ValueError
-                    try:
-                        result = subprocess.run([str(ROOT / "bb"), "models", "--provider", provider,
-                                                 "--output", str(root / "provider_models.json")],
-                                                capture_output=True, text=True, timeout=90)
-                    except subprocess.TimeoutExpired:
-                        self.send_content("Model sync timed out.", 504, "text/plain")
-                        return
-                    self.send_content((result.stdout + result.stderr).strip() or "Model sync finished.",
-                                      200 if result.returncode == 0 else 409, "text/plain")
-                    return
                 if self.path == "/tickets/create":
                     command = [str(ROOT / "bb"), "--root", str(root), "new"]
                     for key in ("title", "description", "acceptance", "check", "type", "domain", "difficulty"):
@@ -739,9 +606,6 @@ def serve_board(root, port):
                         result = subprocess.run(command, capture_output=True, text=True, timeout=15)
                     self.send_content((result.stdout if result.returncode == 0 else result.stderr) or "Could not create ticket.",
                                       201 if result.returncode == 0 else 409, "text/plain")
-                    return
-                if queue_request:
-                    self.update_queue(fields)
                     return
                 identifier = ticket_id(fields["ticket"][0])
                 sequence = int(fields["attempt"][0])
@@ -783,41 +647,13 @@ def serve_board(root, port):
                 return
             self.send_content("Stop requested", 202, "text/plain")
 
-        def update_queue(self, fields):
-            try:
-                if self.path == "/worker-queue/start":
-                    tickets = fields.get("ticket", [])
-                    overrides = {identifier: {key: fields.get(f"config_{identifier}_{key}", [""])[0]
-                                              for key in ("provider", "model", "effort")} for identifier in tickets}
-                    queue.start(fields["provider"][0], fields["worker"][0], tickets,
-                                fields.get("model", [""])[0], fields.get("effort", [""])[0], overrides)
-                elif self.path == "/worker-queue/control":
-                    queue.control(fields["action"][0], fields["revision"][0])
-                elif self.path == "/worker-queue/edit":
-                    queue.edit(fields["revision"][0], fields["action"][0], fields["ticket"][0],
-                               fields.get("provider", [""])[0], fields.get("model", [""])[0], fields.get("effort", [""])[0])
-                elif self.path == "/worker-queue/merge":
-                    reference = fields["reference"][0].strip()
-                    if not re.fullmatch(r"[0-9a-fA-F]{7,64}", reference):
-                        raise WorkflowError("Enter the merge commit SHA.")
-                    queue.record_merge(fields["revision"][0], reference)
-                else:
-                    action = fields["action"][0]
-                    if action not in ("retry", "skip"):
-                        raise ValueError
-                    queue.resolve(action, fields["revision"][0])
-            except (OSError, WorkflowError) as error:
-                self.send_content(str(error), 409, "text/plain")
-                return
-            self.send_content(render_queue_status(queue, control_token), 202)
-
         def do_GET(self):
             if not self.local_host():
                 self.send_error(403)
                 return
             url = urlsplit(self.path)
             params = parse_qs(url.query)
-            if url.path not in ("/", "/worker-events", "/worker-monitors", "/worker-queue", "/worker-evidence"):
+            if url.path not in ("/", "/worker-events", "/worker-monitors", "/worker-evidence"):
                 self.send_error(404)
                 return
             try:
@@ -841,14 +677,12 @@ def serve_board(root, port):
                         except (OSError, ValueError, WorkflowError):
                             continue
                     content = render_monitors(root, attempts, control_token)
-                elif url.path == "/worker-queue":
-                    content = render_queue_status(queue, control_token)
                 else:
                     dates = {
                         key: date.fromisoformat(params[key][0]) if key in params else None
                         for key in ("since", "until")
                     }
-                    content = render_board(root, live=True, control_token=control_token, queue=queue, **dates)
+                    content = render_board(root, live=True, control_token=control_token, **dates)
                 status = 200
             except (KeyError, ValueError):
                 self.send_error(400, "Invalid Board filter or timeline request")
@@ -859,7 +693,6 @@ def serve_board(root, port):
             self.send_content(content, status)
 
     with monitor_lock(root, "board-server"), ThreadingHTTPServer(("127.0.0.1", port), BoardHandler) as server:
-        queue.restore()
         recovery_thread = Thread(target=recover_offline_monitors, daemon=True)
         recovery_thread.start()
         print(f"Board available at http://127.0.0.1:{server.server_port}", flush=True)
@@ -869,4 +702,3 @@ def serve_board(root, port):
             pass
         finally:
             recovery_closed.set()
-            queue.close()

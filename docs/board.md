@@ -8,7 +8,7 @@ Run the live board from the root of an installed project:
 
 Open [http://127.0.0.1:8765](http://127.0.0.1:8765). To use another port, run `./.bb/bb serve --port 8766`. From the bb_mini source checkout, use `./bb serve`.
 
-Create and edit ticket records with the [ticket CLI](tickets.md). To run a ticket, add it to **Ticket queue** under **Worker monitors**, choose the worker configuration and select **Run ticket** when it is the only entry. Creating a ticket does not start a worker.
+Create and edit ticket records with the [ticket CLI](tickets.md). To run a ticket, use `bb run` or `bb monitor` as described in the [worker monitoring guide](worker-monitor.md). Creating a ticket does not start a worker.
 
 Use **Tickets** to search by ID, title, or worker and filter by status or ticket type. Select **Awaiting review** or **Blocked** in the summary to filter the tickets by that status. Switch between **Board** and **List** at any time. Narrow screens start in **List**.
 
@@ -45,24 +45,6 @@ Ticket cards show the latest recorded update, and ticket details show creation, 
 When a monitored worker invokes `bb ask`, **Worker monitors** displays its question and **Waiting for input**. Submit an answer there; the status remains **Answer sent · awaiting worker** until the waiting command receives it. The exchange is also shown in the attempt handoff.
 
 Use **Stop worker** and confirm to stop the selected worker process and close its monitor after it records the final telemetry. The monitor requests termination and waits up to ten seconds before forcing an unresponsive worker to stop. A stop leaves the process marked interrupted and keeps its logs and any worker report already submitted. An offline monitor or a monitor started with an older release has no stop button. When a monitor is offline, **Recover available trace** makes a separate snapshot of the available stdout and, when process identity is available, starts a replacement trace monitor to follow it. It does not restart or stop the worker, recover its exit code or determine its outcome; inspect the process and staged report before taking manual action.
-
-### Ticket queue
-
-On the live Board, open **Worker monitors** and add tickets to **Ticket queue**. Set the order with **Move up** and **Move down**. Set the provider and optional catalog model and effort for the queue; worker names are generated from each ticket ID and attempt. Use **Sync models for selected provider** to refresh the catalog; each ticket can override its provider, model and effort. Blank model and effort use the CLI defaults. Sync options with `bb models` before selecting them. The queue checks dependency order and catalog selections on the server. It uses the provider CLI on the Board server's PATH and the provider's full-permission flag. Use `bb monitor` directly when an existing handoff has incompatible settings or needs a narrower permission mode.
-
-Model suggestions follow the selected provider and effort suggestions follow the selected model. Changing a provider clears that form's model and effort selections; choose them again before saving. Catalog validation remains on the server.
-
-While a queue is running, edit, reorder, add or remove waiting entries. These changes affect queue configuration only, not the ticket records. **Pause queue** prevents the next launch while the current worker continues; **Continue queue** resumes when review and dependencies allow it. **Cancel queue** removes waiting entries and allows the current worker to finish; it does not delete the tickets or stop the worker. The current worker's verdict remains available for review. The Board persists these decisions across restarts.
-
-The queue launches one worker at a time in a [dedicated worktree and branch](worker-monitor.md#worker-worktrees). After the worker reports **PASS**, the ticket enters **In Review** and the queue displays **Awaiting merge**.
-
-After reviewing and merging the PR, fetch its target branch if necessary and enter the merge commit SHA in **Record merge**, or use [`bb done`](tickets.md#review-and-merge). GitHub.com projects also verify the PR and CI on the reviewed commit. The Board records **Done** and cleans the ticket's local worker worktrees and branches. The next worker starts from the verified merge commit, even when the project checkout is behind. If you request changes, the queue holds the same ticket for retry.
-
-If cleanup finds local files or commits outside the verified merge, the queue pauses. Preserve the work and use **Retry ticket** to retry cleanup. The next ticket waits until cleanup succeeds.
-
-The queue pauses on a failed or blocked verdict, a missing verdict, a stopped worker, or a launch error. Open the linked handoff for details. Use **Retry ticket**, or **Skip ticket** for a ticket that has yet to enter review. If a monitor exited without a verdict, review its evidence and record the handoff outcome with `bb result` before retrying. Skipping advances the queue and keeps the ticket's recorded workflow status.
-
-The Board saves the ticket order, current handoff, merge status, and next worker base in `.bb/.queue/state.json`. Restart `bb serve` to resume the queue. If a worker is still running, the new server waits for the original monitor and reads its saved verdict before continuing. A paused queue stays paused across restart. Keep one Board server running per project.
 
 ## Export a snapshot
 

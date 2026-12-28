@@ -57,18 +57,15 @@ A fresh install creates this structure under the project root:
 ├── workflow_github.py
 ├── workflow_install.py
 ├── workflow_performance.py
-├── workflow_queue.py
 ├── workflow_store.py
 ├── workflow_telemetry_view.py
 └── workflow_worktree.py
 ```
 
-Initialization syncs provider models when available. Running workers and starting a Board queue generates data such as:
+Initialization syncs provider models when available. Running workers generates data such as:
 
 ```text
 .bb/
-├── .queue/
-│   └── state.json            # Created when a Board queue starts
 ├── .telemetry/
 │   ├── streams/              # Unredacted CLI output; retained locally
 │   ├── traces/               # Redacted event and Git evidence
@@ -98,7 +95,7 @@ curl -fsSL https://raw.githubusercontent.com/tnbao91/bb_mini/main/install.sh | s
 
 Append a project path after `--update` to target another project. To update from a local checkout, run `python3 /path/to/updated/bb_mini/workflow.py update .` from the target project.
 
-The updater replaces changed tool files and backs up prior copies under `.bb/backups/`. It adds the default Git rules if `.bb/.gitignore` is missing. An existing ignore file stays intact. Tickets, handoffs, runtime records, saved queue state, worktrees, the local model catalog, and exported snapshots stay in place. Restart a running Board server to load the update. Export a fresh snapshot if you want to refresh a saved HTML copy.
+The updater replaces changed tool files and backs up prior copies under `.bb/backups/`. It adds the default Git rules if `.bb/.gitignore` is missing. An existing ignore file stays intact. Tickets, handoffs, runtime records, worktrees, the local model catalog, and exported snapshots stay in place. Restart a running Board server to load the update. Export a fresh snapshot if you want to refresh a saved HTML copy.
 
 Updating also adds any missing agent guidance. It keeps existing pointers so repeated updates do not duplicate them.
 
