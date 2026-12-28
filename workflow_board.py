@@ -1,6 +1,6 @@
 """Render ticket records and serve the local HTML board."""
 
-from datetime import date
+from datetime import date, datetime, timezone
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -23,11 +23,40 @@ from workflow_store import (
 )
 from workflow_telemetry_view import (
     evidence_link, load_telemetry, read_trace, render_comparison, render_run, render_ticket_totals, render_timeline, trace_evidence,
-    ticket_label,
+    ticket_label, syntax_text, highlight_script, VIEWER_CSS,
 )
 
 BOARD_REFRESH_SECONDS = 60
 STATE_STYLES = {state: state.lower().replace(" ", "-") for state in STATES}
+
+
+def ticket_times(ticket, attempts):
+    def valid(value):
+        if not isinstance(value, str):
+            return None
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            return parsed if parsed.tzinfo else None
+        except ValueError:
+            return None
+
+    merge = ticket.get("merge") or {}
+    completed = valid(merge.get("recorded_at"))
+    candidates = [valid(ticket.get("updated_at")), completed]
+    for attempt, _ in attempts:
+        candidates.extend((valid(attempt.get("started_at")), valid(attempt.get("finished_at"))))
+        review = attempt.get("review")
+        if isinstance(review, dict):
+            candidates.append(valid(review.get("recorded_at")))
+    updated = max((item for item in candidates if item is not None), default=None)
+    return valid(ticket.get("created_at")), updated, completed
+
+
+def time_html(value):
+    if value is None:
+        return "Not recorded"
+    stamp = value.astimezone(timezone.utc).isoformat(timespec="seconds")
+    return f"<time class='ticket-time' datetime='{html_text(stamp)}'>{html_text(stamp)}</time>"
 
 
 def html_text(value):
@@ -61,9 +90,9 @@ def render_queue_status(queue, token):
             edit = (f"<form action='/worker-queue/edit' method='post' class='worker-filters'>"
                     f"<input type='hidden' name='token' value='{html_text(token)}'><input type='hidden' name='revision' value='{revision}'>"
                     f"<input type='hidden' name='ticket' value='{html_text(identifier)}'>"
-                    f"<select name='provider' aria-label='Provider for {html_text(identifier)}'>{options}</select>"
-                    f"<input name='model' list='queue-models' placeholder='Default model' value='{html_text(config.get('model') or '')}'>"
-                    f"<input name='effort' list='queue-efforts' placeholder='Default effort' value='{html_text(config.get('effort') or '')}'>"
+                    f"<select name='provider' data-catalog-provider aria-label='Provider for {html_text(identifier)}'>{options}</select>"
+                    f"<input name='model' data-catalog-model aria-label='Model for {html_text(identifier)}' list='queue-models' placeholder='Default model' value='{html_text(config.get('model') or '')}'>"
+                    f"<input name='effort' data-catalog-effort aria-label='Effort for {html_text(identifier)}' list='queue-efforts' placeholder='Default effort' value='{html_text(config.get('effort') or '')}'>"
                     "<button name='action' value='configure'>Save</button><button name='action' value='up'>Move up</button>"
                     "<button name='action' value='down'>Move down</button><button name='action' value='remove'>Remove</button></form>")
         rows.append(
@@ -116,16 +145,20 @@ def render_queue(queue, token, tickets):
     providers = "".join(f"<option value='{key}'>{name}</option>" for key, (name, _, _) in PROVIDERS.items())
     try:
         catalog = json.loads((queue.root / "provider_models.json").read_text(encoding="utf-8"))
-        models = sorted({m["id"] for p in catalog.get("providers", {}).values() for m in p.get("models", []) if isinstance(m.get("id"), str)})
-        efforts = sorted({e for p in catalog.get("providers", {}).values() for m in p.get("models", []) for e in (m.get("effort_levels") or []) if isinstance(e, str)})
+        catalog_options = {}
+        for provider in PROVIDERS:
+            entries = catalog.get("providers", {}).get(provider, {}).get("models", [])
+            catalog_options[provider] = [
+                {"id": model["id"], "alias": model.get("cli_alias") or "", "efforts": model.get("effort_levels") or []}
+                for model in entries if isinstance(model, dict) and isinstance(model.get("id"), str)
+                and (model.get("effort_levels") is None or isinstance(model.get("effort_levels"), list))
+            ]
     except (OSError, ValueError, TypeError, AttributeError):
-        models, efforts = [], []
-    model_options = "".join(f"<option value='{html_text(value)}'>" for value in models)
-    effort_options = "".join(f"<option value='{html_text(value)}'>" for value in efforts)
+        catalog_options = {}
     return (
-        "<section id='worker-queue' aria-labelledby='queue-heading'>"
+        f"<section id='worker-queue' aria-labelledby='queue-heading' data-catalog='{html_text(json.dumps(catalog_options, ensure_ascii=False))}'>"
         "<h3 id='queue-heading'>Ticket queue</h3>"
-        f"<datalist id='queue-models'>{model_options}</datalist><datalist id='queue-efforts'>{effort_options}</datalist>"
+        "<datalist id='queue-models'></datalist><datalist id='queue-efforts'></datalist>"
         "<div id='queue-state'>" + render_queue_status(queue, token) + "</div>"
         "<form id='queue-draft' action='/worker-queue/start' method='post'>"
         f"<input type='hidden' name='token' value='{html_text(token)}'>"
@@ -134,10 +167,11 @@ def render_queue(queue, token, tickets):
         "<button type='button' id='queue-add' disabled>Add ticket</button></div>"
         "<ol id='queue-order' class='queue-items'></ol>"
         "<p id='queue-dependencies' class='panel-note' role='status'></p>"
+        "<p class='panel-note'>Defaults apply to tickets without overrides. Model and effort suggestions follow the selected provider.</p>"
         "<div class='worker-filters'>"
-        f"<label>Provider <select name='provider'>{providers}</select></label>"
-        "<label>Model <input name='model' list='queue-models' placeholder='CLI default'></label>"
-        "<label>Effort <input name='effort' list='queue-efforts' placeholder='CLI default'></label>"
+        f"<label>Provider <select name='provider' data-catalog-provider>{providers}</select></label>"
+        "<label>Model <input name='model' data-catalog-model list='queue-models' placeholder='CLI default'></label>"
+        "<label>Effort <input name='effort' data-catalog-effort list='queue-efforts' placeholder='CLI default'></label>"
         "<label>Worker <input name='worker' required maxlength='100'></label>"
         "<button type='submit' id='queue-start' disabled>Start queue</button></div></form>"
         "<p id='queue-message' class='panel-note' role='status'></p></section>"
@@ -218,6 +252,8 @@ def render_monitors(root, attempts, control_token=None):
 
 def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False):
     identifier = html_text(ticket["id"])
+    created, updated, completed = ticket_times(ticket, attempts)
+    updated_sort = str(int(updated.timestamp() * 1000)) if updated else ""
     state = ticket_state(ticket, attempts, tickets)
     waiting = pending_dependencies(ticket, tickets)
     history = []
@@ -245,7 +281,7 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False):
                 if isinstance(staged, dict):
                     staged_report = (f"<details data-detail='{identifier}-{attempt['attempt']}-staged'><summary>Worker report staged · not applied</summary>"
                                      "<p>Monitor is offline. Review the report and verify worker state before recording a result.</p>"
-                                     f"<pre>{html_text(json.dumps(redact(staged), ensure_ascii=False, indent=2))}</pre></details>")
+                                     f"<pre>{syntax_text(json.dumps(redact(staged), ensure_ascii=False, indent=2), 'json')}</pre></details>")
             except (OSError, ValueError, TypeError):
                 pass
         incomplete = runtime and (runtime.get("telemetry_error") or runtime.get("telemetry_truncated"))
@@ -259,7 +295,7 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False):
             if recovered is not None:
                 prefix = f"{ticket['id']}-{attempt['attempt']}-offline"
                 telemetry_html += (f"<details data-detail='{html_text(prefix)}-trace'><summary>Detailed worker trace</summary>"
-                                   f"{trace_evidence(recovered, limit=40 if live else None, prefix=prefix)}</details>")
+                                   f"{trace_evidence(recovered, prefix=prefix)}</details>")
         reference = attempt.get("reference")
         evidence = f"<p>Verification reference · {evidence_link(reference)}</p>" if reference else ""
         checkout = ""
@@ -281,7 +317,7 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False):
             f"<summary><span>Handoff {handoff.stem} · {worker}</span><span class='badge'>{result}</span></summary>"
             f"<div class='attempt-body'>{summary}{blocker}{checkout}{checks_html}{evidence}{health_html}{model_html}{staged_report}{telemetry_html}"
             f"<details data-detail='{identifier}-{handoff.stem}-record'><summary>Handoff record</summary>"
-            f"<pre>{html_text(handoff_body.strip())}</pre></details></div></details>"
+            f"<pre>{syntax_text(handoff_body.strip(), 'markdown')}</pre></details></div></details>"
         )
     latest = attempts[-1][0] if attempts else None
     blocker = f"Waiting for {', '.join(waiting)}" if waiting else (latest or {}).get("blocker")
@@ -307,19 +343,19 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False):
     title = html_text(ticket["title"])
     return state, (
         f"<article class='ticket-card {tone}' data-ticket='{identifier}' data-state='{tone}' "
-        f"data-type='{html_text(ticket_label(ticket, 'type'))}' "
+        f"data-type='{html_text(ticket_label(ticket, 'type'))}' data-updated='{updated_sort}' "
         f"data-search='{title} {identifier} {html_text((latest or {}).get('worker', ''))}'>"
         f"<div class='card-main'><div class='card-top'><span class='ticket-id'>{identifier}</span>"
         f"<span class='badge card-state'>{state}</span></div>"
         f"<h3><a href='#ticket-{identifier}'>{title}</a></h3>"
-        f"{waiting_html}<div class='card-tags'>{tags}</div>"
+        f"{waiting_html}<div class='card-tags'>{tags}</div><p class='card-date'>Updated {time_html(updated)}</p>"
         f"<div class='card-foot'><span>{current}</span><a href='#ticket-{identifier}' "
         f"aria-label='Open {identifier}'>↗</a></div></div>"
         f"<details class='ticket-record' id='ticket-{identifier}' data-detail='{identifier}-ticket'>"
         f"<summary>Ticket details</summary><div class='ticket-content'>"
-        f"<div class='ticket-overview'>{merge_html}{render_ticket_totals(ticket_runs, attempts)}"
+        f"<div class='ticket-overview'><p>Created: {time_html(created)}</p><p>Last recorded update: {time_html(updated)}</p><p>Completed: {time_html(completed)}</p>{merge_html}{render_ticket_totals(ticket_runs, attempts)}"
         f"<details data-detail='{identifier}-description'><summary>Ticket record</summary>"
-        f"<pre>{html_text(body.strip())}</pre></details></div>"
+        f"<pre>{syntax_text(body.strip(), 'markdown')}</pre></details></div>"
         f"<h3 class='detail-heading'>Handoffs</h3><div class='history'>{history_html}</div>"
         f"</div></details></article>"
     )
@@ -389,6 +425,8 @@ def render_board(root, *, live=False, since=None, until=None, control_token=None
         "MODE": mode,
         "MODE_LABEL": "Live board" if live else "Snapshot",
         "MODE_CLASS": "live" if live else "snapshot",
+        "HIGHLIGHT_SCRIPT": highlight_script(),
+        "VIEWER_CSS": VIEWER_CSS,
         "PROJECT": html_text(root.parent.name if root.name == ".bb" else root.name),
         "METRICS": "".join(
             f"<button class='metric {key}' type='button' data-focus-status='{key}' aria-pressed='false'>"
@@ -406,7 +444,7 @@ def render_board(root, *, live=False, since=None, until=None, control_token=None
         "QUEUE": render_queue(queue, control_token, tickets),
         "COLUMNS": "".join(columns),
     }
-    return re.sub(r"\{\{([A-Z_]+)\}\}", lambda match: values[match[1]], template)
+    return re.sub(r"\{\{([A-Z_]+)\}\}", lambda match: values[match[1]], template).replace("<pre>", "<pre tabindex='0'>")
 
 
 def serve_board(root, port):

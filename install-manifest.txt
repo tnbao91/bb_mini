@@ -3,6 +3,7 @@ LICENSE
 README.md
 bb
 board_template.html
+board_viewer.js
 docs/board.md
 docs/installation.md
 docs/model-sync.md
@@ -10,6 +11,8 @@ docs/tickets.md
 docs/worker-monitor.md
 install-manifest.txt
 sync_models.py
+vendor/highlight-LICENSE
+vendor/highlight.min.js
 worker_health.py
 worker_telemetry.py
 worker_trace.py

@@ -39,6 +39,8 @@
     outline-offset: 3px;
   }
   button:disabled { cursor: not-allowed; opacity: .56; }
+  button { border-radius: 5px; }
+  button, select, input { min-width: 0; }
   .shell { width: min(100% - clamp(32px, 7vw, 120px), 1460px); margin-inline: auto; }
   .skip { position: absolute; z-index: 5; left: 12px; top: -100px; padding: 10px; background: var(--raised); }
   .skip:focus { top: 12px; }
@@ -211,6 +213,7 @@
   .ticket-card h3 a:hover { text-decoration: underline; }
   .card-tags { display: flex; gap: 4px; flex-wrap: wrap; }
   .card-tags:empty { display: none; }
+  .card-date { margin: 8px 0 0; color: var(--muted); font-size: 11px; }
   .badge {
     display: inline-flex; align-items: center; gap: 6px; color: var(--status-color, var(--ink));
     background: var(--status-soft, var(--raised)); border-radius: 4px;
@@ -234,13 +237,19 @@
   .list .column, .list .lane-cards { display: contents; }
   .list .column h2, .list .lane-empty { display: none; }
   .list .card-main {
-    display: grid; gap: 7px 17px; align-items: center;
-    grid-template-columns: minmax(125px, .95fr) minmax(120px, 3fr) minmax(90px, 1fr) minmax(125px, 1fr);
+    display: grid; gap: 8px 16px; align-items: center;
+    grid-template-columns: minmax(135px, 1fr) minmax(180px, 2.5fr) minmax(100px, 1fr) minmax(165px, 1.2fr) minmax(120px, 1fr);
+    grid-template-areas: "meta title tags date handoff";
   }
-  .list .card-main h3, .list .card-foot, .list .card-blocker { margin: 0; }
+  .list .card-top { grid-area: meta; }
+  .list .card-main h3 { grid-area: title; }
+  .list .card-tags { grid-area: tags; }
+  .list .card-date { grid-area: date; }
+  .list .card-foot { grid-area: handoff; }
+  .list .card-main h3, .list .card-foot, .list .card-blocker, .list .card-date { margin: 0; }
   .list .card-state { display: inline-flex; }
-  .list .card-foot { grid-column: 4; border: 0; padding: 0; }
-  .list .card-blocker { grid-row: 2; grid-column: 2 / -1; }
+  .list .card-foot { border: 0; padding: 0; }
+  .list .card-blocker { grid-row: 2; grid-column: 1 / -1; }
   .enhanced .ticket-record { display: none; }
 
   #monitors, #performance { padding: clamp(13px, 2.2vw, 25px); }
@@ -267,10 +276,11 @@
   .worker-table .configuration small { display: block; color: var(--muted); font-weight: 540; }
   .worker-table .usage-column { min-width: 190px; }
   #monitor-rows [type="submit"] {
-    font-size: 12px; padding: 6px 9px; white-space: nowrap; color: #f3a7a7;
-    border: 1px solid #755054; border-radius: 5px; background: #302124;
+    font-size: 13px; padding: 8px 10px; white-space: nowrap; color: var(--ink);
+    border: 1px solid var(--line-strong); border-radius: 5px; background: var(--raised);
   }
-  #monitor-rows [type="submit"]:hover { border-color: #f3a7a7; }
+  #monitor-rows [type="submit"]:hover { border-color: var(--accent); }
+  #monitor-rows form[action$="/stop"] [type="submit"] { color:#f3a7a7; border-color:#755054; background:#302124; }
   :is(#monitor-status, #queue-message):empty { display: none; }
   #monitor-status { margin-top: 9px; }
   .worker-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 14px 0; }
@@ -288,8 +298,9 @@
   #queue-state strong { color: var(--ink); }
   #queue-state .worker-filters label { display: grid; gap: 5px; width: 100%; }
   #queue-draft { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 3px; }
-  #queue-draft .worker-filters label { width: 100%; justify-content: space-between; }
-  #queue-draft :is(select, input) { width: min(70%, 215px); }
+  #queue-draft .worker-filters label { display:grid; grid-template-columns:72px minmax(0,1fr); width:100%; gap:8px; }
+  #queue-draft :is(select, input) { width:100%; }
+  #queue-add { width:100%; }
   #queue-draft .worker-filters:last-child { margin-bottom: 0; }
   #queue-start {
     width: 100%; color: var(--accent-ink); border-color: var(--accent); background: var(--accent);
@@ -299,8 +310,10 @@
   .queue-items { margin: 8px 0; padding-left: 24px; font-size: 13px; }
   .queue-items li { padding: 5px 0; }
   .queue-items li p { margin: 4px 0; }
-  .queue-items .worker-filters { display: inline-flex; margin: 4px 0 4px 8px; gap: 4px; }
-  .queue-items .worker-filters button { padding: 4px 6px; font-size: 11px; }
+  .queue-items .worker-filters { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); margin:8px 0; gap:6px; }
+  .queue-items .worker-filters button { min-height:34px; padding:6px 8px; font-size:12px; }
+  .queue-items .worker-filters :is(select,input:not([type="hidden"])) { grid-column:1 / -1; width:100%; }
+  #queue-state button[value="cancel"], #queue-state button[value="remove"] { color:#f3a7a7; border-color:#755054; }
 
   .drawer {
     position: fixed; inset: 0 0 0 auto; margin: 0; width: min(100%, 594px); max-width: none;
@@ -308,6 +321,14 @@
     background: var(--surface); color: var(--ink); box-shadow: -20px 0 70px #0007;
   }
   .drawer::backdrop { background: #080c0ddd; }
+  .confirm-dialog { width:min(92vw, 460px); padding:22px; color:var(--ink); background:var(--surface);
+    border:1px solid var(--line-strong); border-radius:8px; box-shadow:0 20px 80px #000a; }
+  .confirm-dialog::backdrop { background:#080c0ddd; }
+  .confirm-dialog h2 { font-size:20px; margin-bottom:10px; }
+  .confirm-dialog p { color:var(--muted); line-height:1.5; }
+  .confirm-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:20px; }
+  .confirm-actions button { border:1px solid var(--line-strong); padding:9px 13px; background:var(--raised); font-weight:650; }
+  .confirm-actions .destructive { color:#f3a7a7; border-color:#755054; background:#302124; }
   body.drawer-open { overflow: hidden; }
   .drawer-head {
     position: sticky; z-index: 1; top: 0; display: flex; align-items: flex-start; gap: 14px;
@@ -338,23 +359,37 @@
     white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; max-height: 320px;
     font: 12px/1.55 var(--mono); padding: 10px; background: var(--lanes); border-radius: 5px;
   }
+  .syntax-key, .syntax-heading { color: #93c5fd; }
+  .syntax-string { color: #b7e89c; }
+  .syntax-number, .syntax-literal { color: #e8bd88; }
+  .syntax-add { color: #a7df9c; }
+  .syntax-remove { color: #f3a5a5; }
+  .syntax-meta, .syntax-marker { color: #c4a7ed; }
+  .hljs-keyword, .hljs-selector-tag, .hljs-literal { color: #c4a7ed; }
+  .hljs-string, .hljs-regexp, .hljs-addition { color: #b7e89c; }
+  .hljs-number, .hljs-symbol, .hljs-variable, .hljs-template-variable { color: #e8bd88; }
+  .hljs-title, .hljs-section, .hljs-attr, .hljs-attribute, .hljs-built_in { color: #93c5fd; }
+  .hljs-comment, .hljs-quote { color: #a1acad; font-style: italic; }
+  .hljs-deletion { color: #f3a5a5; }
+  pre:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  {{VIEWER_CSS}}
   .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
   @media (max-width: 910px) {
     .monitor-grid:has(#worker-queue) { display: flex; flex-direction: column; }
     #worker-queue, .monitor-list { align-self: stretch; }
-    .list .card-main { grid-template-columns: minmax(110px, 1fr) minmax(135px, 2fr); }
-    .list .card-main h3, .list .card-foot { grid-column: 2; }
-    .list .card-blocker { grid-column: 1 / -1; grid-row: auto; }
-    .list .card-tags { grid-column: 1; }
+    .list .card-main { grid-template-columns: minmax(130px, 1fr) minmax(180px, 2fr);
+      grid-template-areas: "meta title" "date handoff" "tags tags"; }
+    .list .card-blocker { grid-row:4; grid-column:1 / -1; }
   }
   @media (max-width: 580px) {
+    .shell { width:calc(100% - 24px); }
     .identity { min-height: 55px; gap: 10px; }
     .page-heading { flex-wrap: wrap; align-items: start; gap: 14px; padding-block: 23px 18px; }
     .page-heading::after { inset-inline-start: 39%; }
     .project { margin-bottom: 7px; }
     .system-status { padding: 7px; gap: 11px; }
-    .navigation .shell { justify-content: space-between; gap: 8px; }
+    .navigation .shell { justify-content: flex-start; gap: 16px; overflow-x:auto; }
     .navigation a { min-height: 44px; padding-inline: 0; font-size: 13px; }
     main { padding-block: 17px 36px; }
     .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 19px; }
@@ -365,10 +400,14 @@
     .toolbar select { max-width: min(48%, 185px); }
     .section-heading { align-items: flex-start; flex-wrap: wrap; }
     #tickets > .section-heading { align-items: baseline; }
-    .list .card-main { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px 10px; }
-    .list .card-top, .list .card-main h3 { grid-column: 1 / -1; }
-    .list .card-foot { justify-content: flex-end; }
+    .list .card-main { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px 10px;
+      grid-template-areas: "meta meta" "title title" "tags tags" "date date" "handoff handoff"; }
+    .list .card-blocker { grid-row:6; }
+    .list .card-foot { justify-content: space-between; }
     .drawer-head, .drawer-body { padding-inline: 15px; }
+    #queue-draft .worker-filters label { display:grid; grid-template-columns:minmax(0,1fr); gap:5px; }
+    #queue-draft :is(select,input) { width:100%; max-width:100%; }
+    #worker-queue, .monitor-list { width:100%; min-width:0; }
   }
 </style>
 </head>
@@ -411,6 +450,7 @@
       <label class="search"><span class="sr-only">Search tickets</span><input id="ticket-search" type="search" placeholder="Search by ID, title, or worker"></label>
       <select id="status-filter" aria-label="Filter by status"><option value="">All statuses</option><option value="open">Open tickets</option>{{STATUS_OPTIONS}}</select>
       <select id="type-filter" aria-label="Filter by ticket type"><option value="">All ticket types</option>{{TYPE_OPTIONS}}</select>
+      <select id="ticket-sort" aria-label="Sort tickets by last recorded update"><option value="default">Ticket order</option><option value="newest">Recently updated</option><option value="oldest">Least recently updated</option></select>
       <button id="clear-filters" class="text-button" type="button" hidden>Clear filters</button>
       <div class="segmented" role="group" aria-label="Ticket layout">
         <button type="button" data-layout="board" aria-pressed="true">Board</button>
@@ -459,6 +499,11 @@
   </div>
   <div class="drawer-body" id="drawer-body"></div>
 </dialog>
+<dialog id="confirm-dialog" class="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+  <h2 id="confirm-title"></h2><p id="confirm-message"></p>
+  <div class="confirm-actions"><button type="button" data-confirm-cancel>Keep working</button><button type="button" class="destructive" data-confirm-accept>Confirm</button></div>
+</dialog>
+{{HIGHLIGHT_SCRIPT}}
 <script>
   const byId = (id) => document.getElementById(id);
   const board = byId("ticket-board");
@@ -482,6 +527,7 @@
   const drawer = byId("ticket-drawer");
   const drawerBody = byId("drawer-body");
   const refreshButton = byId("refresh-board");
+  const confirmDialog = byId("confirm-dialog");
   let view = "tickets";
   let monitorFilter = "";
   let activeTicket = "";
@@ -494,11 +540,46 @@
   let queueRequestVersion = 0;
   const draftTickets = [];
 
+  function confirmAction(title, message, action) {
+    return new Promise((resolve) => {
+      byId("confirm-title").textContent = title;
+      byId("confirm-message").textContent = message;
+      const accept = confirmDialog.querySelector("[data-confirm-accept]");
+      accept.textContent = action;
+      confirmDialog.returnValue = "cancel";
+      confirmDialog.addEventListener("close", () => resolve(confirmDialog.returnValue === "accept"), { once: true });
+      confirmDialog.showModal();
+      confirmDialog.querySelector("[data-confirm-cancel]").focus();
+    });
+  }
+  confirmDialog.querySelector("[data-confirm-cancel]").addEventListener("click", () => confirmDialog.close("cancel"));
+  confirmDialog.querySelector("[data-confirm-accept]").addEventListener("click", () => confirmDialog.close("accept"));
+
   function formatTimestamp() {
     const time = byId("board-updated");
     const date = new Date(time.dateTime);
     if (!Number.isNaN(date.valueOf())) {
       time.textContent = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(date);
+    }
+    for (const item of document.querySelectorAll("time.ticket-time")) {
+      const value = new Date(item.dateTime);
+      if (!Number.isNaN(value.valueOf())) item.textContent = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(value);
+    }
+  }
+
+  function sortTickets() {
+    const mode = byId("ticket-sort").value;
+    for (const lane of board.querySelectorAll(".lane-cards")) {
+      const cards = Array.from(lane.children);
+      cards.sort((a, b) => {
+        if (mode !== "default") {
+          const av = Number(a.dataset.updated), bv = Number(b.dataset.updated);
+          if (!av || !bv) return av ? -1 : bv ? 1 : 0;
+          if (av !== bv) return mode === "newest" ? bv - av : av - bv;
+        }
+        return a.dataset.ticket.localeCompare(b.dataset.ticket, undefined, { numeric: true });
+      });
+      lane.replaceChildren(...cards);
     }
   }
 
@@ -575,11 +656,15 @@
     const record = byId(`ticket-${id}`);
     if (!record) return;
     const card = record.closest("[data-ticket]");
-    const expanded = new Set(Array.from(drawerBody.querySelectorAll("details[open]"), (item) => item.dataset.detail));
+    const expanded = new Set(Array.from(drawerBody.querySelectorAll("details[open][data-detail]"), (item) => item.dataset.detail));
+    const scrollTop = drawer.scrollTop;
+    const filters = new Map(Array.from(drawerBody.querySelectorAll(".trace-content input[type=search]"),
+      (input) => [input.closest("[data-detail]")?.dataset.detail,
+        { text: input.value, kind: input.closest(".trace-content")?.querySelector("[data-event-kind]")?.value || "" }]));
     const copy = record.querySelector(".ticket-content").cloneNode(true);
     let selectedAttempt;
     for (const detail of copy.querySelectorAll("details")) {
-      if (preserve) detail.open = expanded.has(detail.dataset.detail);
+      if (preserve && detail.dataset.detail) detail.open = expanded.has(detail.dataset.detail);
       if (attempt && detail.id === attempt) {
         detail.open = true;
         selectedAttempt = detail;
@@ -592,6 +677,18 @@
     badge.classList.add(card.dataset.state);
     byId("drawer-meta").replaceChildren(card.querySelector(".ticket-id").cloneNode(true), badge);
     drawerBody.replaceChildren(copy);
+    if (preserve) {
+      for (const input of drawerBody.querySelectorAll(".trace-content input[type=search]")) {
+        const saved = filters.get(input.closest("[data-detail]")?.dataset.detail) || {};
+        input.value = saved.text || "";
+        const type = input.closest(".trace-content")?.querySelector("[data-event-kind]");
+        if (type) type.value = saved.kind || "";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      drawer.scrollTop = scrollTop;
+    }
+    bbHighlight();
+    formatTimestamp();
     if (!drawer.open) {
       returnFocus = document.activeElement;
       drawer.showModal();
@@ -675,6 +772,7 @@
       config.className = "worker-filters";
       const provider = document.createElement("select");
       provider.name = `config_${id}_provider`;
+      provider.dataset.catalogProvider = "";
       provider.setAttribute("aria-label", `Provider for ${id}`);
       provider.add(new Option("Queue default provider", ""));
       for (const option of queueDraft.elements.provider.options) provider.add(new Option(option.text, option.value));
@@ -684,6 +782,7 @@
       for (const key of ["model", "effort"]) {
         const input = document.createElement("input");
         input.name = `config_${id}_${key}`;
+        input.dataset[key === "model" ? "catalogModel" : "catalogEffort"] = "";
         input.placeholder = `Default ${key}`;
         input.setAttribute("aria-label", `${key} for ${id}`);
         input.setAttribute("list", `queue-${key === "model" ? "models" : "efforts"}`);
@@ -753,10 +852,13 @@
         if (byId(`ticket-${activeTicket}`)) renderDrawer(activeTicket, "", true);
         else drawer.close();
       }
+      sortTickets();
+      formatTimestamp();
       if (!metrics.contains(document.activeElement)) metrics.replaceChildren(...next.getElementById("ticket-metrics").childNodes);
       if (document.activeElement !== typeFilter) replaceOptions(typeFilter, next.getElementById("type-filter"));
       if (queueDraft) {
         queueDraft.elements.token.value = next.getElementById("queue-draft").elements.token.value;
+        queue.dataset.catalog = next.getElementById("worker-queue").dataset.catalog;
       }
       if (queueTicket && document.activeElement !== queueTicket) {
         replaceOptions(queueTicket, next.getElementById("queue-ticket"));
@@ -787,6 +889,7 @@
   toolbar.hidden = false;
   setLayout(matchMedia("(max-width: 740px)").matches ? "list" : "board");
   formatTimestamp();
+  sortTickets();
   filterTickets();
   filterMonitors();
   followLocation();
@@ -800,6 +903,7 @@
     if (refreshButton && view === "monitors") refreshMonitors(true);
   });
   for (const input of [search, statusFilter, typeFilter]) input.addEventListener("input", filterTickets);
+  byId("ticket-sort").addEventListener("change", sortTickets);
   toolbar.addEventListener("click", (event) => {
     const button = event.target.closest("button");
     if (!button) return;
@@ -839,6 +943,42 @@
   });
 
   if (queue) {
+    function catalogSuggestions(target) {
+      const group = target.closest(".worker-filters");
+      if (!group) return;
+      let catalog = {};
+      try { catalog = JSON.parse(queue.dataset.catalog || "{}"); } catch { return; }
+      const overrideProvider = group.querySelector("[data-catalog-provider]")?.value || "";
+      const provider = overrideProvider || queueDraft.elements.provider.value;
+      const model = group.querySelector("[data-catalog-model]")?.value
+        || (!overrideProvider && group.closest("#queue-order") ? queueDraft.elements.model.value : "");
+      const entries = Array.isArray(catalog[provider]) ? catalog[provider] : [];
+      const selected = entries.find((item) => item.id === model || item.alias === model);
+      const values = target.matches("[data-catalog-model]") ? entries.map((item) => item.id)
+        : Array.isArray(selected?.efforts) ? selected.efforts : [];
+      const list = byId(target.matches("[data-catalog-model]") ? "queue-models" : "queue-efforts");
+      list.replaceChildren(...values.filter((value) => typeof value === "string").map((value) => new Option(value, value)));
+    }
+    queue.addEventListener("focusin", (event) => {
+      if (event.target.matches("[data-catalog-model], [data-catalog-effort]")) catalogSuggestions(event.target);
+    });
+    queue.addEventListener("input", (event) => {
+      if (event.target.matches("[data-catalog-model], [data-catalog-effort]")) catalogSuggestions(event.target);
+    });
+    queue.addEventListener("change", (event) => {
+      if (!event.target.matches("[data-catalog-provider]")) return;
+      const group = event.target.closest(".worker-filters");
+      let cleared = false;
+      for (const input of group.querySelectorAll("[data-catalog-model], [data-catalog-effort]")) {
+        if (input.value) {
+          input.value = "";
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+          cleared = true;
+        }
+      }
+      if (cleared || event.target.name === "provider") queueMessage.textContent =
+        "Provider changed. Check model and effort selections, including ticket overrides, before saving.";
+    });
     queueTicket.addEventListener("change", updateQueueButtons);
     queueAdd.addEventListener("click", () => {
       const option = queueTicket.selectedOptions[0];
@@ -866,6 +1006,7 @@
       const form = event.target;
       const button = event.submitter;
       const starting = form === queueDraft;
+      if (button?.value === "cancel" && !await confirmAction("Cancel queue?", "Waiting tickets will be removed from the queue. The current worker will continue to completion.", "Cancel queue")) return;
       const body = new URLSearchParams(new FormData(form));
       if (starting) {
         for (const item of draftTickets) body.append("ticket", item.id);
@@ -914,7 +1055,7 @@
       event.preventDefault();
       const form = event.target;
       const recovering = form.action.endsWith("/worker-monitors/recover");
-      if (!recovering && !window.confirm("Stop this worker? Its monitor will save the final telemetry and exit.")) return;
+      if (!recovering && !await confirmAction("Stop worker?", "The worker will be stopped and its monitor will save the available telemetry.", "Stop worker")) return;
       const button = form.querySelector("button");
       button.disabled = true;
       monitorRequest = true;
@@ -924,7 +1065,8 @@
         monitorStatus.textContent = recovering ? "Available trace recovered; worker status remains unknown."
           : "Stop requested. The worker may take a moment to exit.";
       } catch {
-        monitorStatus.textContent = "Could not request stop. Check the current monitor status.";
+        monitorStatus.textContent = recovering ? "Could not recover the trace. Check the current monitor status and retry."
+          : "Could not request stop. Check the current monitor status.";
       } finally {
         monitorRequest = false;
         button.disabled = false;

@@ -12,11 +12,17 @@ Use **Tickets** to search by ID, title, or worker and filter by status or ticket
 
 Open a ticket to see its newest handoff, verdict, checks, evidence, and ticket record in the side panel. Monitored attempts include process status, usage, cost when available, and recent worker events. The live Board links to the full timeline. Ticket totals include failed and blocked attempts and show telemetry coverage. Links from **Worker monitors** and **Performance** open the matching handoff.
 
+Code fences with a supported language, recognized untracked files, and captured shell commands use the bundled highlight.js syntax highlighter; unknown languages remain plain text. Trace events also show up to three explicitly labeled code snippets separately from the original JSON. JSON events and Git diffs keep their own colors and the original content. The highlighter works in offline snapshots. Large code blocks over 64 KiB remain plain text.
+
+Use **Open expanded trace** to inspect the currently displayed events in a larger view, search or filter them by event type, toggle line wrapping, and copy individual blocks. The expanded view is a snapshot taken when opened; close and reopen it to see updates. For monitored runs, the live Board shows the latest 40 trace events and links to the full live timeline; if only recovered trace files are available, it shows all available captured events. Snapshot exports contain the captured trace available at export time. Capture limits, recovery notices, and redaction caveats still apply.
+
 Open **Performance** to compare provider, model, and effort for each type and difficulty. Filter by provider, ticket type, difficulty, or, on the live Board, by run start date in UTC. The table shows sample size, outcomes, first-pass rate, median and p90 duration, usage and cost coverage, and the contributing handoffs.
 
 The visible tab refreshes every **60 seconds**. Use **Refresh** to read the local records immediately.
 
 If a ticket or one of its handoffs cannot be read, the board lists the ticket ID above the columns. Fix the Markdown record to put its card back on the board.
+
+Ticket cards show the latest recorded update, and ticket details show creation, latest recorded update, and completion. Times use the browser's local time zone; sorting by update works within each status. Updates include recorded assignments, results, reviews, and merges. After editing ticket content directly, run `bb touch T-1` to record that update; edits made without this step are not tracked. Older tickets show **Not recorded** when a timestamp is unavailable. Completion means the merge was recorded, even if worker cleanup is still pending.
 
 ## Worker monitors
 
@@ -27,6 +33,8 @@ Use **Stop worker** and confirm to stop the selected worker process and close it
 ### Ticket queue
 
 On the live Board, open **Worker monitors** and add tickets to **Ticket queue**. Set the order with **Move up** and **Move down**. Set the provider, worker name and optional catalog model and effort for the queue; each ticket can override its provider, model and effort. Blank model and effort use the CLI defaults. Sync options with `bb models` before selecting them. The queue checks dependency order and catalog selections on the server. It uses the provider CLI on the Board server's PATH and the provider's full-permission flag. Use `bb monitor` directly when an existing handoff has incompatible settings or needs a narrower permission mode.
+
+Model suggestions follow the selected provider and effort suggestions follow the selected model. Changing a provider clears that form's model and effort selections; choose them again before saving. Catalog validation remains on the server.
 
 While a queue is running, edit, reorder, add or remove waiting entries. These changes affect queue configuration only, not the ticket records. **Pause queue** prevents the next launch while the current worker continues; **Continue queue** resumes when review and dependencies allow it. **Cancel queue** removes waiting entries and allows the current worker to finish; it does not delete the tickets or stop the worker. The current worker's verdict remains available for review. The Board persists these decisions across restarts.
 

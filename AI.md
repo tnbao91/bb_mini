@@ -44,6 +44,7 @@ Use the [worker monitoring guide](docs/worker-monitor.md#model-token-usage) for 
 | User request | Command or action |
 | --- | --- |
 | Create a ticket | Run `./.bb/bb new T-1 --title "Title" --description "Scope" --acceptance "Acceptance criterion"`. |
+| Edit a ticket | After changing a ticket's content directly, run `./.bb/bb touch T-1` to record the update time. |
 | Assign a ticket | Read `.bb/tickets/T-1.md`. Run `./.bb/bb assign T-1 worker-1` and report the handoff path, such as `.bb/handoffs/T-1/H-1.md`. |
 | Queue tickets | Open [Ticket queue](docs/board.md#ticket-queue) in **Worker monitors**. After a worker passes, the queue waits for verified merge and cleanup. |
 | Record a result manually | Follow the [manual fallback](docs/tickets.md#record-a-result) after the monitor exits and the evidence has been reviewed. |

@@ -4,6 +4,8 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from html import escape
 import json
+import re
+from pathlib import Path
 from math import ceil
 import sqlite3
 from statistics import median
@@ -22,6 +24,138 @@ MEASURES = dict(zip(
 
 def text(value):
     return escape(str(value))
+
+
+JSON_TOKEN = re.compile(r'"(?:\\.|[^"\\])*"(?=\s*:)|"(?:\\.|[^"\\])*"|\b(?:true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?')
+SYNTAX_CSS = (".syntax-key,.syntax-heading{color:#93c5fd}"
+              ".syntax-string{color:#b7e89c}.syntax-number,.syntax-literal{color:#e8bd88}"
+              ".syntax-add{color:#a7df9c}.syntax-remove{color:#f3a5a5}"
+              ".syntax-meta,.syntax-marker{color:#c4a7ed}")
+
+HIGHLIGHT_CSS = (".hljs-keyword,.hljs-selector-tag,.hljs-literal{color:#c4a7ed}"
+                 ".hljs-string,.hljs-regexp,.hljs-addition{color:#b7e89c}"
+                 ".hljs-number,.hljs-symbol,.hljs-variable,.hljs-template-variable{color:#e8bd88}"
+                 ".hljs-title,.hljs-section,.hljs-attr,.hljs-attribute,.hljs-built_in{color:#93c5fd}"
+                 ".hljs-comment,.hljs-quote{color:#a1acad;font-style:italic}"
+                 ".hljs-deletion{color:#f3a5a5}"
+                 "pre:focus-visible{outline:2px solid #d4f36b;outline-offset:2px}")
+VIEWER_CSS = """
+.trace-workspace { box-sizing:border-box; width:min(96vw,1200px); max-width:none; height:94dvh;
+ max-height:none; padding:0; border:1px solid #505d5e; border-radius:10px; color:#edf1ec;
+ background:#171c1e; box-shadow:0 20px 80px #000a; }
+.trace-workspace::backdrop { background:#080c0ddd; }
+.trace-workspace *, .trace-panel * { box-sizing:border-box; }
+.trace-workspace header { position:sticky; top:0; z-index:1; display:flex; flex-wrap:wrap;
+ align-items:center; justify-content:space-between; gap:12px; padding:16px 20px; background:#202628;
+ border-bottom:1px solid #505d5e; }
+.trace-workspace h2 { margin:0; font:650 20px/1.3 system-ui,sans-serif; letter-spacing:0; }
+.trace-workspace .trace-body { padding:20px; font:15px/1.55 system-ui,sans-serif; overflow-wrap:anywhere; }
+.trace-workspace .trace-actions, .trace-code-actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.trace-workspace button, .trace-panel button { cursor:pointer; border:1px solid #505d5e; border-radius:5px;
+ padding:8px 11px; background:#202628; color:#edf1ec; font:600 13px/1.3 system-ui,sans-serif; }
+.trace-workspace button:hover, .trace-panel button:hover { border-color:#d4f36b; }
+.trace-workspace :is(button,input,summary,[tabindex='0']):focus-visible, .trace-panel button:focus-visible
+ { outline:2px solid #d4f36b; outline-offset:2px; }
+.trace-workspace .trace-note { color:#a1acad; margin:0 0 16px; }
+.trace-workspace details { margin:10px 0; border:1px solid #323b3d; border-radius:6px; padding:10px; }
+.trace-workspace summary { cursor:pointer; font-weight:600; overflow-wrap:anywhere; }
+.trace-workspace ol { padding-left:24px; }
+.trace-workspace input { color:#edf1ec; background:#14191b; border:1px solid #505d5e; border-radius:5px; padding:9px; max-width:100%; }
+.trace-filters { display:flex; gap:10px; flex-wrap:wrap; align-items:end; margin:12px 0; }
+.trace-filters label { display:grid; gap:5px; color:#a1acad; font:500 13px/1.4 system-ui,sans-serif; }
+.trace-filters :is(input,select) { min-height:38px; max-width:100%; color:#edf1ec; background:#14191b;
+ border:1px solid #505d5e; border-radius:5px; padding:8px; font:14px system-ui,sans-serif; }
+.trace-filters [data-event-count] { color:#a1acad; font:13px system-ui,sans-serif; }
+.trace-workspace pre { color:#edf1ec; background:#101315; border-radius:5px; padding:14px;
+ font:14px/1.6 ui-monospace,monospace; max-height:60vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; }
+.trace-workspace.no-wrap pre { white-space:pre; overflow-wrap:normal; }
+.trace-open { margin:8px 0; }
+.trace-code-actions { justify-content:flex-end; margin-bottom:4px; }
+@media(max-width:600px){.trace-workspace{width:100%;height:100dvh;border-radius:0}.trace-workspace header,.trace-workspace .trace-body{padding:14px}}
+"""
+LANGUAGES = {"py": "python", "python": "python", "js": "javascript", "javascript": "javascript",
+             "jsx": "javascript", "ts": "typescript", "typescript": "typescript", "tsx": "typescript",
+             "sh": "bash", "shell": "bash", "bash": "bash", "zsh": "bash", "json": "json",
+             "html": "xml", "xml": "xml", "css": "css", "yaml": "yaml", "yml": "yaml",
+             "sql": "sql", "go": "go", "rust": "rust", "rs": "rust", "java": "java",
+             "c": "c", "cpp": "cpp", "c++": "cpp", "diff": "diff"}
+
+
+def code_text(value, language):
+    language = LANGUAGES.get(str(language).lower())
+    if not language or len(value) > 65536:
+        return text(value)
+    return f"<code data-syntax class='language-{language}'>{text(value)}</code>"
+
+
+def highlight_script():
+    source = (Path(__file__).resolve().parent / "vendor/highlight.min.js").read_text(encoding="utf-8")
+    viewer = (Path(__file__).resolve().parent / "board_viewer.js").read_text(encoding="utf-8")
+    if "</script" in source.lower() or "</script" in viewer.lower():
+        raise ValueError("Invalid embedded highlighter source")
+    return ("<script>" + source + "</script><script>"
+            "function bbHighlight(){document.querySelectorAll('code[data-syntax]:not([data-highlighted])').forEach(el=>{"
+            "if(!el.closest('details:not([open])'))hljs.highlightElement(el)})}"
+            "document.addEventListener('toggle',bbHighlight,true);"
+            "document.addEventListener('DOMContentLoaded',bbHighlight);" + viewer + "</script>")
+
+
+def event_code_blocks(event):
+    """Expose explicitly labeled fenced snippets without guessing a language."""
+    found = []
+    pending = [event]
+    while pending and len(found) < 3:
+        value = pending.pop()
+        if isinstance(value, dict):
+            pending.extend(reversed(list(value.values())))
+        elif isinstance(value, list):
+            pending.extend(reversed(value))
+        elif isinstance(value, str) and len(value) <= 65536:
+            pattern = r'^\s*```([A-Za-z0-9_+.-]+)[^\n]*\n(.*?)^\s*```[^\n]*(?:\n|$)'
+            for match in re.finditer(pattern, value, re.M | re.S):
+                if match[1].lower() in LANGUAGES:
+                    found.append((match[1], match[2]))
+                    if len(found) == 3:
+                        break
+    return found
+
+
+def syntax_text(value, kind):
+    """Color known formats while escaping every piece of source text."""
+    value = str(value)
+    if kind == "json":
+        parts, end = [], 0
+        for match in JSON_TOKEN.finditer(value):
+            parts.append(text(value[end:match.start()]))
+            token = match.group()
+            category = ("key" if token.startswith('"') and re.match(r'\s*:', value[match.end():]) else
+                        "string" if token.startswith('"') else
+                        "literal" if token in ("true", "false", "null") else "number")
+            parts.append(f"<span class='syntax-{category}'>{text(token)}</span>")
+            end = match.end()
+        parts.append(text(value[end:]))
+        return "".join(parts)
+    parts = []
+    if kind == "markdown":
+        fence = re.compile(r'^([ \t]*```([A-Za-z0-9_+.-]*)[^\n]*\n)(.*?)(^[ \t]*```[^\n]*(?:\n|$))', re.M | re.S)
+        end = 0
+        for match in fence.finditer(value):
+            parts.append(syntax_text(value[end:match.start()], "markdown-lines"))
+            parts.append(f"<span class='syntax-marker'>{text(match[1])}</span>")
+            parts.append(code_text(match[3], match[2]))
+            parts.append(f"<span class='syntax-marker'>{text(match[4])}</span>")
+            end = match.end()
+        parts.append(syntax_text(value[end:], "markdown-lines"))
+        return "".join(parts)
+    for line in value.splitlines(keepends=True):
+        if kind == "diff":
+            category = ("meta" if line.startswith(("+++", "---", "@@", "diff ", "index ")) else
+                        "add" if line.startswith("+") else "remove" if line.startswith("-") else None)
+        else:
+            category = ("heading" if re.match(r'^\s*#{1,6}\s', line) else
+                        "marker" if re.match(r'^\s*(?:[-*] |\d+\. |```)', line) else None)
+        parts.append(f"<span class='syntax-{category}'>{text(line)}</span>" if category else text(line))
+    return "".join(parts)
 
 
 def observed_time(value):
@@ -181,12 +315,21 @@ def trace_event_list(events, prefix="trace"):
             "Event exceeded capture limit. Preview:\n" + str(entry.get("preview", "")))
         label = f"{when} · {kind} {subtype} {action}{outcome}"
         key = f"{prefix}-event-{entry.get('sequence', index)}"
-        items.append(f"<li><details data-detail='{text(key)}'><summary>{text(label)}</summary>"
-                     f"<pre>{text(payload)}</pre></details></li>")
-    return "<ol class='worker-events'>" + "".join(items) + "</ol>"
+        full_action = nested.get("command") or params.get("CommandLine")
+        command_view = (f"<details data-detail='{text(key)}-command'><summary>Command</summary><pre tabindex='0' aria-label='Command'>"
+                        + code_text(full_action, "bash") + "</pre></details>"
+                        if isinstance(full_action, str) and full_action else "")
+        snippets = "".join(
+            f"<details data-detail='{text(key)}-snippet-{index}'><summary>Code snippet · {text(language)}</summary><pre tabindex='0' aria-label='Code snippet'>"
+            f"{code_text(source, language)}</pre></details>"
+            for index, (language, source) in enumerate(event_code_blocks(event))
+        )
+        items.append(f"<li data-event-type='{text(kind)}'><details data-detail='{text(key)}'><summary>{text(label)}</summary>"
+                     f"{command_view}{snippets}<pre tabindex='0' aria-label='Event JSON'>{syntax_text(payload, 'json') if event else text(payload)}</pre></details></li>")
+    return "<ol class='worker-events trace-events'>" + "".join(items) + "</ol>"
 
 
-def trace_evidence(trace, *, limit=None, prefix="trace"):
+def trace_evidence(trace, *, limit=None, prefix="trace", full_url=None):
     if trace is None:
         return "<p>Detailed trace unavailable for this attempt.</p>"
     status = trace["status"]
@@ -206,9 +349,13 @@ def trace_evidence(trace, *, limit=None, prefix="trace"):
     note = f"Showing latest {len(shown)} of {len(events)} captured events." if limit and len(events) > limit else ""
     notices = "".join(f"<p>{text(item)}</p>" for item in [*notes, note] if item)
     body = trace_event_list(shown, prefix) if shown else "<p>No detailed events captured.</p>"
-    search = ("<label>Filter captured events <input type='search' placeholder='Tool, command, path or error' "
-              "oninput=\"for(const row of this.parentNode.nextElementSibling.querySelectorAll('li')) "
-              "row.hidden=!row.textContent.toLowerCase().includes(this.value.toLowerCase())\"></label>")
+    types = sorted({str(entry.get('event', {}).get('type') or entry.get('event', {}).get('event')
+                        or entry.get('event_type') or 'unknown') for entry in shown})
+    options = "".join(f"<option value='{text(kind)}'>{text(kind)}</option>" for kind in types)
+    search = ("<div class='trace-filters'><label>Search captured events "
+              "<input type='search' placeholder='Tool, command, path or error' oninput='filterTrace(this)'></label> "
+              "<label>Event type <select data-event-kind onchange='filterTrace(this)'><option value=''>All types</option>"
+              + options + "</select></label><span data-event-count aria-live='polite'></span></div>")
     git_html = ""
     recovery_html = ""
     recovery = trace.get("recovery")
@@ -228,7 +375,7 @@ def trace_evidence(trace, *, limit=None, prefix="trace"):
         overlap = (f"{common} events match the original trace and are not repeated. " if aligned else
                    "Event overlap could not be matched reliably; the replay is shown separately and may overlap. ")
         recovered_rows = "".join(f"<li><details data-detail='{text(prefix)}-recovered-{index + (common if aligned else 0)}'><summary>Recovered event {index + 1 + (common if aligned else 0)}</summary>"
-                                 f"<pre>{text(json.dumps(item, ensure_ascii=False, indent=2))}</pre></details></li>"
+                                 f"<pre>{syntax_text(json.dumps(item, ensure_ascii=False, indent=2), 'json')}</pre></details></li>"
                                  for index, item in enumerate(visible))
         follow_text = (f"Replacement monitor: {text(follow.get('phase'))}; heartbeat: {text(observed_time(follow.get('heartbeat_at')))}. "
                        if isinstance(follow, dict) else "")
@@ -242,7 +389,7 @@ def trace_evidence(trace, *, limit=None, prefix="trace"):
                          f"last saved read offset: {text(recovery.get('previous_stderr_offset'))}. "
                          f"{follow_text}{overlap}Worker status and output not present in the saved streams are unknown.</p>"
                          f"<details data-detail='{text(prefix)}-ranges'><summary>Unparsed or truncated byte ranges</summary>"
-                         f"<pre>{text(json.dumps(recovery.get('uncertain_ranges', []), ensure_ascii=False, indent=2))}</pre>"
+                         f"<pre>{syntax_text(json.dumps(recovery.get('uncertain_ranges', []), ensure_ascii=False, indent=2), 'json')}</pre>"
                          f"<p>Additional ranges omitted: {text(recovery.get('ranges_omitted', 0))}. "
                          f"Unscanned stdout bytes: {text(recovery.get('unread_bytes', 0))}.</p></details>"
                          f"<ol>{recovered_rows}</ol><details data-detail='{text(prefix)}-stderr'><summary>Recovered stderr</summary>"
@@ -256,16 +403,19 @@ def trace_evidence(trace, *, limit=None, prefix="trace"):
             section = sections.get(key, {})
             suffix = " · truncated" if section.get("truncated") else ""
             content = section.get("error") or section.get("text") or "No changes."
-            pieces.append(f"<details data-detail='{text(prefix)}-git-{text(key)}'><summary>{text(title + suffix)}</summary><pre>{text(content)}</pre></details>")
+            pieces.append(f"<details data-detail='{text(prefix)}-git-{text(key)}'><summary>{text(title + suffix)}</summary><pre>{syntax_text(content, 'diff') if key in ('committed', 'staged', 'unstaged') else text(content)}</pre></details>")
         for index, item in enumerate(trace["git"].get("untracked_files", [])):
             suffix = " · truncated" if item.get("truncated") else ""
             content = item.get("error") or item.get("note") or item.get("text") or "Empty file."
+            language = str(item.get('path', '')).rsplit('.', 1)[-1]
             pieces.append(f"<details data-detail='{text(prefix)}-untracked-{index}'><summary>Untracked: {text(item.get('path', 'unknown') + suffix)}</summary>"
-                          f"<pre>{text(content)}</pre></details>")
+                          f"<pre tabindex='0' aria-label='Untracked file content'>{code_text(content, language)}</pre></details>")
         git_html = (f"<details data-detail='{text(prefix)}-git'><summary>Git evidence · base {text(trace['git'].get('base', 'unknown'))}</summary>"
                     + "".join(pieces) + "</details>")
-    return ("<p>Provider events and Git evidence may omit activity. Redaction is best effort; "
-            "trace can contain sensitive data.</p>" + notices + search + body + recovery_html + git_html)
+    full_link = f"<p><a href='{text(full_url)}'>Open full live timeline</a></p>" if full_url else ""
+    return ("<section class='trace-panel'><button type='button' class='trace-open' data-open-trace>Open expanded trace</button>"
+            "<div class='trace-content'><p>Provider events and Git evidence may omit activity. Redaction is best effort; "
+            "trace can contain sensitive data.</p>" + notices + full_link + search + body + recovery_html + git_html + "</div></section>")
 
 
 def render_run(run, handoff, *, live, incomplete=False, runtime=None):
@@ -294,12 +444,10 @@ def render_run(run, handoff, *, live, incomplete=False, runtime=None):
         heartbeat = runtime.get("last_heartbeat_at")
         if type(heartbeat) in (int, float) and time() - heartbeat >= 30:
             trace["status"].update(running=False, offline=True, last_heartbeat_at=heartbeat)
-    trace_link = (f"<p><a href='/worker-events?{urlencode({'run': run['id']})}'>Full detailed trace</a></p>"
-                  if live and trace is not None else "")
     trace_prefix = f"run-{run['id']}"
     detailed = (f"<details data-detail='run-{run['id']}-trace'><summary>Detailed worker trace</summary>"
-                f"{trace_evidence(trace, limit=40 if live else None, prefix=trace_prefix)}"
-                f"{trace_link}</details>"
+                f"{trace_evidence(trace, limit=40 if live else None, prefix=trace_prefix, full_url='/worker-events?' + urlencode({'run': run['id']}) if live else None)}"
+                "</details>"
                 if trace is not None else "")
     return (
         f"<p>{text(configuration)}</p>"
@@ -444,16 +592,16 @@ def render_timeline(root, run_id, page):
         "<meta name='viewport' content='width=device-width, initial-scale=1'>"
         f"<title>{handoff} · Worker timeline</title>"
         "<style>:root{color-scheme:dark}body{background:#101315;color:#edf1ec;font:15px/1.55 system-ui;margin:0}"
-        "header{background:#171c1e;border-bottom:1px solid #323b3d;padding:26px 16px}"
-        "header div,main{max-width:64rem;margin:auto}"
-        "h1{margin:8px 0 0;font-size:clamp(25px,5vw,40px);letter-spacing:-.045em}main{padding:20px 16px}"
+        "body>header{background:#171c1e;border-bottom:1px solid #323b3d;padding:26px 16px}"
+        "body>header>div,body>main{max-width:64rem;margin:auto}"
+        "h1{margin:8px 0 0;font-size:clamp(25px,5vw,40px);letter-spacing:-.045em}body>main{padding:20px 16px}"
         "a{color:#d4f36b;text-underline-offset:.2em}"
-        "ol{padding:10px 16px 10px 40px;margin:0 0 16px;background:#171c1e;border:1px solid #323b3d;border-radius:7px}"
-        "li{padding:7px 0;border-bottom:1px solid #323b3d;overflow-wrap:anywhere}li:last-child{border:0}"
-        "pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:30rem;overflow:auto}summary{cursor:pointer}"
+        "body>main ol{padding:10px 16px 10px 40px;margin:0 0 16px;background:#171c1e;border:1px solid #323b3d;border-radius:7px}"
+        "body>main li{padding:7px 0;border-bottom:1px solid #323b3d;overflow-wrap:anywhere}body>main li:last-child{border:0}"
+        "body>main pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:30rem;overflow:auto}summary{cursor:pointer}"
         "time{color:#a1acad;font:500 12px ui-monospace,monospace}"
-        "a:focus-visible{outline:2px solid #d4f36b;outline-offset:3px}</style>"
+        f"a:focus-visible{{outline:2px solid #d4f36b;outline-offset:3px}}{SYNTAX_CSS}{HIGHLIGHT_CSS}{VIEWER_CSS}</style>"
         f"<header><div><a href='/#attempt-{text(run['ticket_id'])}-{run['attempt']}'>← Back to {handoff}</a>"
         f"<h1>Worker timeline</h1></div></header><main><h2>Detailed trace</h2>{detailed}<h2>Summary events</h2>{body}"
-        f"<nav aria-label='Timeline pages'>{' · '.join(pages)}</nav></main></html>"
-    )
+        f"<nav aria-label='Timeline pages'>{' · '.join(pages)}</nav></main>{highlight_script()}</html>"
+    ).replace("<pre>", "<pre tabindex='0'>")

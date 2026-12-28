@@ -1,5 +1,7 @@
 # Tickets and handoffs
 
+Ticket creation time is recorded automatically. After editing ticket content directly, run `./.bb/bb touch T-1` to record the update time; the Board also uses recorded assignment, result, review, and merge times. Direct edits without this command are not timestamped. Older tickets can have unknown update or completion times.
+
 Set optional `--type bug` and `--difficulty small` on `bb new` to group comparable tickets on the Board. Without a label, the Board uses `unclassified`.
 
 Run the examples from the root of a project with [bb_mini installed](installation.md).

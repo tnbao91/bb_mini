@@ -35,6 +35,7 @@ A fresh install creates this structure under the project root:
 ├── README.md
 ├── bb                        # CLI entry point
 ├── board_template.html
+├── board_viewer.js           # Shared expanded trace viewer
 ├── docs/
 │   ├── board.md
 │   ├── installation.md
@@ -44,6 +45,7 @@ A fresh install creates this structure under the project root:
 ├── handoffs/                 # Empty at installation
 ├── install-manifest.txt
 ├── sync_models.py
+├── vendor/                   # Bundled syntax highlighter and license
 ├── tickets/                  # Empty at installation
 ├── worker_health.py
 ├── worker_telemetry.py

@@ -38,10 +38,12 @@ def create_ticket(root, args):
     dependencies = list(dict.fromkeys(args.depends_on))
     for dependency in dependencies:
         load_ticket(root, dependency)
+    created_at = timestamp()
     ticket = {
         "id": args.ticket,
         "title": args.title,
-        "created_at": timestamp(),
+        "created_at": created_at,
+        "updated_at": created_at,
         "dependencies": dependencies,
         "merge": None,
     }
@@ -57,6 +59,13 @@ def create_ticket(root, args):
     body += list_section("Specification", [args.spec] if args.spec else [])
     write_record(path, ticket, body)
     print(f"Created {path.relative_to(root)}")
+
+
+def touch_ticket(root, args):
+    ticket, body = load_ticket(root, args.ticket)
+    ticket["updated_at"] = timestamp()
+    write_record(ticket_path(root, args.ticket), ticket, body)
+    print(f"Recorded update for {args.ticket}.")
 
 
 def start_attempt(root, args):
@@ -430,6 +439,9 @@ def main():
     new.add_argument("--type", type=nonempty, help="Ticket type for worker comparisons, such as bug or feature.")
     new.add_argument("--difficulty", type=nonempty, help="Difficulty assigned before work starts.")
 
+    touch = commands.add_parser("touch", help="Record a manual ticket content update.")
+    touch.add_argument("ticket")
+
     start = commands.add_parser("start", help="Record an assignment and create its handoff.")
     start.add_argument("ticket")
     start.add_argument("--worker", required=True, type=nonempty)
@@ -485,7 +497,7 @@ def main():
     args = parser.parse_args()
     root = args.root.resolve()
     actions = {
-        "new": create_ticket, "start": start_attempt, "finish": finish_attempt,
+        "new": create_ticket, "touch": touch_ticket, "start": start_attempt, "finish": finish_attempt,
         "request-changes": request_changes,
     }
     try:

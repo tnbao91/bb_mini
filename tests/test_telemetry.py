@@ -10,16 +10,90 @@ import sys
 import tempfile
 import time
 import unittest
+from html.parser import HTMLParser
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from workflow_board import render_board, render_monitors, render_timeline
-from workflow_telemetry_view import trace_evidence
+from workflow_board import render_board, render_monitors, render_timeline, ticket_times
+from workflow_telemetry_view import code_text, syntax_text, trace_evidence, trace_event_list
 from worker_health import process_start_marker
 from workflow_store import load_attempts
 
 
 CLI = Path(__file__).resolve().parents[1] / "bb"
+
+
+class SyntaxRenderingTests(unittest.TestCase):
+    def test_highlighted_code_is_escaped_and_unknown_languages_are_plain(self):
+        source = 'print("<script>alert(1)</script>")\n'
+        rendered = syntax_text('```python\n' + source + '```\n', 'markdown')
+        self.assertIn("class='language-python'", rendered)
+        self.assertNotIn('<script>', rendered)
+        self.assertIn('&lt;script&gt;', rendered)
+        self.assertEqual(code_text('<example>', 'unknown'), '&lt;example&gt;')
+        self.assertNotIn('data-syntax', code_text('x' * 65537, 'python'))
+        event = {"received_at": 1, "event": {"type": "item.completed", "item": {
+            "type": "command_execution", "command": 'echo "<unsafe>"'}}}
+        rendered_event = trace_event_list([event])
+        self.assertIn("class='language-bash'", rendered_event)
+        self.assertNotIn('<unsafe>', rendered_event)
+
+    def test_trace_viewer_keeps_full_payload_and_exposes_type_filters(self):
+        event = {"received_at": 1, "event": {"type": "tool.completed", "item": {
+            "type": "command_execution", "command": "printf '<unsafe>'"}}}
+        trace = {"events": [event], "status": {"terminal_seen": True}, "git": None}
+        rendered = trace_evidence(trace, limit=40, full_url="/worker-events?run=4")
+        self.assertIn("data-open-trace", rendered)
+        self.assertIn("data-event-kind", rendered)
+        self.assertIn("data-event-type='tool.completed'", rendered)
+        self.assertIn("Open full live timeline", rendered)
+        self.assertIn("&lt;unsafe&gt;", rendered)
+        self.assertNotIn("<unsafe>", rendered)
+        event["event"]["item"]["output"] = '```python\nprint("<unsafe>")\n```\n'
+        rendered_event = trace_event_list([event])
+        self.assertIn("Code snippet · python", rendered_event)
+        self.assertIn("class='language-python'", rendered_event)
+        self.assertNotIn('<unsafe>', rendered_event)
+
+    def test_coloring_preserves_text_and_escapes_markup(self):
+        class Content(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.content = []
+                self.tags = []
+
+            def handle_starttag(self, tag, attrs):
+                self.tags.append(tag)
+
+            def handle_data(self, data):
+                self.content.append(data)
+
+        samples = {
+            "json": '{"key": "<script>alert(1)</script>", "count": 42, "ok": true}',
+            "diff": '--- a/file\n+++ b/file\n-<script>old</script>\n+new & safe\n',
+            "markdown": '# Heading\n- <script>alert(1)</script>\nplain & text\n',
+        }
+        for kind, source in samples.items():
+            with self.subTest(kind=kind):
+                rendered = syntax_text(source, kind)
+                parser = Content()
+                parser.feed(rendered)
+                self.assertEqual("".join(parser.content), source)
+                self.assertTrue(parser.tags)
+                self.assertEqual(set(parser.tags), {"span"})
+
+    def test_ticket_times_use_recorded_events_and_keep_unknowns(self):
+        ticket = {"created_at": "2026-01-01T00:00:00+00:00", "merge": None}
+        created, updated, completed = ticket_times(ticket, [])
+        self.assertIsNotNone(created)
+        self.assertIsNone(updated)
+        self.assertIsNone(completed)
+        attempts = [({"started_at": "2026-01-02T00:00:00+00:00", "finished_at": "bad",
+                      "review": {"recorded_at": "2026-01-03T00:00:00+00:00"}}, "")]
+        ticket["merge"] = {"recorded_at": "2026-01-04T00:00:00+00:00"}
+        _, updated, completed = ticket_times(ticket, attempts)
+        self.assertEqual(updated, completed)
+        self.assertEqual(updated.day, 4)
 
 
 class TelemetryTests(unittest.TestCase):
@@ -46,6 +120,34 @@ class TelemetryTests(unittest.TestCase):
         self.run_cli("new", ticket, "--title", ticket, "--description", "Example",
                      "--acceptance", "Checks pass", "--type", "Bug", "--difficulty", "Small")
         self.run_cli("start", ticket, "--worker", "worker", "--effort", "medium")
+
+    def test_manual_ticket_update_is_recorded_and_shown(self):
+        self.run_cli("new", "T-1", "--title", "Example", "--description", "Test",
+                     "--acceptance", "Pass")
+        path = self.root / "tickets/T-1.md"
+        content = path.read_text(encoding="utf-8").replace("## Description", "## Edited Description")
+        path.write_text(content, encoding="utf-8")
+        self.run_cli("touch", "T-1")
+        record = json.loads(path.read_text(encoding="utf-8").splitlines()[1])
+        self.assertIn("updated_at", record)
+        self.assertIn("## Edited Description", path.read_text(encoding="utf-8"))
+        board = render_board(self.root)
+        self.assertIn("Last recorded update:", board)
+        self.assertIn("Completed: Not recorded", board)
+        self.assertIn("data-updated=", board)
+
+    def test_live_board_keeps_all_trace_events_without_a_telemetry_run(self):
+        self.assign("T-1")
+        directory = self.root / ".telemetry/traces/T-1/H-1"
+        directory.mkdir(parents=True)
+        events = [{"received_at": 1, "sequence": index,
+                   "event": {"type": "sample", "number": index}} for index in range(41)]
+        (directory / "events.jsonl").write_text("".join(json.dumps(event) + "\n" for event in events))
+        (directory / "status.json").write_text(json.dumps({"terminal_seen": True}))
+        html = render_board(self.root, live=True)
+        self.assertIn("data-detail='T-1-1-offline-event-0'", html)
+        self.assertIn("data-detail='T-1-1-offline-event-40'", html)
+        self.assertNotIn("Showing latest 40 of 41 captured events", html)
 
     def fixture_cli(self, name, events):
         path = self.root / name
