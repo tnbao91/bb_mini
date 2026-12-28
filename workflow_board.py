@@ -3,21 +3,26 @@
 from datetime import date
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
 import re
 from secrets import compare_digest, token_urlsafe
 import sqlite3
+import subprocess
+from time import time
+from threading import Event, Thread
 from urllib.parse import parse_qs, urlsplit
 
 from worker_health import (
-    TERMINAL_HEALTH, health_notices, monitor_active, read_runtime, request_monitor_stop, stop_requested,
+    TERMINAL_HEALTH, health_notices, monitor_active, process_start_marker, read_runtime, request_monitor_stop, stop_requested,
 )
 from workflow_queue import PROVIDERS, BoardQueue
+from worker_trace import recover_trace, redact, trace_dir
 from workflow_store import (
-    ROOT, STATES, WorkflowError, attempt_path, load_attempts, load_ticket, monitor_lock, pending_dependencies,
+    ROOT, STATES, WorkflowError, atomic_write, attempt_path, load_attempts, load_ticket, monitor_lock, pending_dependencies,
     ticket_id, ticket_paths, ticket_state, timestamp,
 )
 from workflow_telemetry_view import (
-    evidence_link, load_telemetry, render_comparison, render_run, render_ticket_totals, render_timeline,
+    evidence_link, load_telemetry, read_trace, render_comparison, render_run, render_ticket_totals, render_timeline, trace_evidence,
     ticket_label,
 )
 
@@ -30,24 +35,40 @@ def html_text(value):
 
 
 def render_queue_status(queue, token):
-    revision, position, provider, worker, items = queue.snapshot()
+    revision, position, provider, worker, items, configs, held, cancelled = queue.snapshot()
     if not items:
         return "<p>No tickets queued.</p>"
     paused = position < len(items) and items[position][1] == "Paused"
     awaiting = position < len(items) and items[position][1] == "Awaiting merge"
     changes = position < len(items) and items[position][1] == "Awaiting changes"
-    status = "Queue finished" if position == len(items) else (
+    status = ("Queue cancelled" if cancelled else "Queue finished") if position == len(items) else (
+        "Queue cancelling after current worker" if cancelled else "Queue paused after current worker" if held else
         "Queue paused" if paused else "Queue awaiting merge" if awaiting
         else "Queue awaiting changes" if changes else "Queue running"
     )
     rows = []
-    for identifier, state, sequence, detail, _ in items:
+    for index, (identifier, state, sequence, detail, _) in enumerate(items):
         destination = f"attempt-{identifier}-{sequence}" if sequence else f"ticket-{identifier}"
         label = f"{identifier} H-{sequence}" if sequence else identifier
         reason = f"<p>{html_text(detail)}</p>" if detail else ""
+        config = configs[index]
+        label_config = " / ".join(part for part in (config.get("provider") or provider,
+                                config.get("model") or "default model", config.get("effort") or "default effort") if part)
+        edit = ""
+        if index > position or (index == position and not config.get("dispatch") and not sequence and not config.get("awaiting_review")):
+            options = "".join(f"<option value='{key}'{' selected' if key == (config.get('provider') or provider) else ''}>{name}</option>"
+                              for key, (name, _, _) in PROVIDERS.items())
+            edit = (f"<form action='/worker-queue/edit' method='post' class='worker-filters'>"
+                    f"<input type='hidden' name='token' value='{html_text(token)}'><input type='hidden' name='revision' value='{revision}'>"
+                    f"<input type='hidden' name='ticket' value='{html_text(identifier)}'>"
+                    f"<select name='provider' aria-label='Provider for {html_text(identifier)}'>{options}</select>"
+                    f"<input name='model' list='queue-models' placeholder='Default model' value='{html_text(config.get('model') or '')}'>"
+                    f"<input name='effort' list='queue-efforts' placeholder='Default effort' value='{html_text(config.get('effort') or '')}'>"
+                    "<button name='action' value='configure'>Save</button><button name='action' value='up'>Move up</button>"
+                    "<button name='action' value='down'>Move down</button><button name='action' value='remove'>Remove</button></form>")
         rows.append(
             f"<li><a href='#{html_text(destination)}'>{html_text(label)}</a>"
-            f" <span class='badge'>{html_text(state)}</span>{reason}</li>"
+            f" <span class='badge'>{html_text(state)}</span><p>{html_text(label_config)}</p>{reason}{edit}</li>"
         )
     controls = ""
     if paused or awaiting or changes:
@@ -64,6 +85,20 @@ def render_queue_status(queue, token):
             f"<input type='hidden' name='token' value='{html_text(token)}'>"
             f"<input type='hidden' name='revision' value='{revision}'>{fields}</form>"
         )
+    if position < len(items) and not cancelled:
+        action = "continue" if held else "pause"
+        controls += (f"<form action='/worker-queue/control' method='post' class='worker-filters'>"
+                     f"<input type='hidden' name='token' value='{html_text(token)}'><input type='hidden' name='revision' value='{revision}'>"
+                     f"<button name='action' value='{action}'>{action.title()} queue</button>"
+                     "<button name='action' value='cancel'>Cancel queue</button></form>")
+        choices = []
+        for path in ticket_paths(queue.root):
+            if path.stem not in {entry[0] for entry in items}:
+                choices.append(f"<option value='{html_text(path.stem)}'>{html_text(path.stem)}</option>")
+        controls += (f"<form action='/worker-queue/edit' method='post' class='worker-filters'>"
+                     f"<input type='hidden' name='token' value='{html_text(token)}'><input type='hidden' name='revision' value='{revision}'>"
+                     f"<select name='ticket' required><option value=''>Select ticket</option>{''.join(choices)}</select>"
+                     "<button name='action' value='add'>Add waiting ticket</button></form>")
     return (
         f"<p data-queue-active='{str(position < len(items)).lower()}'><strong>{status}</strong>"
         f" · {html_text(worker)} · {PROVIDERS[provider][0]}</p>"
@@ -75,13 +110,22 @@ def render_queue(queue, token, tickets):
     if queue is None:
         return ""
     choices = "".join(
-        f"<option value='{html_text(identifier)}'>{html_text(identifier)} · {html_text(ticket['title'])}</option>"
+        f"<option value='{html_text(identifier)}' data-dependencies='{html_text(json.dumps([d for d in ticket.get('dependencies', []) if not tickets.get(d, {}).get('merge') or tickets[d]['merge'].get('cleanup') in ('pending', 'blocked')]))}'>{html_text(identifier)} · {html_text(ticket['title'])}</option>"
         for identifier, ticket in tickets.items() if not ticket.get("merge")
     )
     providers = "".join(f"<option value='{key}'>{name}</option>" for key, (name, _, _) in PROVIDERS.items())
+    try:
+        catalog = json.loads((queue.root / "provider_models.json").read_text(encoding="utf-8"))
+        models = sorted({m["id"] for p in catalog.get("providers", {}).values() for m in p.get("models", []) if isinstance(m.get("id"), str)})
+        efforts = sorted({e for p in catalog.get("providers", {}).values() for m in p.get("models", []) for e in (m.get("effort_levels") or []) if isinstance(e, str)})
+    except (OSError, ValueError, TypeError, AttributeError):
+        models, efforts = [], []
+    model_options = "".join(f"<option value='{html_text(value)}'>" for value in models)
+    effort_options = "".join(f"<option value='{html_text(value)}'>" for value in efforts)
     return (
         "<section id='worker-queue' aria-labelledby='queue-heading'>"
         "<h3 id='queue-heading'>Ticket queue</h3>"
+        f"<datalist id='queue-models'>{model_options}</datalist><datalist id='queue-efforts'>{effort_options}</datalist>"
         "<div id='queue-state'>" + render_queue_status(queue, token) + "</div>"
         "<form id='queue-draft' action='/worker-queue/start' method='post'>"
         f"<input type='hidden' name='token' value='{html_text(token)}'>"
@@ -89,8 +133,11 @@ def render_queue(queue, token, tickets):
         f"<label>Ticket <select id='queue-ticket'><option value=''>Select a ticket</option>{choices}</select></label>"
         "<button type='button' id='queue-add' disabled>Add ticket</button></div>"
         "<ol id='queue-order' class='queue-items'></ol>"
+        "<p id='queue-dependencies' class='panel-note' role='status'></p>"
         "<div class='worker-filters'>"
         f"<label>Provider <select name='provider'>{providers}</select></label>"
+        "<label>Model <input name='model' list='queue-models' placeholder='CLI default'></label>"
+        "<label>Effort <input name='effort' list='queue-efforts' placeholder='CLI default'></label>"
         "<label>Worker <input name='worker' required maxlength='100'></label>"
         "<button type='submit' id='queue-start' disabled>Start queue</button></div></form>"
         "<p id='queue-message' class='panel-note' role='status'></p></section>"
@@ -115,7 +162,25 @@ def render_monitors(root, attempts, control_token=None):
                 label = TERMINAL_HEALTH[runtime["phase"]][0]
                 priority = 2
             elif not monitor_active(runtime):
-                label = "Monitor offline"
+                label = "Monitor offline · Worker status unknown"
+                follow = {}
+                try:
+                    follow = json.loads((trace_dir(root, identifier, sequence) / "follow.json").read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    pass
+                following = (isinstance(follow, dict) and follow.get("phase") == "following"
+                             and type(follow.get("heartbeat_at")) in (int, float)
+                             and 0 <= time() - follow["heartbeat_at"] < 10)
+                if following:
+                    label = "Recovery monitor active · Worker status unknown"
+                elif isinstance(follow, dict) and follow.get("phase") == "failed":
+                    label = "Trace recovery failed · Worker status unknown"
+                if control_token and not following and runtime.get("phase") in ("starting", "running"):
+                    control = ("<form action='/worker-monitors/recover' method='post'>"
+                               f"<input type='hidden' name='token' value='{html_text(control_token)}'>"
+                               f"<input type='hidden' name='ticket' value='{html_text(identifier)}'>"
+                               f"<input type='hidden' name='attempt' value='{sequence}'>"
+                               "<button type='submit'>Recover available trace</button></form>")
             else:
                 priority = 0
                 monitor_id = runtime.get("monitor_id")
@@ -128,7 +193,7 @@ def render_monitors(root, attempts, control_token=None):
                         f"<input type='hidden' name='ticket' value='{html_text(identifier)}'>"
                         f"<input type='hidden' name='attempt' value='{sequence}'>"
                         f"<input type='hidden' name='monitor' value='{html_text(monitor_id)}'>"
-                        "<button type='submit'>Stop monitor</button></form>"
+                        "<button type='submit'>Stop worker</button></form>"
                     )
         except (OSError, ValueError, KeyError, TypeError):
             label = "Monitoring data unavailable"
@@ -173,13 +238,28 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False):
             runtime = None
             notices = [("Monitoring data unavailable", "The board could not read this attempt's monitoring data.")]
         run = runs.get((ticket["id"], attempt["attempt"]))
+        staged_report = ""
+        if attempt.get("result") is None and runtime and runtime.get("phase") in ("starting", "running") and not monitor_active(runtime):
+            try:
+                staged = json.loads(handoff.with_suffix(".result.runtime.json").read_text(encoding="utf-8"))
+                if isinstance(staged, dict):
+                    staged_report = (f"<details data-detail='{identifier}-{attempt['attempt']}-staged'><summary>Worker report staged · not applied</summary>"
+                                     "<p>Monitor is offline. Review the report and verify worker state before recording a result.</p>"
+                                     f"<pre>{html_text(json.dumps(redact(staged), ensure_ascii=False, indent=2))}</pre></details>")
+            except (OSError, ValueError, TypeError):
+                pass
         incomplete = runtime and (runtime.get("telemetry_error") or runtime.get("telemetry_truncated"))
         if run is not None:
             ticket_runs.append(run)
-            telemetry_html = render_run(run, attempt, live=live, incomplete=incomplete)
+            telemetry_html = render_run(run, attempt, live=live, incomplete=incomplete, runtime=runtime)
             model_html = ""
         else:
             telemetry_html = "<p>Worker telemetry unavailable for this attempt.</p>" if incomplete else ""
+            recovered = read_trace(root, ticket["id"], attempt["attempt"])
+            if recovered is not None:
+                prefix = f"{ticket['id']}-{attempt['attempt']}-offline"
+                telemetry_html += (f"<details data-detail='{html_text(prefix)}-trace'><summary>Detailed worker trace</summary>"
+                                   f"{trace_evidence(recovered, limit=40 if live else None, prefix=prefix)}</details>")
         reference = attempt.get("reference")
         evidence = f"<p>Verification reference · {evidence_link(reference)}</p>" if reference else ""
         checkout = ""
@@ -199,7 +279,7 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False):
             f"<details class='handoff' id='attempt-{identifier}-{attempt['attempt']}' "
             f"data-detail='{identifier}-{handoff.stem}'{' open' if not history else ''}>"
             f"<summary><span>Handoff {handoff.stem} · {worker}</span><span class='badge'>{result}</span></summary>"
-            f"<div class='attempt-body'>{summary}{blocker}{checkout}{checks_html}{evidence}{health_html}{model_html}{telemetry_html}"
+            f"<div class='attempt-body'>{summary}{blocker}{checkout}{checks_html}{evidence}{health_html}{model_html}{staged_report}{telemetry_html}"
             f"<details data-detail='{identifier}-{handoff.stem}-record'><summary>Handoff record</summary>"
             f"<pre>{html_text(handoff_body.strip())}</pre></details></div></details>"
         )
@@ -332,6 +412,47 @@ def render_board(root, *, live=False, since=None, until=None, control_token=None
 def serve_board(root, port):
     control_token = token_urlsafe(32)
     queue = BoardQueue(root)
+    recovery_closed = Event()
+
+    def recover_offline_monitors():
+        attempted = set()
+        while not recovery_closed.wait(5):
+            for path in ticket_paths(root):
+                try:
+                    attempts = load_attempts(root, path.stem)
+                    if not attempts:
+                        continue
+                    attempt = attempts[-1][0]
+                    handoff = attempt_path(root, path.stem, attempt["attempt"])
+                    runtime = read_runtime(handoff)
+                    if not runtime or runtime.get("phase") not in ("starting", "running") or monitor_active(runtime):
+                        continue
+                    identity = (path.stem, attempt["attempt"], runtime.get("monitor_id"))
+                    if identity in attempted:
+                        continue
+                    pid, marker = runtime.get("worker_pid"), runtime.get("worker_start_marker")
+                    if type(pid) is not int or not isinstance(marker, str) or not marker:
+                        continue
+                    if process_start_marker(pid) != marker:
+                        continue
+                    follow_path = trace_dir(root, path.stem, attempt["attempt"]) / "follow.json"
+                    try:
+                        follow = json.loads(follow_path.read_text(encoding="utf-8"))
+                    except FileNotFoundError:
+                        follow = {}
+                    if follow:
+                        continue
+                    attempted.add(identity)
+                    try:
+                        recover_trace(root, path.stem, attempt["attempt"])
+                        subprocess.Popen([ROOT / "bb", "--root", root, "recover-trace", path.stem,
+                                          str(attempt["attempt"]), "--follow"], stdin=subprocess.DEVNULL,
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                    except (OSError, ValueError, WorkflowError) as error:
+                        atomic_write(follow_path, json.dumps({"phase": "failed", "error": str(error),
+                                     "heartbeat_at": time(), "worker_status": "unknown"}) + "\n", mode=0o600)
+                except (OSError, ValueError, KeyError, TypeError, WorkflowError):
+                    continue
 
     class BoardHandler(BaseHTTPRequestHandler):
         def local_host(self):
@@ -354,16 +475,17 @@ def serve_board(root, port):
             if not self.local_host():
                 self.send_error(403)
                 return
-            queue_request = self.path in ("/worker-queue/start", "/worker-queue/resolve", "/worker-queue/merge")
-            if self.path != "/worker-monitors/stop" and not queue_request:
+            queue_request = self.path in ("/worker-queue/start", "/worker-queue/resolve", "/worker-queue/merge",
+                                          "/worker-queue/control", "/worker-queue/edit")
+            if self.path not in ("/worker-monitors/stop", "/worker-monitors/recover") and not queue_request:
                 self.send_error(404)
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                limit = 16384 if queue_request else 4096
+                limit = 65536 if queue_request else 4096
                 if not 0 < length <= limit or self.headers.get_content_type() != "application/x-www-form-urlencoded":
                     raise ValueError
-                fields = parse_qs(self.rfile.read(length).decode("ascii"), max_num_fields=103 if queue_request else 4)
+                fields = parse_qs(self.rfile.read(length).decode("ascii"), max_num_fields=512 if queue_request else 4)
                 token = fields["token"][0].encode("ascii")
                 if not compare_digest(token, control_token.encode("ascii")):
                     self.send_error(403)
@@ -373,10 +495,22 @@ def serve_board(root, port):
                     return
                 identifier = ticket_id(fields["ticket"][0])
                 sequence = int(fields["attempt"][0])
+                if self.path == "/worker-monitors/recover":
+                    recover_trace(root, identifier, sequence)
+                    runtime = read_runtime(attempt_path(root, identifier, sequence))
+                    if runtime.get("worker_start_marker") and type(runtime.get("worker_pid")) is int:
+                        subprocess.Popen([ROOT / "bb", "--root", root, "recover-trace", identifier, str(sequence), "--follow"],
+                                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                         start_new_session=True)
+                    self.send_content("Available trace recovered; worker status remains unknown.", 202, "text/plain")
+                    return
                 monitor_id = fields["monitor"][0]
                 if sequence < 1 or not re.fullmatch(r"[0-9a-f]{32}", monitor_id):
                     raise ValueError
-            except (KeyError, ValueError, WorkflowError):
+            except WorkflowError as error:
+                self.send_content(str(error), 409, "text/plain")
+                return
+            except (KeyError, ValueError, OSError):
                 self.send_error(400, "Invalid worker control request")
                 return
             try:
@@ -395,7 +529,16 @@ def serve_board(root, port):
         def update_queue(self, fields):
             try:
                 if self.path == "/worker-queue/start":
-                    queue.start(fields["provider"][0], fields["worker"][0], fields.get("ticket", []))
+                    tickets = fields.get("ticket", [])
+                    overrides = {identifier: {key: fields.get(f"config_{identifier}_{key}", [""])[0]
+                                              for key in ("provider", "model", "effort")} for identifier in tickets}
+                    queue.start(fields["provider"][0], fields["worker"][0], tickets,
+                                fields.get("model", [""])[0], fields.get("effort", [""])[0], overrides)
+                elif self.path == "/worker-queue/control":
+                    queue.control(fields["action"][0], fields["revision"][0])
+                elif self.path == "/worker-queue/edit":
+                    queue.edit(fields["revision"][0], fields["action"][0], fields["ticket"][0],
+                               fields.get("provider", [""])[0], fields.get("model", [""])[0], fields.get("effort", [""])[0])
                 elif self.path == "/worker-queue/merge":
                     reference = fields["reference"][0].strip()
                     if not re.fullmatch(r"[0-9a-fA-F]{7,64}", reference):
@@ -457,10 +600,13 @@ def serve_board(root, port):
 
     with monitor_lock(root, "board-server"), ThreadingHTTPServer(("127.0.0.1", port), BoardHandler) as server:
         queue.restore()
+        recovery_thread = Thread(target=recover_offline_monitors, daemon=True)
+        recovery_thread.start()
         print(f"Board available at http://127.0.0.1:{server.server_port}", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
         finally:
+            recovery_closed.set()
             queue.close()

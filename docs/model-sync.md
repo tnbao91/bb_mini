@@ -1,5 +1,7 @@
 # Model and effort catalog
 
+Initialization attempts one sync for all providers. Missing or unavailable CLIs do not prevent installation; the installer reports failures and you can retry after installing or signing in to the affected CLI.
+
 Run from the root of an installed project:
 
 ```sh
@@ -22,4 +24,4 @@ If a provider fails, existing data for it is retained and successful providers a
 
 Concurrent refreshes for different providers merge into the same catalog. If the existing catalog cannot be read, correct the file or choose a fresh destination with `--output`.
 
-Model sync reads metadata and does not start a model inference turn. Use the catalog to choose options and pass them to the actual worker CLI when [launching a run](worker-monitor.md).
+Model sync reads metadata and does not start a model inference turn. Use the catalog to choose options and pass them to the actual worker CLI when [launching a run](worker-monitor.md). The catalog retains only the highest reported version for recognized families, so an omitted model is not necessarily unsupported; refresh and resolve it with the user rather than substituting another model. Unknown effort levels do not confirm support. Antigravity's `effort_model_ids` map contains the exact CLI model ID for each reported effort.

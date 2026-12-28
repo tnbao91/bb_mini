@@ -17,10 +17,30 @@ from urllib.request import Request, urlopen
 
 import sync_models
 import workflow_install
+import workflow_queue
 from workflow_store import WorkflowError
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+class InitModelSyncTests(unittest.TestCase):
+    def test_init_syncs_installed_catalog_and_keeps_install_on_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory).resolve()
+            with patch.object(workflow_install.subprocess, "run") as run:
+                run.return_value.returncode = 1
+                workflow_install.init_project(project)
+            run.assert_called_once_with(
+                [sys.executable, "-B", str(project / ".bb" / "sync_models.py")], check=False
+            )
+            self.assertTrue((project / ".bb" / "AI.md").is_file())
+
+    def test_queue_provider_flags_include_full_permission_and_keep_agy_prompt_position(self):
+        providers = workflow_queue.PROVIDERS
+        self.assertIn("--dangerously-bypass-approvals-and-sandbox", providers["codex"][2])
+        self.assertIn("--dangerously-skip-permissions", providers["claude-code"][2])
+        self.assertEqual(providers["antigravity"][2], ("--dangerously-skip-permissions", "-p"))
 
 
 class WorkflowTests(unittest.TestCase):
@@ -181,7 +201,7 @@ class WorkflowTests(unittest.TestCase):
                         html = response.read().decode()
                     self.assertIn("Worker monitors", html)
                     self.assertIn("Not monitored", html)
-                    self.assertEqual(html.count(">Stop monitor</button>"), 2)
+                    self.assertEqual(html.count(">Stop worker</button>"), 2)
                     token = re.search(r"name='token' value='([^']+)'", html)[1]
                     monitor_id = json.loads(first.with_suffix(".runtime.json").read_text())["monitor_id"]
                     fields = {"token": token, "ticket": "T-1", "attempt": 1, "monitor": monitor_id}
@@ -208,7 +228,7 @@ class WorkflowTests(unittest.TestCase):
                     with urlopen(url + "/worker-monitors", timeout=5) as response:
                         monitors = response.read().decode()
                     self.assertIn("Interrupted", monitors)
-                    self.assertEqual(monitors.count(">Stop monitor</button>"), 1)
+                    self.assertEqual(monitors.count(">Stop worker</button>"), 1)
                     with urlopen(url, timeout=5) as response:
                         self.assertIn("Input 5", response.read().decode())
                 finally:
@@ -232,7 +252,7 @@ class WorkflowTests(unittest.TestCase):
             "import os, subprocess, sys\n"
             "from pathlib import Path\n"
             "from time import sleep\n"
-            "assert sys.argv[1:3] == ['exec', '--json']\n"
+            "assert sys.argv[1:4] == ['exec', '--json', '--dangerously-bypass-approvals-and-sandbox']\n"
             "handoff = Path(os.environ['BB_HANDOFF_PATH'])\n"
             "ticket = handoff.parent.name\n"
             "assert Path.cwd() == Path(os.environ['BB_WORKTREE_PATH'])\n"

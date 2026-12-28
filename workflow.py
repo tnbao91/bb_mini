@@ -11,6 +11,7 @@ from time import time
 
 from worker_health import monitor_command, new_runtime, read_runtime, runtime_path, worktree_setup_failed
 from worker_telemetry import flush_recording, start_recording
+from worker_trace import follow_recovery, recover_trace, snapshot
 from workflow_board import render_board, serve_board
 from workflow_github import verify_github_pr
 from workflow_install import init_project, update_project
@@ -325,10 +326,13 @@ def monitor_attempt(root, args, *, assign=False):
                 save(state)
                 raise
             latest, body = active_attempt(root, args.ticket, attempt)
+            trace_base = resolve_commit(worktree, worker_env, "HEAD")
             latest.update(branch=branch, worktree=worktree.relative_to(root).as_posix(), base_ref=base_ref)
             write_record(handoff, latest, body)
             save(state)
         recorder = start_recording(root, latest, args.argv, state, workspace=worktree)
+        if recorder is not None and recorder.trace_error:
+            state["telemetry_error"] = True
         env = {
             **worker_env, "BB_CLI_PATH": str(ROOT / "bb"), "BB_GUIDE_PATH": str(ROOT / "AI.md"),
             "BB_TICKET_PATH": str(ticket_path(root, args.ticket)), "BB_HANDOFF_PATH": str(handoff),
@@ -354,6 +358,21 @@ def monitor_attempt(root, args, *, assign=False):
             return status
         finally:
             if recorder is not None:
+                if recorder.trace is not None:
+                    try:
+                        snapshot(recorder.trace, worktree, worker_env, trace_base)
+                    except (OSError, ValueError, TypeError) as error:
+                        state["telemetry_error"] = True
+                        print(f"Worker trace evidence unavailable: {error}", file=sys.stderr)
+                    finally:
+                        if recorder.trace_error:
+                            state["telemetry_error"] = True
+                        try:
+                            recorder.trace.close(state)
+                        except OSError as error:
+                            state["telemetry_error"] = True
+                            print(f"Worker trace could not close: {error}", file=sys.stderr)
+                    save(state)
                 recorder.connection.close()
 
 
@@ -433,6 +452,10 @@ def main():
     monitor.add_argument("ticket")
     monitor.add_argument("attempt", type=int)
     monitor.add_argument("argv", nargs=argparse.REMAINDER, metavar="-- COMMAND")
+    recovery = commands.add_parser("recover-trace", help="Recover available output from an offline monitor without restarting a worker.")
+    recovery.add_argument("ticket")
+    recovery.add_argument("attempt", type=int)
+    recovery.add_argument("--follow", action="store_true", help="Continue reading saved output until the worker is no longer observed.")
 
     finish = commands.add_parser("finish", help="Record the result of a worker attempt.")
     finish.add_argument("ticket")
@@ -482,6 +505,12 @@ def main():
         elif args.command in ("monitor", "run"):
             ticket_id(args.ticket)
             return monitor_attempt(root, args, assign=args.command == "run")
+        elif args.command == "recover-trace":
+            ticket_id(args.ticket)
+            result = recover_trace(root, args.ticket, args.attempt)
+            print(f"Recovered {len(result['events'])} events through byte {result['recovered_to']} of {result['source_size']}; worker status unknown.")
+            if args.follow:
+                follow_recovery(root, args.ticket, args.attempt)
         elif args.command == "board":
             path = args.output or root / "board.html"
             atomic_write(path, render_board(root))

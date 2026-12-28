@@ -47,6 +47,7 @@ A fresh install creates this structure under the project root:
 ├── tickets/                  # Empty at installation
 ├── worker_health.py
 ├── worker_telemetry.py
+├── worker_trace.py
 ├── workflow.py
 ├── workflow_board.py
 ├── workflow_github.py
@@ -57,13 +58,15 @@ A fresh install creates this structure under the project root:
 └── workflow_worktree.py
 ```
 
-Running a worker, starting a Board queue, and syncing models generates data such as:
+Initialization syncs provider models when available. Running workers and starting a Board queue generates data such as:
 
 ```text
 .bb/
 ├── .queue/
 │   └── state.json            # Created when a Board queue starts
 ├── .telemetry/
+│   ├── streams/              # Unredacted CLI output; retained locally
+│   ├── traces/               # Redacted event and Git evidence
 │   └── workers.sqlite3
 ├── .worktrees/
 │   └── T-1/

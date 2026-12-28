@@ -3,7 +3,7 @@
 Use `run` to assign and monitor a worker in one command. It selects the next attempt and creates its handoff before launching the CLI you supply.
 
 ```sh
-./.bb/bb run T-1 worker-1 -- codex exec --json \
+./.bb/bb run T-1 worker-1 -- codex exec --json --dangerously-bypass-approvals-and-sandbox \
   'Read the guide, ticket, and handoff at BB_GUIDE_PATH, BB_TICKET_PATH, and BB_HANDOFF_PATH. Work in BB_WORKTREE_PATH, run the checks, and submit the verdict with BB_CLI_PATH report.'
 ```
 
@@ -12,13 +12,17 @@ Put optional assignment flags before the worker name. For example, use `bb run -
 For an existing assignment, run the headless command after `monitor T-1 1 --`. The second argument is the handoff attempt number.
 
 ```sh
-./.bb/bb monitor T-1 1 -- codex exec --json \
+./.bb/bb monitor T-1 1 -- codex exec --json --dangerously-bypass-approvals-and-sandbox \
   'Read the guide, ticket, and handoff at BB_GUIDE_PATH, BB_TICKET_PATH, and BB_HANDOFF_PATH. Work in BB_WORKTREE_PATH, run the checks, and submit the verdict with BB_CLI_PATH report.'
 ```
 
-For Claude Code, use `claude -p --verbose --output-format stream-json <prompt>` after `--`. For Antigravity, use `agy -p <prompt> --output-format stream-json`. Include the model and effort flags supported by that CLI when you want to pin them.
+For Claude Code, use `claude -p --verbose --output-format stream-json --dangerously-skip-permissions <prompt>` after `--`. For Antigravity, use `agy -p <prompt> --output-format stream-json --dangerously-skip-permissions`. Include the model and effort flags supported by that CLI when you want to pin them.
 
-A terminal launch forwards the worker CLI output and reports its exit status. The Board queue uses the handoff and structured telemetry. Both publish a heartbeat about every five seconds and record status in `.bb/handoffs/T-1/H-1.runtime.json` for attempt 1.
+A terminal launch forwards the worker CLI output and reports its exit status. The worker writes stdout and stderr directly to local files under `.bb/.telemetry/streams/T-1/H-1/`; the monitor reads them and publishes a heartbeat and read offsets about every five seconds. If the monitor crashes, the worker may continue writing, but its status and final exit code are not automatically recoverable. An offline attempt can use `./.bb/bb recover-trace T-1 1` or **Recover available trace** on the live Board. Recovery makes a separate bounded replay of complete stdout lines and a bounded stderr preview; it reports bytes examined, saved read offsets, unparsed lines, truncation and detection time. The replay can overlap the original trace. When the original worker PID and start marker are available, the Board also starts a replacement trace monitor that refreshes this replay while the original process remains observable; `recover-trace T-1 1 --follow` does the same in a terminal. The replacement never starts or signals a worker and cannot recover its exit code or apply its verdict automatically. Where no process identity is available, the Board takes a one-time snapshot; repeat recovery to include later output. Recovery cannot recover output the CLI never wrote, and treats worker status as unknown.
+
+While the live Board server is running, it checks for offline monitors and starts one replacement trace monitor when the saved worker PID and start marker still match. Automatic detection depends on the Board server being up; a failed recovery requires inspection and can be retried with the Board or CLI. A matching process marker is used only to decide whether to follow a stream, not to claim a successful worker outcome or send signals.
+
+Raw stream files contain unredacted provider output and may include secrets and sensitive project data. They are private local files, retained until manually deleted and are not size-capped while the worker is running. Ensure sufficient disk space; a full disk can affect the worker. Redaction applies to the separate trace and recovery views only and is best effort. Do not share raw files without inspecting them.
 
 After running its checks, the worker submits `bb report PASS --summary "Summary" --check "Check and outcome" --reference "PR URL or commit SHA"` before it exits. It can report `FAIL` or `BLOCKED` when appropriate, with `--blocker` required for `BLOCKED`. The monitor saves the worker report to the handoff after it flushes the final telemetry. The worker verdict and command exit status remain separate. A passing report goes to **In Review**.
 
@@ -32,9 +36,19 @@ Use `--branch` on `run` or `assign` to select a local branch. bb_mini creates it
 
 Relative worker paths resolve from the worker checkout. The monitor supplies absolute paths for the guide, ticket, handoff, and reporting command in `BB_GUIDE_PATH`, `BB_TICKET_PATH`, `BB_HANDOFF_PATH`, and `BB_CLI_PATH`. The handoff and Board show the branch and worktree. Worktrees and branches stay available through review and are [cleaned after the merge is recorded](tickets.md#review-and-merge).
 
+## Worker permissions
+
+There are two permission boundaries. The launching session must be able to run the provider CLI, access its authentication and network, write `.bb`, and update the Git common directory and refs to create the worktree and branch. The worker then needs access to its worktree, the original `.bb` directory for `bb report`, and any Git or network operations required by the ticket. A child process cannot grant itself access denied by the parent's sandbox. A provider's own worker sandbox can impose additional restrictions.
+
+The commands above and the Board queue launch workers with the provider's full-permission flag, so workers do not wait for routine approval prompts. Full permission can allow actions outside the project and disable provider sandboxing; use it in a trusted environment. Parent sandbox restrictions and provider or organization policies can still apply. A direct `bb run` or `bb monitor` executes the command you supply and does not add permission flags for you. If the user asks for a narrower permission mode, configure it explicitly in that command instead of using the full-permission flag.
+
+If worktree creation or the worker reports `Permission denied`, `Operation not permitted`, a read-only filesystem, or an unavailable approval, report the failing operation and path to the user. Check whether the denial is in the launching session or the worker. If the parent session cannot obtain the required access, tell the user to enable full permission/full access for the launching session. After checking the handoff state, use `bb monitor` to retry a worktree setup failure; other monitored attempts may require a new handoff after their result is recorded. Do not assume every launch failure is a permission problem.
+
 ## Worker telemetry
 
-The monitor stores recognized structured events from Codex, Claude Code, and Antigravity in `.bb/.telemetry/workers.sqlite3` on the local filesystem. It records tool and command labels, exit codes when reported, workspace-relative file paths from structured operations, and model usage where the CLI exposes it. Command arguments, prompt or response text, raw stdout/stderr, and tool output are excluded from the database. Keep test reports or other artifacts as handoff evidence.
+The monitor stores summarized events and usage in `.bb/.telemetry/workers.sqlite3`. It also stores a per-attempt provider-event trace and Git snapshot under `.bb/.telemetry/traces/T-1/H-1/`. The Board displays event payloads and Git evidence separately. Trace data can include command arguments, tool inputs, outputs, responses, diffs, and file contents. Known secret patterns are redacted on a best-effort basis; this does not guarantee removal of sensitive data. Reasoning and thinking blocks are omitted. Files are local and excluded from Git by `.telemetry/.gitignore`; traces remain until manually deleted. Restrict access to the project and inspect trace contents before sharing a Board snapshot.
+
+The trace is limited to 4 MiB per attempt and 32 KiB per event. An event exceeding the limit is replaced with a truncation marker; if the total limit is reached, later events are omitted. Git snapshots include base-to-HEAD, staged and unstaged diffs, status, and up to 100 untracked files, with size limits and binary contents omitted. The Board marks known truncation, missing provider terminal events, and capture errors. Events are labeled by monitor receive time, not necessarily provider event time. Trace capture is not a complete operating-system audit: providers can omit actions or details, and a Git snapshot records state at exit only.
 
 Codex usage is collected from completed turns. Claude Code and Antigravity usage is taken from their result summaries. The Board labels missing counters, partial coverage, CLI-reported cost, and estimated cost. Model and effort from assignment metadata or launch flags are marked requested until the CLI reports them. Other commands still produce process health and duration records.
 

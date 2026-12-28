@@ -2,6 +2,7 @@
 
 from pathlib import Path, PurePosixPath
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -121,6 +122,13 @@ def init_project(project):
     with write_lock(destination):
         add_project_agent_guidance(project)
     print(f"Initialized {destination}")
+    print("Syncing provider model catalog...", flush=True)
+    try:
+        result = subprocess.run([sys.executable, "-B", str(destination / "sync_models.py")], check=False)
+        if result.returncode:
+            print("Model sync was incomplete. Run ./.bb/bb models to retry the failed providers.", file=sys.stderr)
+    except OSError as error:
+        print(f"Model sync could not start: {error}. Run ./.bb/bb models to retry.", file=sys.stderr)
 
 
 def update_project(project):

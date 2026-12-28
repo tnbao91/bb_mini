@@ -10,6 +10,7 @@ import sys
 from time import time
 
 from workflow_store import atomic_write, write_lock
+from worker_trace import Trace
 
 PROVIDERS = {"codex": "OpenAI", "claude": "Anthropic", "agy": "Google"}
 TOKEN_KEYS = ("input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens")
@@ -197,6 +198,8 @@ class Recorder:
         self.turn = None
         self.partial = False
         self.tool_calls = {}
+        self.trace = None
+        self.trace_error = False
 
     @classmethod
     def start(cls, root, handoff, argv, state, workspace):
@@ -237,6 +240,11 @@ class Recorder:
             self.efforts.add(effort)
 
     def observe(self, event):
+        if self.trace is not None:
+            try:
+                self.trace.observe(event)
+            except (OSError, ValueError, TypeError, RecursionError):
+                self.trace_error = True
         if self.cli == "codex":
             self.codex(event)
         elif self.cli == "claude":
@@ -353,7 +361,7 @@ class Recorder:
     def tool_detail(self, tool, payload):
         if tool in ("Bash", "run_command"):
             return f"{tool} · {command_label(payload.get('command') or payload.get('CommandLine'))}"
-        path = workspace_path(payload.get("file_path") or payload.get("TargetFile"), self.workspace)
+        path = workspace_path(payload.get("file_path") or payload.get("TargetFile") or payload.get("Path"), self.workspace)
         return f"{tool} · {path}" if path else tool
 
     def flush(self, state):
@@ -387,7 +395,13 @@ class Recorder:
 
 def start_recording(root, handoff, argv, state, *, workspace):
     try:
-        return Recorder.start(root, handoff, argv, state, workspace)
+        recorder = Recorder.start(root, handoff, argv, state, workspace)
+        try:
+            recorder.trace = Trace(root, handoff, recorder.cli)
+        except OSError as error:
+            print(f"Worker trace unavailable: {error}", file=sys.stderr)
+            recorder.trace_error = True
+        return recorder
     except (OSError, sqlite3.Error) as error:
         print(f"Worker telemetry unavailable: {error}", file=sys.stderr)
         state["telemetry_error"] = True

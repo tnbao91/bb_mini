@@ -7,9 +7,11 @@ import json
 from math import ceil
 import sqlite3
 from statistics import median
+from time import time
 from urllib.parse import urlencode
 
 from worker_telemetry import TOKEN_KEYS, database_path, read_connection
+from worker_trace import trace_dir
 
 EVENT_LIMIT = 40
 MEASURES = dict(zip(
@@ -20,6 +22,15 @@ MEASURES = dict(zip(
 
 def text(value):
     return escape(str(value))
+
+
+def observed_time(value):
+    try:
+        if type(value) not in (int, float):
+            return "unknown"
+        return datetime.fromtimestamp(value, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    except (OSError, OverflowError, ValueError):
+        return "unknown"
 
 
 def load_telemetry(root, attempts):
@@ -42,6 +53,7 @@ def load_telemetry(root, attempts):
                        ORDER BY sequence DESC LIMIT ?""",
                     (run["id"], EVENT_LIMIT + 1),
                 ).fetchall()
+                run["trace"] = read_trace(root, ticket_id, handoff["attempt"])
                 runs[key] = run
     return runs
 
@@ -97,7 +109,166 @@ def event_list(events):
     return "<ol class='worker-events'>" + "".join(items) + "</ol>"
 
 
-def render_run(run, handoff, *, live, incomplete=False):
+def read_trace(root, ticket, attempt):
+    directory = trace_dir(root, ticket, attempt)
+    if not directory.is_dir():
+        return None
+    try:
+        events = []
+        malformed = False
+        try:
+            with (directory / "events.jsonl").open(encoding="utf-8") as source:
+                for line in source:
+                    try:
+                        entry = json.loads(line)
+                        if not isinstance(entry, dict) or not isinstance(entry.get("event", {}), dict):
+                            raise ValueError
+                        events.append(entry)
+                    except ValueError:
+                        malformed = True
+        except FileNotFoundError:
+            malformed = True
+        try:
+            status = json.loads((directory / "status.json").read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            status = {"running": True}
+        if not isinstance(status, dict):
+            status = {"error": True}
+        if malformed:
+            status["error"] = True
+        try:
+            git = json.loads((directory / "git.json").read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            git = None
+        try:
+            recovery = json.loads((directory / "recovery.json").read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            recovery = None
+        try:
+            follow = json.loads((directory / "follow.json").read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            follow = None
+        if git is not None and (not isinstance(git, dict) or not isinstance(git.get("sections"), dict)):
+            status["error"] = True
+            git = None
+        return {"events": events, "status": status, "git": git, "recovery": recovery, "follow": follow}
+    except (OSError, ValueError, TypeError):
+        return {"events": [], "status": {"error": True}, "git": None}
+
+
+def trace_event_list(events, prefix="trace"):
+    items = []
+    for index, entry in enumerate(events):
+        event = entry.get("event", {})
+        kind = event.get("type") or event.get("event") or entry.get("event_type") or "unknown"
+        nested = event.get("item") or event.get("step_update") or {}
+        if not isinstance(nested, dict):
+            nested = {}
+        subtype = nested.get("type") or nested.get("tool_name") or nested.get("step_type") or ""
+        info = nested.get("tool_info") if isinstance(nested.get("tool_info"), dict) else {}
+        params = info.get("parameters") if isinstance(info.get("parameters"), dict) else {}
+        action = nested.get("command") or params.get("CommandLine") or params.get("Path") or ""
+        if not isinstance(action, str):
+            action = ""
+        action = action[:180] + ("…" if len(action) > 180 else "")
+        exit_code = nested.get("exit_code")
+        outcome = f" · exit {exit_code}" if type(exit_code) is int else ""
+        duration = nested.get("duration_seconds")
+        if type(duration) in (int, float) and 0 <= duration < 10**9:
+            outcome += f" · {duration:.2f}s"
+        when = datetime.fromtimestamp(entry.get("received_at", 0), tz=timezone.utc).strftime("%H:%M:%S UTC")
+        payload = json.dumps(event, ensure_ascii=False, indent=2) if event else (
+            "Event exceeded capture limit. Preview:\n" + str(entry.get("preview", "")))
+        label = f"{when} · {kind} {subtype} {action}{outcome}"
+        key = f"{prefix}-event-{entry.get('sequence', index)}"
+        items.append(f"<li><details data-detail='{text(key)}'><summary>{text(label)}</summary>"
+                     f"<pre>{text(payload)}</pre></details></li>")
+    return "<ol class='worker-events'>" + "".join(items) + "</ol>"
+
+
+def trace_evidence(trace, *, limit=None, prefix="trace"):
+    if trace is None:
+        return "<p>Detailed trace unavailable for this attempt.</p>"
+    status = trace["status"]
+    notes = []
+    if status.get("running"):
+        notes.append("Capture is still running; Git evidence is recorded at exit.")
+    if status.get("offline"):
+        notes.append("Monitor offline; worker status and missing output are unknown. Last heartbeat: " + observed_time(status.get("last_heartbeat_at")))
+    if status.get("truncated"):
+        notes.append("Trace was truncated; some event data is missing.")
+    if status.get("error") or status.get("telemetry_error"):
+        notes.append("Trace capture or storage reported an error.")
+    if not status.get("running") and not status.get("terminal_seen"):
+        notes.append("Provider terminal event was not observed by the original monitor.")
+    events = trace["events"]
+    shown = events[-limit:] if limit else events
+    note = f"Showing latest {len(shown)} of {len(events)} captured events." if limit and len(events) > limit else ""
+    notices = "".join(f"<p>{text(item)}</p>" for item in [*notes, note] if item)
+    body = trace_event_list(shown, prefix) if shown else "<p>No detailed events captured.</p>"
+    search = ("<label>Filter captured events <input type='search' placeholder='Tool, command, path or error' "
+              "oninput=\"for(const row of this.parentNode.nextElementSibling.querySelectorAll('li')) "
+              "row.hidden=!row.textContent.toLowerCase().includes(this.value.toLowerCase())\"></label>")
+    git_html = ""
+    recovery_html = ""
+    recovery = trace.get("recovery")
+    follow = trace.get("follow")
+    if isinstance(recovery, dict):
+        recovered = recovery.get("events", [])
+        if not isinstance(recovered, list):
+            recovered = []
+        original = [entry.get("event") for entry in events]
+        common = 0
+        for before, after in zip(original, recovered):
+            if before is None or before != after:
+                break
+            common += 1
+        aligned = common == min(len(original), len(recovered))
+        visible = recovered[common:] if aligned else recovered
+        overlap = (f"{common} events match the original trace and are not repeated. " if aligned else
+                   "Event overlap could not be matched reliably; the replay is shown separately and may overlap. ")
+        recovered_rows = "".join(f"<li><details data-detail='{text(prefix)}-recovered-{index + (common if aligned else 0)}'><summary>Recovered event {index + 1 + (common if aligned else 0)}</summary>"
+                                 f"<pre>{text(json.dumps(item, ensure_ascii=False, indent=2))}</pre></details></li>"
+                                 for index, item in enumerate(visible))
+        follow_text = (f"Replacement monitor: {text(follow.get('phase'))}; heartbeat: {text(observed_time(follow.get('heartbeat_at')))}. "
+                       if isinstance(follow, dict) else "")
+        recovery_html = (f"<details data-detail='{text(prefix)}-recovery'><summary>Recovered stdout · {len(recovered)} events</summary>"
+                         f"<p>Original monitor PID: {text(recovery.get('monitor_pid') or 'unknown')}; "
+                         f"last heartbeat: {text(observed_time(recovery.get('last_heartbeat_at')))}; first recovery: {text(observed_time(recovery.get('detected_at')))}; last replay: {text(observed_time(recovery.get('updated_at')))}. "
+                         f"Bytes: {text(recovery.get('recovered_to'))}/{text(recovery.get('source_size'))}; "
+                         f"unparsed lines: {text(recovery.get('unparsed_lines'))}; truncated events: {text(recovery.get('truncated_events'))}. "
+                         f"Last saved stdout read offset (not a durable parsing checkpoint): {text(recovery.get('previous_stdout_offset'))}; "
+                         f"stderr bytes: {text(recovery.get('stderr_recovered_to'))}/{text(recovery.get('stderr_size'))}, "
+                         f"last saved read offset: {text(recovery.get('previous_stderr_offset'))}. "
+                         f"{follow_text}{overlap}Worker status and output not present in the saved streams are unknown.</p>"
+                         f"<details data-detail='{text(prefix)}-ranges'><summary>Unparsed or truncated byte ranges</summary>"
+                         f"<pre>{text(json.dumps(recovery.get('uncertain_ranges', []), ensure_ascii=False, indent=2))}</pre>"
+                         f"<p>Additional ranges omitted: {text(recovery.get('ranges_omitted', 0))}. "
+                         f"Unscanned stdout bytes: {text(recovery.get('unread_bytes', 0))}.</p></details>"
+                         f"<ol>{recovered_rows}</ol><details data-detail='{text(prefix)}-stderr'><summary>Recovered stderr</summary>"
+                         f"<pre>{text(recovery.get('stderr_text') or 'No stderr captured.')}</pre></details></details>")
+    if trace["git"]:
+        sections = trace["git"].get("sections", {})
+        pieces = []
+        for key, title in (("status", "Worktree status"), ("committed", "Committed diff from base"),
+                           ("staged", "Staged diff"), ("unstaged", "Unstaged diff"),
+                           ("untracked", "Untracked paths")):
+            section = sections.get(key, {})
+            suffix = " · truncated" if section.get("truncated") else ""
+            content = section.get("error") or section.get("text") or "No changes."
+            pieces.append(f"<details data-detail='{text(prefix)}-git-{text(key)}'><summary>{text(title + suffix)}</summary><pre>{text(content)}</pre></details>")
+        for index, item in enumerate(trace["git"].get("untracked_files", [])):
+            suffix = " · truncated" if item.get("truncated") else ""
+            content = item.get("error") or item.get("note") or item.get("text") or "Empty file."
+            pieces.append(f"<details data-detail='{text(prefix)}-untracked-{index}'><summary>Untracked: {text(item.get('path', 'unknown') + suffix)}</summary>"
+                          f"<pre>{text(content)}</pre></details>")
+        git_html = (f"<details data-detail='{text(prefix)}-git'><summary>Git evidence · base {text(trace['git'].get('base', 'unknown'))}</summary>"
+                    + "".join(pieces) + "</details>")
+    return ("<p>Provider events and Git evidence may omit activity. Redaction is best effort; "
+            "trace can contain sensitive data.</p>" + notices + search + body + recovery_html + git_html)
+
+
+def render_run(run, handoff, *, live, incomplete=False, runtime=None):
     elapsed = f" · {run['finished'] - run['started']:.1f}s" if run["finished"] is not None else ""
     exit_code = f" · exit {run['exit_code']}" if run["exit_code"] is not None else ""
     configuration = " / ".join(run_labels(run, handoff))
@@ -118,10 +289,22 @@ def render_run(run, handoff, *, live, incomplete=False):
             f"<details data-detail='run-{run['id']}-events'><summary>Worker timeline</summary>"
             f"{event_list(reversed(events[:EVENT_LIMIT]))}{note}{all_events}</details>"
         )
+    trace = run.get("trace")
+    if trace is not None and runtime and runtime.get("phase") in ("starting", "running"):
+        heartbeat = runtime.get("last_heartbeat_at")
+        if type(heartbeat) in (int, float) and time() - heartbeat >= 30:
+            trace["status"].update(running=False, offline=True, last_heartbeat_at=heartbeat)
+    trace_link = (f"<p><a href='/worker-events?{urlencode({'run': run['id']})}'>Full detailed trace</a></p>"
+                  if live and trace is not None else "")
+    trace_prefix = f"run-{run['id']}"
+    detailed = (f"<details data-detail='run-{run['id']}-trace'><summary>Detailed worker trace</summary>"
+                f"{trace_evidence(trace, limit=40 if live else None, prefix=trace_prefix)}"
+                f"{trace_link}</details>"
+                if trace is not None else "")
     return (
         f"<p>{text(configuration)}</p>"
         f"<p>Process {text(run['phase'])}{elapsed}{exit_code}</p>"
-        f"<p>{text(metrics)}</p>{estimate}{capture}{timeline}"
+        f"<p>{text(metrics)}</p>{estimate}{capture}{timeline}{detailed}"
     )
 
 
@@ -254,6 +437,8 @@ def render_timeline(root, run_id, page):
     if len(events) > page_size:
         pages.append(f"<a href='?run={run_id}&amp;page={page + 1}'>Next</a>")
     body = event_list(events[:page_size]) if events else "<p>No events on this page.</p>"
+    trace = read_trace(root, run["ticket_id"], run["attempt"])
+    detailed = trace_evidence(trace) if trace else "<p>Detailed trace unavailable for this attempt.</p>"
     return (
         "<!doctype html><html lang='en'><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width, initial-scale=1'>"
@@ -265,9 +450,10 @@ def render_timeline(root, run_id, page):
         "a{color:#d4f36b;text-underline-offset:.2em}"
         "ol{padding:10px 16px 10px 40px;margin:0 0 16px;background:#171c1e;border:1px solid #323b3d;border-radius:7px}"
         "li{padding:7px 0;border-bottom:1px solid #323b3d;overflow-wrap:anywhere}li:last-child{border:0}"
+        "pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:30rem;overflow:auto}summary{cursor:pointer}"
         "time{color:#a1acad;font:500 12px ui-monospace,monospace}"
         "a:focus-visible{outline:2px solid #d4f36b;outline-offset:3px}</style>"
         f"<header><div><a href='/#attempt-{text(run['ticket_id'])}-{run['attempt']}'>← Back to {handoff}</a>"
-        f"<h1>Worker timeline</h1></div></header><main>{body}"
+        f"<h1>Worker timeline</h1></div></header><main><h2>Detailed trace</h2>{detailed}<h2>Summary events</h2>{body}"
         f"<nav aria-label='Timeline pages'>{' · '.join(pages)}</nav></main></html>"
     )

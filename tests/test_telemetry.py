@@ -1,12 +1,22 @@
 import json
+import os
 from pathlib import Path
+import re
+import select
+import signal
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
 
-from workflow_board import render_board, render_timeline
+from workflow_board import render_board, render_monitors, render_timeline
+from workflow_telemetry_view import trace_evidence
+from worker_health import process_start_marker
+from workflow_store import load_attempts
 
 
 CLI = Path(__file__).resolve().parents[1] / "bb"
@@ -49,7 +59,7 @@ class TelemetryTests(unittest.TestCase):
             connection.row_factory = sqlite3.Row
             return {row["ticket_id"]: (row, json.loads(row["usage"])) for row in connection.execute("SELECT * FROM runs")}
 
-    def test_parallel_monitors_use_real_handoff_verdict_and_keep_sensitive_payloads_out(self):
+    def test_parallel_monitors_show_detail_and_redact_known_secret_patterns(self):
         for ticket in ("T-1", "T-2"):
             self.assign(ticket)
         (self.root / "telemetry-prices.json").write_text(json.dumps({
@@ -62,8 +72,8 @@ class TelemetryTests(unittest.TestCase):
         codex = self.fixture_cli("codex", [
             {"type": "turn.started"},
             {"type": "item.completed", "item": {
-                "type": "command_execution", "command": "/bin/bash -lc 'npm test SECRET_FLAG'",
-                "exit_code": 1, "aggregated_output": "SECRET_OUTPUT",
+                "type": "command_execution", "command": "/bin/bash -lc 'npm test --verbose'",
+                "exit_code": 1, "aggregated_output": "token=SECRET_OUTPUT",
             }},
             {"type": "item.completed", "item": {
                 "type": "file_change", "status": "completed", "changes": [{"path": "workflow.py", "kind": "update"}],
@@ -74,10 +84,10 @@ class TelemetryTests(unittest.TestCase):
             {"type": "system", "subtype": "init", "model": "claude-example"},
             {"type": "assistant", "message": {"content": [
                 {"type": "tool_use", "name": "Edit", "id": "toolu_1", "input": {"file_path": "app.py"}},
-                {"type": "text", "text": "SECRET_TEXT"},
+                {"type": "thinking", "thinking": "SECRET_TEXT"},
             ]}},
             {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_1"}]}},
-            {"type": "result", "is_error": False, "total_cost_usd": 0.012, "result": "SECRET_REPLY",
+            {"type": "result", "is_error": False, "total_cost_usd": 0.012, "result": "Finished",
              "usage": {"input_tokens": 100, "cache_read_input_tokens": 500, "cache_creation_input_tokens": 200,
                        "output_tokens": 30}},
         ])
@@ -110,6 +120,8 @@ class TelemetryTests(unittest.TestCase):
             self.assertIn(expected, html)
         self.assertIn("Full timeline", html)
         self.assertIn("npm test · exit 1", timeline)
+        self.assertIn("npm test --verbose", timeline)
+        self.assertIn("[redacted]", timeline)
         self.assertNotIn("SECRET_", html + timeline)
 
     def test_antigravity_uses_latest_cumulative_result_and_marks_blocked(self):
@@ -136,6 +148,250 @@ class TelemetryTests(unittest.TestCase):
         self.assertIn("1 blocked", html)
         self.assertIn("git status", html)
         self.assertIn("partial", html)
+
+    def test_trace_preserves_unknown_events_and_git_evidence_after_worktree_removal(self):
+        self.assign("T-6")
+        worker = self.root / "agy"
+        worker.write_text(
+            f"#!{sys.executable}\n"
+            "import json, os, subprocess\n"
+            "from pathlib import Path\n"
+            "Path('committed.txt').write_text('committed\\n')\n"
+            "subprocess.run(['git','add','committed.txt'], check=True)\n"
+            "subprocess.run(['git','-c','user.name=Fixture','-c','user.email=fixture@example.invalid',"
+            "'commit','-qm','test'], check=True)\n"
+            "Path('committed.txt').write_text('unstaged\\n')\n"
+            "Path('staged.txt').write_text('staged sample\\n')\n"
+            "subprocess.run(['git','add','staged.txt'], check=True)\n"
+            "Path('new.txt').write_text('untracked sample\\n')\n"
+            "print(json.dumps({'event':'new_provider_event','payload':{'api_key':'secret-value'}}))\n"
+            "print(json.dumps({'event':'step_update','step_update':{'step_type':'tool','state':'DONE',"
+            "'tool_name':'write_file','tool_info':{'parameters':{'Path':'new.txt'}}}}))\n"
+            "print(json.dumps({'event':'result','result':{'status':'SUCCESS'}}))\n",
+            encoding="utf-8",
+        )
+        worker.chmod(0o700)
+        self.run_cli("monitor", "T-6", "1", "--", worker)
+        trace = self.root / ".telemetry/traces/T-6/H-1"
+        events = (trace / "events.jsonl").read_text()
+        self.assertIn("new_provider_event", events)
+        self.assertNotIn("secret-value", events)
+        git = json.loads((trace / "git.json").read_text())
+        self.assertIn("committed.txt", git["sections"]["committed"]["text"])
+        self.assertIn("unstaged", git["sections"]["unstaged"]["text"])
+        self.assertIn("staged sample", git["sections"]["staged"]["text"])
+        self.assertEqual(git["untracked_files"][0]["text"], "untracked sample\n")
+        worktree = self.root / ".worktrees/T-6/H-1"
+        self.run_cli_git("worktree", "remove", "--force", str(worktree))
+        board = render_board(self.root)
+        self.assertIn("untracked sample", board)
+        self.assertIn("write_file · new.txt", board)
+
+    def test_trace_reports_oversized_event_and_missing_terminal(self):
+        self.assign("T-7")
+        worker = self.fixture_cli("codex", [
+            {"type": "future_event", "payload": "x" * 40000},
+        ])
+        self.run_cli("monitor", "T-7", "1", "--", worker)
+        trace = self.root / ".telemetry/traces/T-7/H-1"
+        self.assertTrue(json.loads((trace / "status.json").read_text())["truncated"])
+        board = render_board(self.root)
+        self.assertIn("Trace was truncated", board)
+        self.assertIn("terminal event was not observed", board)
+
+    def test_recovered_events_are_deduplicated_when_the_prefix_matches(self):
+        first, second = {"type": "first"}, {"type": "second"}
+        html = trace_evidence({"events": [{"event": first, "received_at": 1}],
+                               "status": {}, "git": None,
+                               "recovery": {"events": [first, second]}})
+        self.assertIn("1 events match the original trace", html)
+        self.assertEqual(html.count("&quot;first&quot;"), 1)
+        self.assertEqual(html.count("&quot;second&quot;"), 1)
+
+    def test_monitor_crash_keeps_worker_output_and_recovers_without_relaunch(self):
+        self.assign("T-8")
+        worker = self.root / "codex"
+        marker, release, second = self.root / "worker-pid", self.root / "worker-release", self.root / "worker-second"
+        worker.write_text(
+            f"#!{sys.executable}\n"
+            "import json, os, sys, time\n"
+            "from pathlib import Path\n"
+            f"Path({str(marker)!r}).write_text(str(os.getpid()))\n"
+            "print(json.dumps({'type':'turn.started'}), flush=True)\n"
+            f"while not Path({str(release)!r}).exists(): time.sleep(0.05)\n"
+            "print(json.dumps({'type':'item.completed','item':{'type':'command_execution',"
+            "'command':'after-crash','exit_code':0}}), flush=True)\n"
+            "print('plain diagnostic', flush=True)\n"
+            "print('token=PRIVATE_TOKEN', file=sys.stderr, flush=True)\n"
+            f"while not Path({str(second)!r}).exists(): time.sleep(0.05)\n"
+            "print(json.dumps({'type':'turn.completed'}), flush=True)\n"
+            "time.sleep(1)\n", encoding="utf-8")
+        worker.chmod(0o700)
+        with subprocess.Popen(self.command("monitor", "T-8", "1", "--", worker),
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as monitor:
+            deadline = time.monotonic() + 5
+            while not marker.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(marker.exists())
+            pid = int(marker.read_text())
+            worker_marker = process_start_marker(pid)
+            try:
+                monitor.kill()
+                monitor.wait(timeout=5)
+                release.touch()
+                stream = self.root / ".telemetry/streams/T-8/H-1/stdout.log"
+                deadline = time.monotonic() + 5
+                while "after-crash" not in stream.read_text() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertIn("after-crash", stream.read_text())
+                stderr_stream = stream.with_name("stderr.log")
+                while "PRIVATE_TOKEN" not in stderr_stream.read_text() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertIn("PRIVATE_TOKEN", stderr_stream.read_text())
+                runtime_path = self.root / "handoffs/T-8/H-1.runtime.json"
+                runtime = json.loads(runtime_path.read_text())
+                runtime["last_heartbeat_at"] = time.time() - 40
+                runtime_path.write_text(json.dumps(runtime))
+                self.run_cli("recover-trace", "T-8", "1")
+                monitors = render_monitors(self.root, {"T-8": load_attempts(self.root, "T-8")}, "test-token")
+                self.assertIn("Monitor offline · Worker status unknown", monitors)
+                self.assertIn("Recover available trace", monitors)
+                recovery = json.loads((self.root / ".telemetry/traces/T-8/H-1/recovery.json").read_text())
+                self.assertEqual(recovery["worker_status"], "unknown")
+                self.assertEqual(recovery["unparsed_lines"], 1)
+                span = recovery["uncertain_ranges"][0]
+                self.assertEqual(stream.read_bytes()[span["start"]:span["end"]], b"plain diagnostic\n")
+                self.assertIn("[redacted]", recovery["stderr_text"])
+                self.assertNotIn("PRIVATE_TOKEN", recovery["stderr_text"])
+                self.assertEqual(sum(event.get("type") == "item.completed" for event in recovery["events"]), 1)
+                self.run_cli("recover-trace", "T-8", "1")
+                again = json.loads((self.root / ".telemetry/traces/T-8/H-1/recovery.json").read_text())
+                self.assertEqual(len(recovery["events"]), len(again["events"]))
+                self.assertEqual(recovery["detected_at"], again["detected_at"])
+                self.assertGreaterEqual(again["updated_at"], recovery["updated_at"])
+                follower = subprocess.Popen(self.command("recover-trace", "T-8", "1", "--follow"),
+                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                try:
+                    follow_file = self.root / ".telemetry/traces/T-8/H-1/follow.json"
+                    deadline = time.monotonic() + 5
+                    while not follow_file.exists() and time.monotonic() < deadline:
+                        time.sleep(0.05)
+                    self.assertTrue(follow_file.exists())
+                    monitors = render_monitors(self.root, {"T-8": load_attempts(self.root, "T-8")}, "test-token")
+                    self.assertIn("Recovery monitor active · Worker status unknown", monitors)
+                    second.touch()
+                    deadline = time.monotonic() + 8
+                    while time.monotonic() < deadline:
+                        again = json.loads((self.root / ".telemetry/traces/T-8/H-1/recovery.json").read_text())
+                        if any(event.get("type") == "turn.completed" for event in again["events"]):
+                            break
+                        time.sleep(0.1)
+                    self.assertTrue(any(event.get("type") == "turn.completed" for event in again["events"]))
+                    self.assertIsNone(again["exit_code"])
+                finally:
+                    if follower.poll() is None:
+                        follower.terminate()
+                    follower.wait(timeout=5)
+            finally:
+                if worker_marker and process_start_marker(pid) == worker_marker:
+                    try:
+                        os.kill(pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
+
+    def test_live_board_recovery_action_exposes_saved_events_without_a_telemetry_database(self):
+        self.assign("T-9")
+        handoff = self.root / "handoffs/T-9/H-1.md"
+        handoff.with_suffix(".runtime.json").write_text(json.dumps({
+            "phase": "running", "monitor_id": "a" * 32, "started_at": time.time() - 60,
+            "last_heartbeat_at": time.time() - 40, "last_output_at": None,
+        }))
+        handoff.with_suffix(".result.runtime.json").write_text(json.dumps({"result": "PASS", "summary": "Staged result"}))
+        stream = self.root / ".telemetry/streams/T-9/H-1/stdout.log"
+        stream.parent.mkdir(parents=True)
+        stream.write_text(json.dumps({"type": "example", "message": "saved-event"}) + "\n")
+        with subprocess.Popen(self.command("serve", "--port", "0"), stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, text=True) as server:
+            try:
+                self.assertTrue(select.select([server.stdout], [], [], 5)[0])
+                url = server.stdout.readline().strip().split()[-1]
+                board = urlopen(url, timeout=5).read().decode()
+                token = re.search(r"name='token' value='([^']+)'", board)[1]
+                request = Request(url + "/worker-monitors/recover", data=urlencode({
+                    "token": token, "ticket": "T-9", "attempt": "1",
+                }).encode())
+                with urlopen(request, timeout=5) as response:
+                    self.assertEqual(response.status, 202)
+                board = urlopen(url, timeout=5).read().decode()
+                self.assertIn("saved-event", board)
+                self.assertIn("Recovered stdout", board)
+                self.assertIn("Worker report staged · not applied", board)
+                self.assertIn("Staged result", board)
+            finally:
+                server.terminate()
+                server.wait(timeout=5)
+
+    def test_live_board_automatically_follows_offline_worker_stream(self):
+        self.assign("T-10")
+        with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"]) as worker:
+            server = None
+            follow_marker = None
+            try:
+                marker = process_start_marker(worker.pid)
+                self.assertTrue(marker)
+                handoff = self.root / "handoffs/T-10/H-1.md"
+                handoff.with_suffix(".runtime.json").write_text(json.dumps({
+                    "phase": "running", "monitor_id": "b" * 32, "started_at": time.time() - 60,
+                    "last_heartbeat_at": time.time() - 40, "last_output_at": None,
+                    "worker_pid": worker.pid, "worker_start_marker": marker,
+                }))
+                trace = self.root / ".telemetry/traces/T-10/H-1"
+                trace.mkdir(parents=True)
+                (trace / "events.jsonl").write_text("")
+                stream = self.root / ".telemetry/streams/T-10/H-1/stdout.log"
+                stream.parent.mkdir(parents=True)
+                stream.write_text(json.dumps({"type": "before"}) + "\n")
+                server = subprocess.Popen(self.command("serve", "--port", "0"), stdout=subprocess.PIPE,
+                                          stderr=subprocess.DEVNULL, text=True)
+                self.assertTrue(select.select([server.stdout], [], [], 5)[0])
+                server.stdout.readline()
+                deadline = time.monotonic() + 12
+                while not (trace / "follow.json").exists() and time.monotonic() < deadline:
+                    time.sleep(0.1)
+                self.assertTrue((trace / "follow.json").exists())
+                follow = json.loads((trace / "follow.json").read_text())
+                self.assertEqual(follow["phase"], "following")
+                follow_marker = process_start_marker(follow["monitor_pid"])
+                with stream.open("a") as output:
+                    output.write(json.dumps({"type": "after"}) + "\n")
+                while time.monotonic() < deadline:
+                    recovery = json.loads((trace / "recovery.json").read_text())
+                    if any(event.get("type") == "after" for event in recovery["events"]):
+                        break
+                    time.sleep(0.1)
+                self.assertTrue(any(event.get("type") == "after" for event in recovery["events"]))
+                self.assertIsNone(worker.poll())
+            finally:
+                worker.terminate()
+                worker.wait(timeout=5)
+                follow_file = self.root / ".telemetry/traces/T-10/H-1/follow.json"
+                if follow_file.exists():
+                    deadline = time.monotonic() + 6
+                    while time.monotonic() < deadline:
+                        follow = json.loads(follow_file.read_text())
+                        if follow.get("phase") != "following":
+                            break
+                        time.sleep(0.1)
+                    if (follow.get("phase") == "following" and follow_marker
+                            and process_start_marker(follow["monitor_pid"]) == follow_marker):
+                        try:
+                            os.kill(follow["monitor_pid"], signal.SIGTERM)
+                        except ProcessLookupError:
+                            pass
+                if server:
+                    server.terminate()
+                    server.wait(timeout=5)
+                    server.stdout.close()
 
     def test_run_assigns_monitors_and_tracks_retry_without_manual_attempt_number(self):
         self.run_cli("new", "T-4", "--title", "Test", "--description", "Example",

@@ -13,6 +13,7 @@ Usage: bb COMMAND [OPTIONS]
   report RESULT [OPTIONS]                Submit the current worker's result.
   result TICKET ATTEMPT RESULT [OPTIONS]  Record PASS, FAIL, or BLOCKED.
   monitor TICKET ATTEMPT -- COMMAND       Run and monitor a headless worker.
+  recover-trace TICKET ATTEMPT           Recover available output without restarting a worker.
   models [OPTIONS]                        Sync the CLI model catalog.
   serve [--port PORT]                     Open the local board server.
 

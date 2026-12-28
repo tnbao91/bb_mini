@@ -4,11 +4,10 @@ from datetime import datetime
 import json
 import os
 import re
-from selectors import DefaultSelector, EVENT_READ
 import signal
 import subprocess
 import sys
-from time import monotonic, time
+from time import monotonic, sleep, time
 from uuid import uuid4
 
 from workflow_store import atomic_write
@@ -48,6 +47,8 @@ def new_runtime():
     return {
         "phase": "starting",
         "monitor_id": uuid4().hex,
+        "monitor_pid": os.getpid(),
+        "monitor_start_marker": process_start_marker(os.getpid()),
         "started_at": now,
         "last_heartbeat_at": now,
         "last_output_at": None,
@@ -55,6 +56,16 @@ def new_runtime():
         "exit_code": None,
         "finished_at": None,
     }
+
+
+def process_start_marker(pid):
+    """Return the OS-reported process start marker, or None if unavailable."""
+    try:
+        result = subprocess.run(["ps", "-p", str(pid), "-o", "lstart="], capture_output=True,
+                                text=True, timeout=3, check=False)
+        return result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else None
+    except (OSError, subprocess.SubprocessError):
+        return None
 
 
 def worktree_setup_failed(runtime):
@@ -151,65 +162,73 @@ def worker_event(event, marked_error):
     return None
 
 
-def read_output(process, command_state, publish, recorder, check_stop):
-    with DefaultSelector() as selector:
-        selector.register(process.stdout, EVENT_READ, sys.stdout.buffer)
-        selector.register(process.stderr, EVENT_READ, sys.stderr.buffer)
-        pending = {process.stdout: b"", process.stderr: b""}
-        finished_at = None
-        next_publish = monotonic() + HEARTBEAT_SECONDS
-        while selector.get_map() or process.poll() is None:
-            check_stop()
-            if process.poll() is not None:
-                # A detached child may keep a pipe open after the monitored process exits.
-                finished_at = monotonic() if finished_at is None else finished_at
-                if monotonic() - finished_at >= 1:
-                    break
-            dirty = False
-            for key, _ in selector.select(timeout=0.25):
-                chunk = os.read(key.fd, 65536)
-                if chunk:
-                    if key.data is not None:
-                        try:
-                            key.data.write(chunk)
-                            key.data.flush()
-                        except BrokenPipeError:
-                            selector.modify(key.fileobj, EVENT_READ, None)
-                    command_state["last_output_at"] = time()
-                    lines = chunk.split(b"\n")
-                else:
-                    selector.unregister(key.fileobj)
-                    lines = [b"", b""]
-                stream = key.fileobj
-                for part in lines[:-1]:
-                    previous = pending[stream]
-                    if previous is not None and len(previous) + len(part) <= MAX_EVENT_BYTES:
-                        event, marked_error = decode_worker_event((previous + part).strip())
-                        if event is not None:
-                            issue = worker_event(event, marked_error)
-                            if issue:
-                                command_state["issue"] = None if issue == "clear" else issue
-                                dirty = True
-                            if recorder is not None:
-                                if stream is process.stdout:
-                                    recorder.observe(event)
-                                if issue and issue != "clear":
-                                    recorder.log("Worker reported an issue", issue)
-                    elif recorder is not None and recorder.cli and stream is process.stdout:
+def read_files(process, streams, command_state, publish, recorder, check_stop):
+    """Tail regular files owned by the worker; they survive a monitor crash."""
+    next_publish = monotonic() + HEARTBEAT_SECONDS
+    finished_at = None
+    pending = {name: b"" for name in streams}
+    discarded = {name: False for name in streams}
+
+    def consume(name, data):
+        event, marked_error = decode_worker_event(data.strip())
+        if event is None:
+            return
+        issue = worker_event(event, marked_error)
+        if issue:
+            command_state["issue"] = None if issue == "clear" else issue
+        if recorder is not None:
+            if name == "stdout":
+                recorder.observe(event)
+            if issue and issue != "clear":
+                recorder.log("Worker reported an issue", issue)
+
+    while True:
+        check_stop()
+        changed = False
+        for name, (source, sink) in streams.items():
+            chunk = source.read(65536)
+            if not chunk:
+                continue
+            changed = True
+            if sink is not None:
+                try:
+                    sink.write(chunk)
+                    sink.flush()
+                except BrokenPipeError:
+                    streams[name] = (source, None)
+            command_state["last_output_at"] = time()
+            for part in chunk.splitlines(keepends=True):
+                complete = part.endswith(b"\n")
+                if not discarded[name]:
+                    if len(pending[name]) + len(part) <= MAX_EVENT_BYTES:
+                        pending[name] += part
+                    else:
+                        pending[name] = b""
+                        discarded[name] = True
                         command_state["telemetry_truncated"] = True
-                    pending[stream] = b""
-                previous = pending[stream]
-                tail = lines[-1]
-                pending[stream] = (
-                    previous + tail
-                    if previous is not None and len(previous) + len(tail) <= MAX_EVENT_BYTES
-                    else None
-                )
-                if pending[stream] is None and recorder is not None and recorder.cli and stream is process.stdout:
+                if complete:
+                    if not discarded[name]:
+                        consume(name, pending[name])
+                    pending[name] = b""
+                    discarded[name] = False
+            command_state[name + "_read_offset"] = source.tell() - len(pending[name])
+        if monotonic() >= next_publish or (recorder is not None and len(recorder.events) >= 64):
+            publish()
+            next_publish = monotonic() + HEARTBEAT_SECONDS
+        if process.poll() is not None:
+            finished_at = monotonic() if finished_at is None else finished_at
+        if finished_at is not None and (not changed or monotonic() - finished_at >= 1):
+            if changed:
+                command_state["telemetry_truncated"] = True
+            for name in streams:
+                if pending[name] and not discarded[name]:
+                    consume(name, pending[name])
+                    command_state[name + "_read_offset"] = streams[name][0].tell()
+                if discarded[name]:
                     command_state["telemetry_truncated"] = True
-            if dirty or monotonic() >= next_publish or (recorder is not None and len(recorder.events) >= 64):
-                publish()
-                next_publish = monotonic() + HEARTBEAT_SECONDS
+            return
+        if not changed:
+            sleep(min(0.1, max(0, next_publish - monotonic())))
 
 
 def monitor_command(argv, state, save, *, lock_fd, recorder=None, env=None, handoff=None, cwd=None):
@@ -253,15 +272,28 @@ def monitor_command(argv, state, save, *, lock_fd, recorder=None, env=None, hand
         signum: signal.signal(signum, forward_signal) for signum in (signal.SIGINT, signal.SIGTERM)
     }
     try:
-        with subprocess.Popen(
-            argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
-            pass_fds=(lock_fd,), env=env, cwd=cwd,
-        ) as process:
+        directory = handoff.parents[2] / ".telemetry" / "streams" / handoff.parent.name / handoff.stem
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        stdout_path, stderr_path = (directory / f"{name}.log" for name in ("stdout", "stderr"))
+        stdout_fd = os.open(stdout_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_APPEND, 0o600)
+        try:
+            stderr_fd = os.open(stderr_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_APPEND, 0o600)
+        except BaseException:
+            os.close(stdout_fd)
+            raise
+        with os.fdopen(stdout_fd, "wb") as out, os.fdopen(stderr_fd, "wb") as err, \
+             stdout_path.open("rb") as out_reader, stderr_path.open("rb") as err_reader, \
+             subprocess.Popen(argv, stdout=out, stderr=err, start_new_session=True,
+                              pass_fds=(lock_fd,), env=env, cwd=cwd) as process:
+            state.update(worker_pid=process.pid, stream_stdout=str(stdout_path), stream_stderr=str(stderr_path),
+                         worker_start_marker=process_start_marker(process.pid),
+                         stdout_read_offset=0, stderr_read_offset=0)
             if interrupted_by is not None:
                 forward_signal(interrupted_by, None)
             state["phase"] = "running"
             publish()
-            read_output(process, state, publish, recorder, check_stop)
+            read_files(process, {"stdout": (out_reader, sys.stdout.buffer), "stderr": (err_reader, sys.stderr.buffer)},
+                       state, publish, recorder, check_stop)
             status = process.wait()
     except OSError:
         if process is None:

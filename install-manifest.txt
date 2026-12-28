@@ -12,6 +12,7 @@ install-manifest.txt
 sync_models.py
 worker_health.py
 worker_telemetry.py
+worker_trace.py
 workflow.py
 workflow_board.py
 workflow_github.py
