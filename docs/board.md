@@ -8,7 +8,11 @@ Run the live board from the root of an installed project:
 
 Open [http://127.0.0.1:8765](http://127.0.0.1:8765). To use another port, run `./.bb/bb serve --port 8766`. From the bb_mini source checkout, use `./bb serve`.
 
+On the live Board, use **Create ticket** to enter its title, description, acceptance criteria and optional verification and classification; its ID is assigned automatically. To run it, add it to **Ticket queue** under **Worker monitors**, choose the worker configuration and select **Run ticket** when it is the only entry. Creating a ticket does not start a worker.
+
 Use **Tickets** to search by ID, title, or worker and filter by status or ticket type. Select **Awaiting review** or **Blocked** in the summary to filter the tickets by that status. Switch between **Board** and **List** at any time. Narrow screens start in **List**.
+
+On the live Board, open a ticket and select **Edit ticket** to change its title and Markdown record. The Board records the update time and rejects a save if the ticket changed since the form was loaded.
 
 Open a ticket to see its newest handoff, verdict, checks, evidence, and ticket record in the side panel. Monitored attempts include process status, usage, cost when available, and recent worker events. The live Board links to the full timeline. Ticket totals include failed and blocked attempts and show telemetry coverage. Links from **Worker monitors** and **Performance** open the matching handoff.
 
@@ -44,7 +48,7 @@ Use **Stop worker** and confirm to stop the selected worker process and close it
 
 ### Ticket queue
 
-On the live Board, open **Worker monitors** and add tickets to **Ticket queue**. Set the order with **Move up** and **Move down**. Set the provider, worker name and optional catalog model and effort for the queue; each ticket can override its provider, model and effort. Blank model and effort use the CLI defaults. Sync options with `bb models` before selecting them. The queue checks dependency order and catalog selections on the server. It uses the provider CLI on the Board server's PATH and the provider's full-permission flag. Use `bb monitor` directly when an existing handoff has incompatible settings or needs a narrower permission mode.
+On the live Board, open **Worker monitors** and add tickets to **Ticket queue**. Set the order with **Move up** and **Move down**. Set the provider and optional catalog model and effort for the queue; worker names are generated from each ticket ID and attempt. Use **Sync models for selected provider** to refresh the catalog; each ticket can override its provider, model and effort. Blank model and effort use the CLI defaults. Sync options with `bb models` before selecting them. The queue checks dependency order and catalog selections on the server. It uses the provider CLI on the Board server's PATH and the provider's full-permission flag. Use `bb monitor` directly when an existing handoff has incompatible settings or needs a narrower permission mode.
 
 Model suggestions follow the selected provider and effort suggestions follow the selected model. Changing a provider clears that form's model and effort selections; choose them again before saving. Catalog validation remains on the server.
 

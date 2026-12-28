@@ -2,6 +2,7 @@
 
 from datetime import date, datetime, timezone
 from html import escape
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -11,7 +12,7 @@ import sqlite3
 import stat
 import subprocess
 from time import time
-from threading import Event, Thread
+from threading import Event, Thread, Lock
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from worker_health import (
@@ -22,7 +23,7 @@ from worker_trace import recover_trace, redact, trace_dir
 from workflow_evidence import PREFIX, local_evidence, open_evidence
 from workflow_store import (
     ROOT, STATES, WorkflowError, atomic_write, attempt_path, load_attempts, load_ticket, monitor_lock, pending_dependencies,
-    ticket_id, ticket_paths, ticket_state, timestamp,
+    ticket_id, ticket_path, ticket_paths, ticket_state, timestamp, write_lock, write_record,
 )
 from workflow_telemetry_view import (
     evidence_link, load_telemetry, read_trace, render_comparison, render_run, render_ticket_totals, render_timeline, trace_evidence,
@@ -130,8 +131,8 @@ def render_queue_status(queue, token):
                     f"<input type='hidden' name='token' value='{html_text(token)}'><input type='hidden' name='revision' value='{revision}'>"
                     f"<input type='hidden' name='ticket' value='{html_text(identifier)}'>"
                     f"<select name='provider' data-catalog-provider aria-label='Provider for {html_text(identifier)}'>{options}</select>"
-                    f"<input name='model' data-catalog-model aria-label='Model for {html_text(identifier)}' list='queue-models' placeholder='Default model' value='{html_text(config.get('model') or '')}'>"
-                    f"<input name='effort' data-catalog-effort aria-label='Effort for {html_text(identifier)}' list='queue-efforts' placeholder='Default effort' value='{html_text(config.get('effort') or '')}'>"
+                    f"<select name='model' data-catalog-model data-selected='{html_text(config.get('model') or '')}' aria-label='Model for {html_text(identifier)}'></select>"
+                    f"<select name='effort' data-catalog-effort data-selected='{html_text(config.get('effort') or '')}' aria-label='Effort for {html_text(identifier)}'></select>"
                     "<button name='action' value='configure'>Save</button><button name='action' value='up'>Move up</button>"
                     "<button name='action' value='down'>Move down</button><button name='action' value='remove'>Remove</button></form>")
         rows.append(
@@ -197,7 +198,7 @@ def render_queue(queue, token, tickets):
     return (
         f"<section id='worker-queue' aria-labelledby='queue-heading' data-catalog='{html_text(json.dumps(catalog_options, ensure_ascii=False))}'>"
         "<h3 id='queue-heading'>Ticket queue</h3>"
-        "<datalist id='queue-models'></datalist><datalist id='queue-efforts'></datalist>"
+        "<button type='button' id='sync-models'>Sync models for selected provider</button>"
         "<div id='queue-state'>" + render_queue_status(queue, token) + "</div>"
         "<form id='queue-draft' action='/worker-queue/start' method='post'>"
         f"<input type='hidden' name='token' value='{html_text(token)}'>"
@@ -209,9 +210,9 @@ def render_queue(queue, token, tickets):
         "<p class='panel-note'>Defaults apply to tickets without overrides. Model and effort suggestions follow the selected provider.</p>"
         "<div class='worker-filters'>"
         f"<label>Provider <select name='provider' data-catalog-provider>{providers}</select></label>"
-        "<label>Model <input name='model' data-catalog-model list='queue-models' placeholder='CLI default'></label>"
-        "<label>Effort <input name='effort' data-catalog-effort list='queue-efforts' placeholder='CLI default'></label>"
-        "<label>Worker <input name='worker' required maxlength='100'></label>"
+        "<label>Model <select name='model' data-catalog-model><option value=''>CLI default</option></select></label>"
+        "<label>Effort <select name='effort' data-catalog-effort><option value=''>CLI default</option></select></label>"
+        "<input type='hidden' name='worker' value='__auto__'><p>Worker name is generated from the ticket ID and attempt.</p>"
         "<button type='submit' id='queue-start' disabled>Start queue</button></div></form>"
         "<p id='queue-message' class='panel-note' role='status'></p></section>"
     )
@@ -289,7 +290,12 @@ def render_monitors(root, attempts, control_token=None):
     )
 
 
-def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False):
+def ticket_revision(ticket, body):
+    payload = json.dumps([ticket, body], ensure_ascii=False, sort_keys=True).encode("utf-8")
+    return sha256(payload).hexdigest()
+
+
+def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False, control_token=None):
     identifier = html_text(ticket["id"])
     created, updated, completed = ticket_times(ticket, attempts)
     updated_sort = str(int(updated.timestamp() * 1000)) if updated else ""
@@ -380,6 +386,32 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False):
     )
     tone = STATE_STYLES[state]
     title = html_text(ticket["title"])
+    edit_form = ""
+    if live and control_token:
+        def edit_select(key, values):
+            current = ticket.get(key) or ""
+            choices = list(values)
+            if current and current not in choices:
+                choices.append(current)
+            options = "<option value=''>Not specified</option>" + "".join(
+                f"<option value='{html_text(value)}'{' selected' if value == current else ''}>{html_text(value)}</option>"
+                for value in choices
+            )
+            return f"<label>{key.title()} <select name='{key}'>{options}</select></label>"
+
+        edit_form = (
+            f"<details class='ticket-edit'><summary>Edit ticket</summary><form action='/tickets/edit' method='post' class='ticket-edit-form'>"
+            f"<input type='hidden' name='token' value='{html_text(control_token)}'>"
+            f"<input type='hidden' name='ticket' value='{identifier}'>"
+            f"<input type='hidden' name='revision' value='{ticket_revision(ticket, body)}'>"
+            f"<label>Title <input name='title' required value='{title}'></label>"
+            + edit_select("type", ("feature", "bug", "refactor", "test", "documentation", "maintenance", "research"))
+            + edit_select("domain", ("frontend", "backend", "full-stack", "infrastructure", "data", "general"))
+            + edit_select("difficulty", ("easy", "medium", "hard"))
+            + f"<label>Ticket record (Markdown) <textarea name='body' rows='16' required>{html_text(body)}</textarea></label>"
+            "<p class='panel-note'>Edit the record including its description, acceptance criteria and verification plan.</p>"
+            "<button type='submit'>Save ticket</button><p class='ticket-edit-message' role='status'></p></form></details>"
+        )
     return state, (
         f"<article class='ticket-card {tone}' data-ticket='{identifier}' data-state='{tone}' "
         f"data-type='{html_text(ticket_label(ticket, 'type'))}' data-updated='{updated_sort}' "
@@ -392,7 +424,7 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False):
         f"aria-label='Open {identifier}'>↗</a></div></div>"
         f"<details class='ticket-record' id='ticket-{identifier}' data-detail='{identifier}-ticket'>"
         f"<summary>Ticket details</summary><div class='ticket-content'>"
-        f"<div class='ticket-overview'><p>Created: {time_html(created)}</p><p>Last recorded update: {time_html(updated)}</p><p>Completed: {time_html(completed)}</p>{merge_html}{render_ticket_totals(ticket_runs, attempts)}"
+        f"{edit_form}<div class='ticket-overview'><p>Created: {time_html(created)}</p><p>Last recorded update: {time_html(updated)}</p><p>Completed: {time_html(completed)}</p>{merge_html}{render_ticket_totals(ticket_runs, attempts)}"
         f"<details data-detail='{identifier}-description'><summary>Ticket record</summary>"
         f"<pre>{syntax_text(body.strip(), 'markdown')}</pre></details></div>"
         f"<h3 class='detail-heading'>Handoffs</h3><div class='history'>{history_html}</div>"
@@ -426,7 +458,7 @@ def render_board(root, *, live=False, since=None, until=None, control_token=None
     for identifier, handoffs in attempts.items():
         ticket, body = records[identifier]
         try:
-            state, card = render_ticket(root, ticket, body, handoffs, tickets, runs, live=live)
+            state, card = render_ticket(root, ticket, body, handoffs, tickets, runs, live=live, control_token=control_token)
         except (OSError, WorkflowError, KeyError, TypeError, ValueError):
             skipped.append(identifier)
             continue
@@ -483,6 +515,18 @@ def render_board(root, *, live=False, since=None, until=None, control_token=None
         "COMPARISON": comparison,
         "MONITORS": render_monitors(root, attempts, control_token),
         "QUEUE": render_queue(queue, control_token, tickets),
+        "CREATE_TICKET": (f"<details class='surface'><summary>Create ticket</summary><form id='create-ticket' action='/tickets/create' method='post' class='worker-filters'>"
+            f"<input type='hidden' name='token' value='{html_text(control_token)}'>"
+            "<p>Ticket ID is assigned automatically.</p>"
+            "<label>Title <input name='title' required></label>"
+            "<label>Description <textarea name='description' required></textarea></label>"
+            "<label>Acceptance criteria <textarea name='acceptance' required></textarea></label>"
+            "<label>Verification plan <textarea name='check'></textarea></label>"
+            "<label>Type <select name='type'><option value=''>Not specified</option><option>feature</option><option>bug</option><option>refactor</option><option>test</option><option>documentation</option><option>maintenance</option><option>research</option></select></label>"
+            "<label>Domain <select name='domain'><option value=''>Not specified</option>"
+            "<option>frontend</option><option>backend</option><option>full-stack</option><option>infrastructure</option><option>data</option><option>general</option></select></label>"
+            "<label>Difficulty <select name='difficulty'><option value=''>Not specified</option><option>easy</option><option>medium</option><option>hard</option></select></label>"
+            "<button type='submit'>Create ticket</button><p id='create-message' role='status'></p></form></details>" if live and control_token else ""),
         "COLUMNS": "".join(columns),
     }
     return re.sub(r"\{\{([A-Z_]+)\}\}", lambda match: values[match[1]], template).replace("<pre>", "<pre tabindex='0'>")
@@ -492,6 +536,7 @@ def serve_board(root, port):
     control_token = token_urlsafe(32)
     queue = BoardQueue(root)
     recovery_closed = Event()
+    ticket_creation_lock = Lock()
 
     def recover_offline_monitors():
         attempted = set()
@@ -627,18 +672,75 @@ def serve_board(root, port):
                 return
             queue_request = self.path in ("/worker-queue/start", "/worker-queue/resolve", "/worker-queue/merge",
                                           "/worker-queue/control", "/worker-queue/edit")
-            if self.path not in ("/worker-monitors/stop", "/worker-monitors/recover") and not queue_request:
+            if self.path not in ("/worker-monitors/stop", "/worker-monitors/recover") and not queue_request and self.path not in ("/tickets/create", "/tickets/edit", "/models/sync"):
                 self.send_error(404)
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                limit = 65536 if queue_request else 4096
+                limit = 65536 if queue_request or self.path in ("/tickets/create", "/tickets/edit", "/models/sync") else 4096
                 if not 0 < length <= limit or self.headers.get_content_type() != "application/x-www-form-urlencoded":
                     raise ValueError
-                fields = parse_qs(self.rfile.read(length).decode("ascii"), max_num_fields=512 if queue_request else 4)
+                fields = parse_qs(self.rfile.read(length).decode("ascii"), max_num_fields=512 if queue_request or self.path in ("/tickets/create", "/tickets/edit", "/models/sync") else 4)
                 token = fields["token"][0].encode("ascii")
                 if not compare_digest(token, control_token.encode("ascii")):
                     self.send_error(403)
+                    return
+                if self.path == "/tickets/edit":
+                    identifier = ticket_id(fields["ticket"][0])
+                    title, body = fields["title"][0].strip(), fields["body"][0].strip()
+                    revision = fields["revision"][0]
+                    if not title or not body or "\n" in title or "\r" in title:
+                        raise ValueError
+                    with write_lock(root):
+                        ticket, old_body = load_ticket(root, identifier)
+                        if not compare_digest(ticket_revision(ticket, old_body), revision):
+                            raise WorkflowError("Ticket changed since you opened it. Reload and review the latest version before saving.")
+                        old_heading = "# " + ticket["title"]
+                        if title != ticket["title"] and body.split("\n", 1)[0] == old_heading:
+                            body = "# " + title + body[len(old_heading):]
+                        ticket["title"] = title
+                        for key in ("type", "domain", "difficulty"):
+                            value = fields.get(key, [""])[0].strip()
+                            if value:
+                                if len(value) > 100 or not value.isprintable():
+                                    raise ValueError
+                                ticket[key] = value
+                            else:
+                                ticket.pop(key, None)
+                        ticket["updated_at"] = timestamp()
+                        write_record(ticket_path(root, identifier), ticket, body)
+                    self.send_content("Ticket saved.", 200, "text/plain")
+                    return
+                if self.path == "/models/sync":
+                    provider = fields["provider"][0]
+                    if provider not in PROVIDERS:
+                        raise ValueError
+                    try:
+                        result = subprocess.run([str(ROOT / "bb"), "models", "--provider", provider,
+                                                 "--output", str(root / "provider_models.json")],
+                                                capture_output=True, text=True, timeout=90)
+                    except subprocess.TimeoutExpired:
+                        self.send_content("Model sync timed out.", 504, "text/plain")
+                        return
+                    self.send_content((result.stdout + result.stderr).strip() or "Model sync finished.",
+                                      200 if result.returncode == 0 else 409, "text/plain")
+                    return
+                if self.path == "/tickets/create":
+                    command = [str(ROOT / "bb"), "--root", str(root), "new"]
+                    for key in ("title", "description", "acceptance", "check", "type", "domain", "difficulty"):
+                        value = fields.get(key, [""])[0].strip()
+                        if key in ("title", "description", "acceptance") and not value:
+                            raise ValueError
+                        if value:
+                            command.extend(["--" + key, value])
+                    with ticket_creation_lock:
+                        numbers = [int(path.stem[2:]) for path in ticket_paths(root)
+                                   if re.fullmatch(r"T-[1-9][0-9]*", path.stem)]
+                        identifier = f"T-{max(numbers, default=0) + 1}"
+                        command.insert(4, identifier)
+                        result = subprocess.run(command, capture_output=True, text=True, timeout=15)
+                    self.send_content((result.stdout if result.returncode == 0 else result.stderr) or "Could not create ticket.",
+                                      201 if result.returncode == 0 else 409, "text/plain")
                     return
                 if queue_request:
                     self.update_queue(fields)

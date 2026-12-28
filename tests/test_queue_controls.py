@@ -166,7 +166,7 @@ class RunningQueueTests(unittest.TestCase):
                 queue = BoardQueue(root)
                 try:
                     with patch.dict(os.environ, {"PATH": str(binary) + os.pathsep + os.environ.get("PATH", "")}):
-                        queue.start(provider, "worker", ["T-1"], model=model, effort="high")
+                        queue.start(provider, "__auto__", ["T-1"], model=model, effort="high")
                         queue.thread.join(timeout=10)
                         self.assertFalse(queue.thread.is_alive())
                     args = json.loads(args_file.read_text())
@@ -178,6 +178,7 @@ class RunningQueueTests(unittest.TestCase):
                         self.assertIn("Read the guide", args[args.index("-p") + 1])
                     handoff = json.loads((root / "handoffs/T-1/H-1.md").read_text().splitlines()[1])
                     self.assertEqual((handoff["provider"], handoff["model"], handoff["effort"]), (provider, model, "high"))
+                    self.assertEqual(handoff["worker"], "worker-t-1-h1")
                 finally:
                     queue.close()
 

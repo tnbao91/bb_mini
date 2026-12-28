@@ -492,6 +492,8 @@ class BoardQueue:
         if waiting:
             raise WorkflowError(f"Waiting for merged dependencies: {', '.join(waiting)}.")
 
+        worker_name = (f"worker-{identifier.lower()}-h{latest['attempt'] if latest and latest['result'] is None else (latest['attempt'] + 1 if latest else 1)}"
+                       if self.worker == "__auto__" else self.worker)
         provider = item.provider or self.provider
         catalog_entry = self.validate_config(provider, item.model, item.effort)
         _, executable, flags = PROVIDERS[provider]
@@ -542,7 +544,7 @@ class BoardQueue:
                     "This handoff already has a monitor record. If the worker has exited without a verdict, "
                     "review its evidence and use bb result before retrying."
                 )
-            if (latest["worker"] != self.worker or latest.get("provider") not in (None, provider, executable)
+            if (latest["worker"] != worker_name or latest.get("provider") not in (None, provider, executable)
                     or latest.get("model") != (item.model or None)
                     or latest.get("effort") != (item.effort or None)):
                 raise WorkflowError("This handoff requires its assigned worker or CLI settings. Use bb monitor for it.")
@@ -553,7 +555,7 @@ class BoardQueue:
                 arguments += ["--model", item.model]
             if item.effort:
                 arguments += ["--effort", item.effort]
-            arguments += [identifier, self.worker]
+            arguments += [identifier, worker_name]
 
         with self.lock:
             if self.closed.is_set() or self.paused or self.cancelled:

@@ -71,6 +71,65 @@ class WorkflowTests(unittest.TestCase):
         self.run_cli(self.cli, "result", identifier, "1", "PASS", "--summary", "Verified",
                      "--check", "Tests passed", "--reference", "commit", "--evidence", "https://example.invalid/evidence")
 
+    def test_live_board_creates_ticket_and_rejects_invalid_requests(self):
+        with subprocess.Popen([self.cli, "serve", "--port", "0"], stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, text=True) as board:
+            try:
+                url = board.stdout.readline().strip().split()[-1]
+                with urlopen(url, timeout=5) as response:
+                    html = response.read().decode()
+                token = re.search(r"name='token' value='([^']+)'", html)[1]
+                fields = {"token": token, "title": "Board ticket",
+                          "description": "Do the work", "acceptance": "Checks pass", "domain": "frontend"}
+                def submit(values):
+                    return urlopen(Request(url + "/tickets/create", data=urlencode(values).encode()), timeout=5)
+                with self.assertRaises(HTTPError) as invalid:
+                    submit({**fields, "token": "wrong"})
+                self.assertEqual(invalid.exception.code, 403)
+                with submit(fields) as response:
+                    self.assertEqual(response.status, 201)
+                with submit(fields) as response:
+                    self.assertEqual(response.status, 201)
+                self.assertTrue((self.workflow / "tickets" / "T-2.md").is_file())
+                with urlopen(url, timeout=5) as response:
+                    self.assertIn("Board ticket", response.read().decode())
+                self.assertIn('"domain": "frontend"', (self.workflow / "tickets" / "T-1.md").read_text())
+            finally:
+                board.terminate()
+                board.wait(timeout=10)
+
+    def test_live_board_edits_ticket_and_detects_stale_form(self):
+        self.new_ticket("T-1")
+        with subprocess.Popen([self.cli, "serve", "--port", "0"], stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, text=True) as board:
+            try:
+                url = board.stdout.readline().strip().split()[-1]
+                with urlopen(url, timeout=5) as response:
+                    html = response.read().decode()
+                token = re.search(r"name='token' value='([^']+)'", html)[1]
+                form = re.search(r"<form action='/tickets/edit'.*?</form>", html, re.S)[0]
+                revision = re.search(r"name='revision' value='([^']+)'", form)[1]
+                fields = {"token": token, "ticket": "T-1", "revision": revision,
+                          "title": "New title", "body": "# Ticket T-1\n\n## Custom\n\nKept content"}
+                def submit(values):
+                    return urlopen(Request(url + "/tickets/edit", data=urlencode(values).encode()), timeout=5)
+                with self.assertRaises(HTTPError) as invalid:
+                    submit({**fields, "token": "wrong"})
+                self.assertEqual(invalid.exception.code, 403)
+                with submit(fields) as response:
+                    self.assertEqual(response.status, 200)
+                record = (self.workflow / "tickets" / "T-1.md").read_text()
+                self.assertIn('"title": "New title"', record)
+                self.assertIn("# New title\n\n## Custom\n\nKept content", record)
+                self.assertIn('"dependencies": []', record)
+                with self.assertRaises(HTTPError) as stale:
+                    submit(fields)
+                self.assertEqual(stale.exception.code, 409)
+                self.assertEqual(record, (self.workflow / "tickets" / "T-1.md").read_text())
+            finally:
+                board.terminate()
+                board.wait(timeout=10)
+
     def test_install_and_update_leave_another_workflow_alone(self):
         self.new_ticket("T-1")
         ticket = self.workflow / "tickets/T-1.md"

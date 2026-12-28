@@ -251,6 +251,12 @@
   .list .card-foot { border: 0; padding: 0; }
   .list .card-blocker { grid-row: 2; grid-column: 1 / -1; }
   .enhanced .ticket-record { display: none; }
+  .ticket-edit { margin: 0 0 16px; }
+  .ticket-edit-form { display: grid; gap: 10px; margin: 12px 0; }
+  .ticket-edit-form label { display: grid; gap: 5px; }
+  .ticket-edit-form :is(input, textarea) { width: 100%; }
+  .ticket-edit-form textarea { resize: vertical; font-family: var(--mono); }
+  .ticket-edit-form button { justify-self: start; }
 
   #monitors, #performance { padding: clamp(13px, 2.2vw, 25px); }
   .monitor-grid { display: grid; gap: 16px; }
@@ -473,6 +479,7 @@
       <h2 id="tickets-heading">Tickets</h2>
       <p id="ticket-count" aria-live="polite"></p>
     </div>
+    {{CREATE_TICKET}}
     <div class="toolbar surface" id="ticket-toolbar" hidden>
       <label class="search"><span class="sr-only">Search tickets</span><input id="ticket-search" type="search" placeholder="Search by ID, title, or worker"></label>
       <select id="status-filter" aria-label="Filter by status"><option value="">All statuses</option><option value="open">Open tickets</option>{{STATUS_OPTIONS}}</select>
@@ -726,6 +733,25 @@
     activeTicket = id;
   }
 
+  drawerBody.addEventListener("submit", async (event) => {
+    const form = event.target.closest(".ticket-edit-form");
+    if (!form) return;
+    event.preventDefault();
+    const button = form.querySelector("button[type=submit]");
+    const message = form.querySelector(".ticket-edit-message");
+    button.disabled = true;
+    try {
+      const response = await fetch(form.action, {method: "POST", body: new URLSearchParams(new FormData(form))});
+      const result = await response.text();
+      if (!response.ok) { message.textContent = result; return; }
+      button.blur();
+      await refreshBoard();
+      const updatedMessage = drawerBody.querySelector(".ticket-edit-message");
+      if (updatedMessage) updatedMessage.textContent = result;
+    } catch { message.textContent = "Could not save ticket."; }
+    finally { button.disabled = false; }
+  });
+
   function followLocation() {
     const hash = location.hash.slice(1);
     const destination = /^(?:ticket-|attempt-)([A-Z][A-Z0-9]*-[1-9][0-9]*)(?:-[1-9][0-9]*)?$/.exec(hash);
@@ -787,6 +813,7 @@
       }
     });
     byId("queue-dependencies").textContent = dependencyErrors.join(" ");
+    queueStart.textContent = draftTickets.length === 1 ? "Run ticket" : "Start queue";
     queueStart.disabled = queueBusy || !draftTickets.length || dependencyErrors.length > 0
       || !!queueState.querySelector("[data-queue-active='true']");
   }
@@ -796,6 +823,7 @@
       const { id, label } = item;
       const row = document.createElement("li");
       row.textContent = label;
+      row.dataset.ticket = id;
       const config = document.createElement("div");
       config.className = "worker-filters";
       const provider = document.createElement("select");
@@ -808,14 +836,12 @@
       provider.addEventListener("change", () => { item.provider = provider.value; });
       config.append(provider);
       for (const key of ["model", "effort"]) {
-        const input = document.createElement("input");
+        const input = document.createElement("select");
         input.name = `config_${id}_${key}`;
         input.dataset[key === "model" ? "catalogModel" : "catalogEffort"] = "";
-        input.placeholder = `Default ${key}`;
+        input.dataset.selected = item[key] || "";
         input.setAttribute("aria-label", `${key} for ${id}`);
-        input.setAttribute("list", `queue-${key === "model" ? "models" : "efforts"}`);
-        input.value = item[key] || "";
-        input.addEventListener("input", () => { item[key] = input.value; });
+        input.addEventListener("change", () => { item[key] = input.value; });
         config.append(input);
       }
       row.append(config);
@@ -838,7 +864,28 @@
       return row;
     }));
     updateQueueButtons();
+    if (queue) queue.querySelectorAll("#queue-order [data-catalog-model]").forEach(input => {
+      input.dispatchEvent(new FocusEvent("focusin", {bubbles: true}));
+    });
   }
+
+  const createTicket = byId("create-ticket");
+  if (createTicket) createTicket.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = createTicket.querySelector("button[type=submit]");
+    const message = byId("create-message");
+    button.disabled = true;
+    try {
+      const response = await fetch(createTicket.action, {method: "POST", body: new URLSearchParams(new FormData(createTicket))});
+      message.textContent = await response.text();
+      if (response.ok) {
+        createTicket.reset();
+        await refreshBoard();
+        message.textContent += " Add it to Ticket queue in Worker monitors to run it.";
+      }
+    } catch { message.textContent = "Could not create ticket."; }
+    finally { button.disabled = false; }
+  });
 
   async function refreshQueue(force = false) {
     if (!queue || queueBusy || queueRefreshing || (!force && queueState.contains(document.activeElement))) return;
@@ -987,42 +1034,66 @@
   });
 
   if (queue) {
-    function catalogSuggestions(target) {
-      const group = target.closest(".worker-filters");
+    function updateCatalog(group, reset = false) {
       if (!group) return;
       let catalog = {};
       try { catalog = JSON.parse(queue.dataset.catalog || "{}"); } catch { return; }
-      const overrideProvider = group.querySelector("[data-catalog-provider]")?.value || "";
-      const provider = overrideProvider || queueDraft.elements.provider.value;
-      const model = group.querySelector("[data-catalog-model]")?.value
-        || (!overrideProvider && group.closest("#queue-order") ? queueDraft.elements.model.value : "");
+      const providerSelect = group.querySelector("[data-catalog-provider]");
+      const model = group.querySelector("[data-catalog-model]");
+      const effort = group.querySelector("[data-catalog-effort]");
+      if (!model || !effort) return;
+      const provider = providerSelect?.value || queueDraft.elements.provider.value;
       const entries = Array.isArray(catalog[provider]) ? catalog[provider] : [];
-      const selected = entries.find((item) => item.id === model || item.alias === model);
-      const values = target.matches("[data-catalog-model]") ? entries.map((item) => item.id)
-        : Array.isArray(selected?.efforts) ? selected.efforts : [];
-      const list = byId(target.matches("[data-catalog-model]") ? "queue-models" : "queue-efforts");
-      list.replaceChildren(...values.filter((value) => typeof value === "string").map((value) => new Option(value, value)));
-    }
-    queue.addEventListener("focusin", (event) => {
-      if (event.target.matches("[data-catalog-model], [data-catalog-effort]")) catalogSuggestions(event.target);
-    });
-    queue.addEventListener("input", (event) => {
-      if (event.target.matches("[data-catalog-model], [data-catalog-effort]")) catalogSuggestions(event.target);
-    });
-    queue.addEventListener("change", (event) => {
-      if (!event.target.matches("[data-catalog-provider]")) return;
-      const group = event.target.closest(".worker-filters");
-      let cleared = false;
-      for (const input of group.querySelectorAll("[data-catalog-model], [data-catalog-effort]")) {
-        if (input.value) {
-          input.value = "";
-          input.dispatchEvent(new Event("input", { bubbles: true }));
-          cleared = true;
-        }
+      const oldModel = reset ? "" : (model.dataset.selected ?? model.value);
+      const oldEffort = reset ? "" : (effort.dataset.selected ?? effort.value);
+      delete model.dataset.selected;
+      delete effort.dataset.selected;
+      model.replaceChildren(new Option("Default model", ""), ...entries.map(item => new Option(item.id, item.id)));
+      if (oldModel && !entries.some(item => item.id === oldModel || item.alias === oldModel))
+        model.add(new Option(`${oldModel} (not in catalog)`, oldModel));
+      const match = entries.find(item => item.id === oldModel || item.alias === oldModel);
+      model.value = match?.id || oldModel || "";
+      const levels = Array.isArray(match?.efforts) ? match.efforts : [];
+      effort.replaceChildren(new Option("Default effort", ""), ...levels.map(value => new Option(value, value)));
+      if (oldEffort && !levels.includes(oldEffort)) effort.add(new Option(`${oldEffort} (not in catalog)`, oldEffort));
+      effort.value = oldEffort || "";
+      if (group.closest("#queue-order")) {
+        const item = draftTickets.find(entry => entry.id === group.closest("li")?.dataset.ticket);
+        if (item) { item.model = model.value; item.effort = effort.value; }
       }
-      if (cleared || event.target.name === "provider") queueMessage.textContent =
-        "Provider changed. Check model and effort selections, including ticket overrides, before saving.";
+    }
+    function updateAllCatalogs() {
+      queue.querySelectorAll("[data-catalog-model]").forEach(input => updateCatalog(input.closest(".worker-filters")));
+    }
+    queue.addEventListener("focusin", event => {
+      if (event.target.matches("[data-catalog-model], [data-catalog-effort]")) updateCatalog(event.target.closest(".worker-filters"));
     });
+    queue.addEventListener("change", event => {
+      const group = event.target.closest(".worker-filters");
+      if (event.target.matches("[data-catalog-provider]")) {
+        updateCatalog(group, true);
+        if (event.target.name === "provider") updateAllCatalogs();
+      } else if (event.target.matches("[data-catalog-model]")) {
+        const effort = group.querySelector("[data-catalog-effort]");
+        if (effort) effort.value = "";
+        updateCatalog(group);
+      }
+    });
+    byId("sync-models").addEventListener("click", async event => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      queueMessage.textContent = "Syncing models…";
+      try {
+        const body = new URLSearchParams({token: queueDraft.elements.token.value, provider: queueDraft.elements.provider.value});
+        const response = await fetch("/models/sync", {method: "POST", body});
+        const message = await response.text();
+        await refreshBoard();
+        updateAllCatalogs();
+        queueMessage.textContent = message;
+      } catch { queueMessage.textContent = "Could not sync models."; }
+      finally { button.disabled = false; }
+    });
+    updateAllCatalogs();
     queueTicket.addEventListener("change", updateQueueButtons);
     queueAdd.addEventListener("click", () => {
       const option = queueTicket.selectedOptions[0];
