@@ -15,6 +15,7 @@ sync_models.py
 vendor/highlight-LICENSE
 vendor/highlight.min.js
 worker_health.py
+worker_questions.py
 worker_telemetry.py
 worker_trace.py
 workflow.py

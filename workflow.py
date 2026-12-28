@@ -11,6 +11,7 @@ import sqlite3
 import sys
 from time import time
 
+from worker_questions import ask_worker
 from worker_health import monitor_command, new_runtime, read_runtime, runtime_path, worktree_setup_failed
 from worker_telemetry import flush_recording, start_recording
 from worker_trace import follow_recovery, recover_trace, snapshot
@@ -503,6 +504,9 @@ def main():
     finish.add_argument("--result", choices=RESULT_STATES, required=True)
     result_options(finish)
 
+    ask = commands.add_parser("ask", help="Ask the user a question and wait for the answer on the Board.")
+    ask.add_argument("question", type=nonempty)
+
     report = commands.add_parser("report", help="Submit the current monitored worker's result for review.")
     report.add_argument("result", choices=RESULT_STATES)
     result_options(report)
@@ -551,6 +555,8 @@ def main():
             init_project(args.project)
         elif args.command == "update":
             update_project(args.project)
+        elif args.command == "ask":
+            print(ask_worker(args.question), flush=True)
         elif args.command == "report":
             report_worker_result(args)
         elif args.command in ("monitor", "run"):

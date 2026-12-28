@@ -8,11 +8,9 @@ Run the live board from the root of an installed project:
 
 Open [http://127.0.0.1:8765](http://127.0.0.1:8765). To use another port, run `./.bb/bb serve --port 8766`. From the bb_mini source checkout, use `./bb serve`.
 
-On the live Board, use **Create ticket** to enter its title, description, acceptance criteria and optional verification and classification; its ID is assigned automatically. To run it, add it to **Ticket queue** under **Worker monitors**, choose the worker configuration and select **Run ticket** when it is the only entry. Creating a ticket does not start a worker.
+Create and edit ticket records with the [ticket CLI](tickets.md). To run a ticket, add it to **Ticket queue** under **Worker monitors**, choose the worker configuration and select **Run ticket** when it is the only entry. Creating a ticket does not start a worker.
 
 Use **Tickets** to search by ID, title, or worker and filter by status or ticket type. Select **Awaiting review** or **Blocked** in the summary to filter the tickets by that status. Switch between **Board** and **List** at any time. Narrow screens start in **List**.
-
-On the live Board, open a ticket and select **Edit ticket** to change its title and Markdown record. The Board records the update time and rejects a save if the ticket changed since the form was loaded.
 
 Open a ticket to see its newest handoff, verdict, checks, evidence, and ticket record in the side panel. Monitored attempts include process status, usage, cost when available, and recent worker events. The live Board links to the full timeline. Ticket totals include failed and blocked attempts and show telemetry coverage. Links from **Worker monitors** and **Performance** open the matching handoff.
 
@@ -43,6 +41,8 @@ Ticket cards show the latest recorded update, and ticket details show creation, 
 ## Worker monitors
 
 **Worker monitors** shows the latest handoff for each assigned ticket. Use **Active**, **Needs attention**, or **Ended** to focus the list. On the live Board, this view refreshes every five seconds while open and visible.
+
+When a monitored worker invokes `bb ask`, **Worker monitors** displays its question and **Waiting for input**. Submit an answer there; the status remains **Answer sent · awaiting worker** until the waiting command receives it. The exchange is also shown in the attempt handoff.
 
 Use **Stop worker** and confirm to stop the selected worker process and close its monitor after it records the final telemetry. The monitor requests termination and waits up to ten seconds before forcing an unresponsive worker to stop. A stop leaves the process marked interrupted and keeps its logs and any worker report already submitted. An offline monitor or a monitor started with an older release has no stop button. When a monitor is offline, **Recover available trace** makes a separate snapshot of the available stdout and, when process identity is available, starts a replacement trace monitor to follow it. It does not restart or stop the worker, recover its exit code or determine its outcome; inspect the process and staged report before taking manual action.
 

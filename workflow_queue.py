@@ -504,6 +504,7 @@ class BoardQueue:
         prompt = (
             "Read the guide at BB_GUIDE_PATH, the ticket at BB_TICKET_PATH and the handoff at BB_HANDOFF_PATH. "
             "Work in BB_WORKTREE_PATH on BB_WORKER_BRANCH. "
+            "If you need the user to decide something, run \"$BB_CLI_PATH\" ask \"your question\" and wait for the answer before continuing. "
             "Complete the ticket, run its required checks and submit your verdict using BB_CLI_PATH report before exiting. "
             "For a GitHub project, include the full pull request URL in the passing report."
         )

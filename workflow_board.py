@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from worker_health import (
     TERMINAL_HEALTH, health_notices, monitor_active, process_start_marker, read_runtime, request_monitor_stop, stop_requested,
 )
+from worker_questions import answer_worker, question_alive, read_questions
 from workflow_queue import PROVIDERS, BoardQueue
 from worker_trace import recover_trace, redact, trace_dir
 from workflow_evidence import PREFIX, local_evidence, open_evidence
@@ -260,8 +261,25 @@ def render_monitors(root, attempts, control_token=None):
                 monitor_id = runtime.get("monitor_id")
                 stopping = runtime.get("interrupt_requested") or stop_requested(handoff, monitor_id)
                 label = "Stopping" if stopping else ("Starting" if runtime["phase"] == "starting" else "Running")
+                questions = read_questions(handoff)
+                pending = next((q for q in reversed(questions) if q.get("status") in ("waiting", "answered") and q.get("monitor") == monitor_id), None)
+                if pending and not question_alive(pending):
+                    label = "Question interrupted · worker status unknown"
+                    pending = None
+                if pending and not stopping:
+                    label = "Waiting for input" if pending["status"] == "waiting" else "Answer sent · awaiting worker"
+                    control += f"<p>{html_text(pending['question'])}</p>"
+                    if pending["status"] == "waiting" and control_token:
+                        control += ("<form action='/worker-monitors/answer' method='post'>"
+                                    f"<input type='hidden' name='token' value='{html_text(control_token)}'>"
+                                    f"<input type='hidden' name='ticket' value='{html_text(identifier)}'>"
+                                    f"<input type='hidden' name='attempt' value='{sequence}'>"
+                                    f"<input type='hidden' name='monitor' value='{html_text(monitor_id)}'>"
+                                    f"<input type='hidden' name='question' value='{html_text(pending['id'])}'>"
+                                    "<label>Answer <textarea name='answer' maxlength='4000' required></textarea></label>"
+                                    "<button type='submit'>Send answer</button></form>")
                 if control_token and monitor_id and not stopping and attempt["result"] is None:
-                    control = (
+                    control += (
                         "<form action='/worker-monitors/stop' method='post'>"
                         f"<input type='hidden' name='token' value='{html_text(control_token)}'>"
                         f"<input type='hidden' name='ticket' value='{html_text(identifier)}'>"
@@ -269,7 +287,7 @@ def render_monitors(root, attempts, control_token=None):
                         f"<input type='hidden' name='monitor' value='{html_text(monitor_id)}'>"
                         "<button type='submit'>Stop worker</button></form>"
                     )
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, WorkflowError):
             label = "Monitoring data unavailable"
         if attempt["result"] is not None and priority != 0:
             priority = 2
@@ -315,7 +333,15 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False, co
         try:
             runtime = read_runtime(handoff)
             notices = health_notices(attempt, runtime)
-        except (OSError, ValueError, KeyError, TypeError, OverflowError):
+            if monitor_active(runtime):
+                pending = next((q for q in reversed(read_questions(handoff))
+                                if q.get("status") in ("waiting", "answered")
+                                and q.get("monitor") == runtime.get("monitor_id") and question_alive(q)), None)
+                if pending:
+                    notices = [item for item in notices if item[0] != "Worker may be stalled"]
+                    notices.append(("Waiting for input" if pending["status"] == "waiting" else "Answer sent",
+                                    "Open Worker monitors to respond." if pending["status"] == "waiting" else "Waiting for the worker to receive the answer."))
+        except (OSError, ValueError, KeyError, TypeError, OverflowError, WorkflowError):
             runtime = None
             notices = [("Monitoring data unavailable", "The board could not read this attempt's monitoring data.")]
         run = runs.get((ticket["id"], attempt["attempt"]))
@@ -356,11 +382,21 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False, co
             f"<p class='worker-health'><strong>{html_text(title)}</strong> · {html_text(detail)}</p>"
             for title, detail in notices
         )
+        try:
+            exchanges = read_questions(handoff)
+            exchange_rows = "".join(
+                f"<p><strong>Worker:</strong> {html_text(q.get('question', ''))}</p>"
+                + (f"<p><strong>You:</strong> {html_text(q['answer'])} · {html_text(q.get('status', ''))}</p>" if q.get('answer') else "<p>Waiting for an answer.</p>")
+                for q in exchanges if isinstance(q, dict)
+            )
+        except (OSError, ValueError, WorkflowError):
+            exchange_rows = "<p>Questions unavailable.</p>"
+        questions_html = f"<details><summary>Worker questions</summary>{exchange_rows}</details>" if exchange_rows else ""
         history.append(
             f"<details class='handoff' id='attempt-{identifier}-{attempt['attempt']}' "
             f"data-detail='{identifier}-{handoff.stem}'{' open' if not history else ''}>"
             f"<summary><span>Handoff {handoff.stem} · {worker}</span><span class='badge'>{result}</span></summary>"
-            f"<div class='attempt-body'>{summary}{blocker}{checkout}{checks_html}{evidence}{health_html}{model_html}{staged_report}{telemetry_html}"
+            f"<div class='attempt-body'>{summary}{blocker}{checkout}{checks_html}{evidence}{health_html}{model_html}{staged_report}{questions_html}{telemetry_html}"
             f"<details data-detail='{identifier}-{handoff.stem}-record'><summary>Handoff record</summary>"
             f"<pre>{syntax_text(handoff_body.strip(), 'markdown')}</pre></details></div></details>"
         )
@@ -386,32 +422,6 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False, co
     )
     tone = STATE_STYLES[state]
     title = html_text(ticket["title"])
-    edit_form = ""
-    if live and control_token:
-        def edit_select(key, values):
-            current = ticket.get(key) or ""
-            choices = list(values)
-            if current and current not in choices:
-                choices.append(current)
-            options = "<option value=''>Not specified</option>" + "".join(
-                f"<option value='{html_text(value)}'{' selected' if value == current else ''}>{html_text(value)}</option>"
-                for value in choices
-            )
-            return f"<label>{key.title()} <select name='{key}'>{options}</select></label>"
-
-        edit_form = (
-            f"<details class='ticket-edit'><summary>Edit ticket</summary><form action='/tickets/edit' method='post' class='ticket-edit-form'>"
-            f"<input type='hidden' name='token' value='{html_text(control_token)}'>"
-            f"<input type='hidden' name='ticket' value='{identifier}'>"
-            f"<input type='hidden' name='revision' value='{ticket_revision(ticket, body)}'>"
-            f"<label>Title <input name='title' required value='{title}'></label>"
-            + edit_select("type", ("feature", "bug", "refactor", "test", "documentation", "maintenance", "research"))
-            + edit_select("domain", ("frontend", "backend", "full-stack", "infrastructure", "data", "general"))
-            + edit_select("difficulty", ("easy", "medium", "hard"))
-            + f"<label>Ticket record (Markdown) <textarea name='body' rows='16' required>{html_text(body)}</textarea></label>"
-            "<p class='panel-note'>Edit the record including its description, acceptance criteria and verification plan.</p>"
-            "<button type='submit'>Save ticket</button><p class='ticket-edit-message' role='status'></p></form></details>"
-        )
     return state, (
         f"<article class='ticket-card {tone}' data-ticket='{identifier}' data-state='{tone}' "
         f"data-type='{html_text(ticket_label(ticket, 'type'))}' data-updated='{updated_sort}' "
@@ -424,7 +434,7 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False, co
         f"aria-label='Open {identifier}'>↗</a></div></div>"
         f"<details class='ticket-record' id='ticket-{identifier}' data-detail='{identifier}-ticket'>"
         f"<summary>Ticket details</summary><div class='ticket-content'>"
-        f"{edit_form}<div class='ticket-overview'><p>Created: {time_html(created)}</p><p>Last recorded update: {time_html(updated)}</p><p>Completed: {time_html(completed)}</p>{merge_html}{render_ticket_totals(ticket_runs, attempts)}"
+        f"<div class='ticket-overview'><p>Created: {time_html(created)}</p><p>Last recorded update: {time_html(updated)}</p><p>Completed: {time_html(completed)}</p>{merge_html}{render_ticket_totals(ticket_runs, attempts)}"
         f"<details data-detail='{identifier}-description'><summary>Ticket record</summary>"
         f"<pre>{syntax_text(body.strip(), 'markdown')}</pre></details></div>"
         f"<h3 class='detail-heading'>Handoffs</h3><div class='history'>{history_html}</div>"
@@ -515,18 +525,6 @@ def render_board(root, *, live=False, since=None, until=None, control_token=None
         "COMPARISON": comparison,
         "MONITORS": render_monitors(root, attempts, control_token),
         "QUEUE": render_queue(queue, control_token, tickets),
-        "CREATE_TICKET": (f"<details class='surface'><summary>Create ticket</summary><form id='create-ticket' action='/tickets/create' method='post' class='worker-filters'>"
-            f"<input type='hidden' name='token' value='{html_text(control_token)}'>"
-            "<p>Ticket ID is assigned automatically.</p>"
-            "<label>Title <input name='title' required></label>"
-            "<label>Description <textarea name='description' required></textarea></label>"
-            "<label>Acceptance criteria <textarea name='acceptance' required></textarea></label>"
-            "<label>Verification plan <textarea name='check'></textarea></label>"
-            "<label>Type <select name='type'><option value=''>Not specified</option><option>feature</option><option>bug</option><option>refactor</option><option>test</option><option>documentation</option><option>maintenance</option><option>research</option></select></label>"
-            "<label>Domain <select name='domain'><option value=''>Not specified</option>"
-            "<option>frontend</option><option>backend</option><option>full-stack</option><option>infrastructure</option><option>data</option><option>general</option></select></label>"
-            "<label>Difficulty <select name='difficulty'><option value=''>Not specified</option><option>easy</option><option>medium</option><option>hard</option></select></label>"
-            "<button type='submit'>Create ticket</button><p id='create-message' role='status'></p></form></details>" if live and control_token else ""),
         "COLUMNS": "".join(columns),
     }
     return re.sub(r"\{\{([A-Z_]+)\}\}", lambda match: values[match[1]], template).replace("<pre>", "<pre tabindex='0'>")
@@ -672,15 +670,15 @@ def serve_board(root, port):
                 return
             queue_request = self.path in ("/worker-queue/start", "/worker-queue/resolve", "/worker-queue/merge",
                                           "/worker-queue/control", "/worker-queue/edit")
-            if self.path not in ("/worker-monitors/stop", "/worker-monitors/recover") and not queue_request and self.path not in ("/tickets/create", "/tickets/edit", "/models/sync"):
+            if self.path not in ("/worker-monitors/stop", "/worker-monitors/recover", "/worker-monitors/answer") and not queue_request and self.path not in ("/tickets/create", "/tickets/edit", "/models/sync"):
                 self.send_error(404)
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                limit = 65536 if queue_request or self.path in ("/tickets/create", "/tickets/edit", "/models/sync") else 4096
+                limit = 65536 if queue_request or self.path in ("/tickets/create", "/tickets/edit", "/models/sync", "/worker-monitors/answer") else 4096
                 if not 0 < length <= limit or self.headers.get_content_type() != "application/x-www-form-urlencoded":
                     raise ValueError
-                fields = parse_qs(self.rfile.read(length).decode("ascii"), max_num_fields=512 if queue_request or self.path in ("/tickets/create", "/tickets/edit", "/models/sync") else 4)
+                fields = parse_qs(self.rfile.read(length).decode("ascii"), max_num_fields=512 if queue_request or self.path in ("/tickets/create", "/tickets/edit", "/models/sync", "/worker-monitors/answer") else 4)
                 token = fields["token"][0].encode("ascii")
                 if not compare_digest(token, control_token.encode("ascii")):
                     self.send_error(403)
@@ -757,6 +755,13 @@ def serve_board(root, port):
                     self.send_content("Available trace recovered; worker status remains unknown.", 202, "text/plain")
                     return
                 monitor_id = fields["monitor"][0]
+                if self.path == "/worker-monitors/answer":
+                    question = fields["question"][0]
+                    if sequence < 1 or not re.fullmatch(r"[0-9a-f]{32}", monitor_id) or not re.fullmatch(r"[0-9a-f]{32}", question):
+                        raise ValueError
+                    answer_worker(root, identifier, sequence, monitor_id, question, fields["answer"][0])
+                    self.send_content("Answer saved; waiting for the worker to receive it.", 202, "text/plain")
+                    return
                 if sequence < 1 or not re.fullmatch(r"[0-9a-f]{32}", monitor_id):
                     raise ValueError
             except WorkflowError as error:

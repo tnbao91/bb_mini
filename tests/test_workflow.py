@@ -17,8 +17,9 @@ from urllib.request import Request, urlopen
 
 import sync_models
 import workflow_install
+import workflow_board
 import workflow_queue
-from workflow_store import WorkflowError
+from workflow_store import WorkflowError, load_ticket
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -71,6 +72,60 @@ class WorkflowTests(unittest.TestCase):
         self.run_cli(self.cli, "result", identifier, "1", "PASS", "--summary", "Verified",
                      "--check", "Tests passed", "--reference", "commit", "--evidence", "https://example.invalid/evidence")
 
+    def test_worker_question_waits_for_board_answer_and_keeps_attempt(self):
+        self.new_ticket("T-1")
+        script = ("import os, subprocess, sys; "
+                  "answer = subprocess.check_output([os.environ['BB_CLI_PATH'], 'ask', 'Which option?'], text=True); "
+                  "print('ANSWER=' + answer.strip(), flush=True); "
+                  "subprocess.run([os.environ['BB_CLI_PATH'], 'report', 'BLOCKED', '--summary', 'Answered', '--blocker', answer.strip()], check=True)")
+        with subprocess.Popen([self.cli, "serve", "--port", "0"], stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, text=True) as board:
+            worker = None
+            try:
+                url = board.stdout.readline().strip().split()[-1]
+                with urlopen(url, timeout=5) as response:
+                    html = response.read().decode()
+                token = re.search(r"name='token' value='([^']+)'", html)[1]
+                worker = subprocess.Popen([self.cli, "run", "T-1", "worker-1", "--", sys.executable, "-c", script],
+                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                path = self.workflow / "handoffs/T-1/H-1.questions.runtime.json"
+                deadline = monotonic() + 15
+                while not path.exists() and monotonic() < deadline:
+                    sleep(.1)
+                self.assertTrue(path.exists())
+                question = json.loads(path.read_text())[0]
+                self.assertEqual(question['status'], 'waiting')
+                with urlopen(url + '/worker-monitors', timeout=5) as response:
+                    view = response.read().decode()
+                self.assertIn('Waiting for input', view)
+                self.assertIn('Which option?', view)
+                fields = {'token': token, 'ticket': 'T-1', 'attempt': '1', 'monitor': question['monitor'],
+                          'question': question['id'], 'answer': 'Use option A'}
+                def submit(values):
+                    return urlopen(Request(url + '/worker-monitors/answer', data=urlencode(values).encode()), timeout=5)
+                with self.assertRaises(HTTPError) as invalid:
+                    submit({**fields, 'question': '0' * 32})
+                self.assertEqual(invalid.exception.code, 409)
+                with submit(fields) as response:
+                    self.assertEqual(response.status, 202)
+                with self.assertRaises(HTTPError) as duplicate:
+                    submit(fields)
+                self.assertEqual(duplicate.exception.code, 409)
+                stdout, stderr = worker.communicate(timeout=15)
+                self.assertEqual(worker.returncode, 0, stderr)
+                self.assertIn('ANSWER=Use option A', stdout)
+                self.assertEqual(json.loads(path.read_text())[0]['status'], 'received')
+                with urlopen(url, timeout=5) as response:
+                    html = response.read().decode()
+                self.assertIn('Use option A', html)
+                self.assertIn('Which option?', html)
+            finally:
+                if worker and worker.poll() is None:
+                    worker.terminate()
+                    worker.wait(timeout=10)
+                board.terminate()
+                board.wait(timeout=10)
+
     def test_live_board_creates_ticket_and_rejects_invalid_requests(self):
         with subprocess.Popen([self.cli, "serve", "--port", "0"], stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, text=True) as board:
@@ -107,8 +162,10 @@ class WorkflowTests(unittest.TestCase):
                 with urlopen(url, timeout=5) as response:
                     html = response.read().decode()
                 token = re.search(r"name='token' value='([^']+)'", html)[1]
-                form = re.search(r"<form action='/tickets/edit'.*?</form>", html, re.S)[0]
-                revision = re.search(r"name='revision' value='([^']+)'", form)[1]
+                ticket, body = load_ticket(self.workflow, "T-1")
+                revision = workflow_board.ticket_revision(ticket, body)
+                self.assertNotIn("Edit ticket", html)
+                self.assertNotIn("Create ticket", html)
                 fields = {"token": token, "ticket": "T-1", "revision": revision,
                           "title": "New title", "body": "# Ticket T-1\n\n## Custom\n\nKept content"}
                 def submit(values):
