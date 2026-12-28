@@ -14,7 +14,7 @@ curl -fsSL https://raw.githubusercontent.com/tnbao91/bb_mini/main/install.sh | s
 
 To target a different existing directory, append `-s -- /path/to/project` to `sh`. From a local clone, run `python3 /path/to/bb_mini/workflow.py init .` in the target project.
 
-If the project already has a `.bb/` directory, the installer exits before writing files.
+If the project already has a `.bb` entry, use the update command for an existing installation. Fresh installation requires that path to be free.
 
 ### Use bb_mini from an AI session
 
@@ -49,6 +49,7 @@ A fresh install creates this structure under the project root:
 ├── vendor/                   # Bundled syntax highlighter and license
 ├── tickets/                  # Empty at installation
 ├── worker_health.py
+├── worker_questions.py
 ├── worker_telemetry.py
 ├── worker_trace.py
 ├── workflow.py
@@ -77,7 +78,9 @@ Initialization syncs provider models when available. Running workers generates d
 ├── handoffs/
 │   └── T-1/
 │       ├── H-1.md
-│       └── H-1.runtime.json
+│       ├── H-1.runtime.json
+│       ├── H-1.questions.runtime.json  # Created when the worker uses bb ask
+│       └── H-1.result.runtime.json     # Created when the worker uses bb report
 ├── provider_models.json
 └── tickets/
     └── T-1.md
@@ -95,7 +98,7 @@ curl -fsSL https://raw.githubusercontent.com/tnbao91/bb_mini/main/install.sh | s
 
 Append a project path after `--update` to target another project. To update from a local checkout, run `python3 /path/to/updated/bb_mini/workflow.py update .` from the target project.
 
-The updater replaces changed tool files and backs up prior copies under `.bb/backups/`. It adds the default Git rules if `.bb/.gitignore` is missing. An existing ignore file stays intact. Tickets, handoffs, runtime records, worktrees, the local model catalog, and exported snapshots stay in place. Restart a running Board server to load the update. Export a fresh snapshot if you want to refresh a saved HTML copy.
+The updater installs new or changed files from `install-manifest.txt` and backs up replaced copies under `.bb/backups/`. It removes the retired ticket queue module, saved queue state, and queue lock from older installations. The updater adds the default Git rules if `.bb/.gitignore` is missing and preserves tickets, handoffs, and other project data. Restart a running Board server to load the update. Export a fresh snapshot to refresh a saved HTML copy.
 
 Updating also adds any missing agent guidance. It keeps existing pointers so repeated updates do not duplicate them.
 

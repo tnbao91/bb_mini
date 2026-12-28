@@ -117,6 +117,20 @@ def verify_merge(project, env, attempt, reference):
     raise WorkflowError("The merge commit is not on the integration branch or its fetched upstream.")
 
 
+def managed_worktree_path(root, attempt):
+    path = root / ".worktrees" / attempt["ticket_id"] / f"H-{attempt['attempt']}"
+    if path != root / attempt["worktree"] or not path.resolve().is_relative_to(root / ".worktrees"):
+        raise WorkflowError(f"Invalid managed worktree path for attempt {attempt['attempt']}.")
+    return path
+
+
+def verify_committed_work(project, path, branch, env):
+    verify_worktree(project, path, branch, env)
+    if git(path, env, "status", "--porcelain", "--untracked-files=all").stdout:
+        raise WorkflowError(f"Worktree {path} contains uncommitted changes or untracked files.")
+    return resolve_commit(path, env, "HEAD")
+
+
 def clean_merged_worktrees(root, project, env, attempts, merged, reviewed_head):
     cleanup = []
     for attempt, body in attempts:
@@ -124,9 +138,7 @@ def clean_merged_worktrees(root, project, env, attempts, merged, reviewed_head):
             continue
         branch = attempt["branch"]
         ref = f"refs/heads/{branch}"
-        path = root / ".worktrees" / attempt["ticket_id"] / f"H-{attempt['attempt']}"
-        if path != root / attempt["worktree"] or not path.resolve().is_relative_to(root / ".worktrees"):
-            raise WorkflowError(f"Invalid managed worktree path for attempt {attempt['attempt']}.")
+        path = managed_worktree_path(root, attempt)
         result = git(project, env, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", accepted=(0, 1))
         tip = result.stdout.strip()
         if tip and not (ancestor(project, env, tip, merged) or (tip == reviewed_head

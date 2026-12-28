@@ -131,6 +131,21 @@ def init_project(project):
         print(f"Model sync could not start: {error}. Run ./.bb/bb models to retry.", file=sys.stderr)
 
 
+def remove_retired_queue(destination):
+    queue_dir = destination / ".queue"
+    lock_dir = destination / ".monitor-locks"
+    paths = [destination / "workflow_queue.py"]
+    if not queue_dir.is_symlink():
+        paths.extend((queue_dir / "state.json", queue_dir / ".gitignore"))
+    if not lock_dir.is_symlink():
+        paths.append(lock_dir / "board-queue.lock")
+    for path in paths:
+        if path.is_symlink() or path.is_file():
+            path.unlink(missing_ok=True)
+    if not queue_dir.is_symlink() and queue_dir.is_dir() and not any(queue_dir.iterdir()):
+        queue_dir.rmdir()
+
+
 def update_project(project):
     project = project.resolve()
     destination = project / ".bb"
@@ -159,6 +174,7 @@ def update_project(project):
                 changes.append((name, existed))
         if not changes:
             add_default_gitignore(destination)
+            remove_retired_queue(destination)
             add_project_agent_guidance(project)
             print(f"Workflow is already up to date in {destination}")
             return
@@ -192,6 +208,7 @@ def update_project(project):
                     else:
                         target.unlink(missing_ok=True)
                 raise
+        remove_retired_queue(destination)
         add_project_agent_guidance(project)
     print(f"Updated {destination}")
     print(f"Previous tool files were saved in {backup}")

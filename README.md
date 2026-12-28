@@ -1,6 +1,6 @@
 # bb_mini
 
-A local workflow for coordinating coding agents. Track tickets and handoffs in Markdown, run workers in separate Git worktrees, and review progress on a live Board.
+A local workflow for coordinating coding agents. Create tickets and launch workers through the CLI, track handoffs in Markdown, and review evidence on a live Board. Each monitored attempt runs in its own Git worktree.
 
 ## Installation
 
@@ -21,11 +21,10 @@ Open a new Codex, Claude Code, or Antigravity session from the project root to u
   --description "Check a save before loading it." \
   --acceptance "An invalid save leaves the active game intact."
 ./.bb/bb run T-1 worker-1 -- codex exec --json \
-  'Read the guide, ticket, and handoff at BB_GUIDE_PATH, BB_TICKET_PATH, and BB_HANDOFF_PATH. Work in BB_WORKTREE_PATH, run the checks, and submit the verdict with BB_CLI_PATH report.'
-./.bb/bb serve
+  'Read the guide, ticket, and handoff at BB_GUIDE_PATH, BB_TICKET_PATH, and BB_HANDOFF_PATH. Work in BB_WORKTREE_PATH, run the checks, commit verified changes, and submit the verdict with BB_CLI_PATH report.'
 ```
 
-Open the [local Board](http://127.0.0.1:8765) to monitor workers. [Board guide](docs/board.md)
+Run `./.bb/bb serve` in a separate terminal to open the [local Board](http://127.0.0.1:8765) while a worker is active. A passing handoff awaits your review. After merging through your Git workflow, use `./.bb/bb done` to record the merge. [Board guide](docs/board.md) · [Review and merge](docs/tickets.md#review-and-merge)
 
 ## Documentation
 
@@ -34,7 +33,7 @@ Open the [local Board](http://127.0.0.1:8765) to monitor workers. [Board guide](
 | [Installation and updates](docs/installation.md) | Install, update, back up tool files, and use another project path |
 | [Tickets and handoffs](docs/tickets.md) | Create tickets, assign workers, record results, review, and close after merge |
 | [Worker monitoring](docs/worker-monitor.md) | Run workers in isolated Git worktrees and understand telemetry and token usage |
-| [Board](docs/board.md) | Monitor workers and export snapshots |
+| [Board](docs/board.md) | Review handoffs, answer worker questions, compare performance, and export snapshots |
 | [Model catalog](docs/model-sync.md) | Sync Claude Code, Codex, and Antigravity model and effort options |
 | [AI session guide](AI.md) | Ask an AI session with terminal access to run workflow commands |
 

@@ -4,16 +4,16 @@ Use `run` to assign and monitor a worker in one command. It selects the next att
 
 ```sh
 ./.bb/bb run T-1 worker-1 -- codex exec --json --dangerously-bypass-approvals-and-sandbox \
-  'Read the guide, ticket, and handoff at BB_GUIDE_PATH, BB_TICKET_PATH, and BB_HANDOFF_PATH. Work in BB_WORKTREE_PATH, run the checks, and submit the verdict with BB_CLI_PATH report.'
+  'Read the guide, ticket, and handoff at BB_GUIDE_PATH, BB_TICKET_PATH, and BB_HANDOFF_PATH. Work in BB_WORKTREE_PATH, run the checks, commit verified changes, and submit the verdict with BB_CLI_PATH report.'
 ```
 
-Put optional assignment flags before the worker name. For example, use `bb run --effort medium T-1 worker-1 -- COMMAND`. The worker CLI's own flags control the actual model and effort.
+Put optional assignment flags before the ticket ID. For example, use `bb run --effort medium T-1 worker-1 -- COMMAND`. The worker CLI's own flags control the actual model and effort.
 
 For an existing assignment, run the headless command after `monitor T-1 1 --`. The second argument is the handoff attempt number.
 
 ```sh
 ./.bb/bb monitor T-1 1 -- codex exec --json --dangerously-bypass-approvals-and-sandbox \
-  'Read the guide, ticket, and handoff at BB_GUIDE_PATH, BB_TICKET_PATH, and BB_HANDOFF_PATH. Work in BB_WORKTREE_PATH, run the checks, and submit the verdict with BB_CLI_PATH report.'
+  'Read the guide, ticket, and handoff at BB_GUIDE_PATH, BB_TICKET_PATH, and BB_HANDOFF_PATH. Work in BB_WORKTREE_PATH, run the checks, commit verified changes, and submit the verdict with BB_CLI_PATH report.'
 ```
 
 For Claude Code, use `claude -p --verbose --output-format stream-json --dangerously-skip-permissions <prompt>` after `--`. For Antigravity, use `agy -p <prompt> --output-format stream-json --dangerously-skip-permissions`. Include the model and effort flags supported by that CLI when you want to pin them.
@@ -24,7 +24,7 @@ While the live Board server is running, it checks for offline monitors and start
 
 Raw stream files contain unredacted provider output and may include secrets and sensitive project data. They are private local files, retained until manually deleted and are not size-capped while the worker is running. Ensure sufficient disk space; a full disk can affect the worker. Redaction applies to the separate trace and recovery views only and is best effort. Do not share raw files without inspecting them.
 
-After running its checks, the worker saves review evidence under `BB_EVIDENCE_DIR` and submits `bb report PASS --summary "Summary" --check "Check and outcome" --reference "PR URL or commit SHA" --evidence "$BB_EVIDENCE_DIR/verification.log"` before it exits. Use real test output, screenshots, recordings, or an accessible HTTP(S) evidence URL as appropriate. FAIL also requires evidence. BLOCKED requires `--blocker` and can be reported without evidence if producing it is impossible; explain the limitation. The monitor saves the worker report to the handoff after it flushes the final telemetry. The worker verdict and command exit status remain separate. A passing report goes to **In Review**.
+After running its checks, the worker saves review evidence under `BB_EVIDENCE_DIR` and submits `"$BB_CLI_PATH" report PASS --summary "Summary" --check "Check and outcome" --reference "PR URL or commit SHA" --evidence "$BB_EVIDENCE_DIR/verification.log"` before it exits. Use real test output, screenshots, recordings, or an accessible HTTP(S) evidence URL as appropriate. FAIL also requires evidence. BLOCKED requires `--blocker` and can be reported without evidence if producing it is impossible. Explain the limitation. The report is staged until the command exits. The monitor then verifies the worktree and branch, records the worker HEAD and applies the report. It captures the final Git snapshot before the monitor command returns. A passing report goes to **In Review**. The command exit status is tracked independently.
 
 If the worker exits and the handoff still has no verdict, review the evidence, including any staged `H-1.result.runtime.json`, and [record the result manually](tickets.md#record-a-result). Check the handoff for the final verdict.
 
@@ -32,7 +32,7 @@ If the worker exits and the handoff still has no verdict, review the evidence, i
 
 Monitored launches require bb_mini at the root of a Git project with at least one commit. Each attempt runs in its own checkout at `.bb/.worktrees/T-1/H-1` in an installed project. The default branch is `bb/T-1/H-1`, created from the project checkout's current commit. A retry gets a new worktree and default branch for its attempt number.
 
-Use `--branch` on `run` or `assign` to select a local branch. bb_mini creates it from the current project commit if needed. If the branch is checked out elsewhere, the launch stops before starting the worker. After resolving a setup failure, use `bb monitor` with the same handoff.
+Use `--branch` on `run` or `assign` to select a local branch. bb_mini creates it if needed. To start a new branch from a specific commit, pass `--base-commit REF` before the ticket ID on `run` or `monitor`. For an existing branch, that commit must be in its history. If the branch is checked out elsewhere, the launch stops before starting the worker. After resolving a worktree setup failure, use `bb monitor` with the same handoff. For other attempts that already have a monitor record, record the outcome before starting a new attempt.
 
 Relative worker paths resolve from the worker checkout. The monitor supplies absolute paths for the guide, ticket, handoff, and reporting command in `BB_GUIDE_PATH`, `BB_TICKET_PATH`, `BB_HANDOFF_PATH`, and `BB_CLI_PATH`. The handoff and Board show the branch and worktree. Worktrees and branches stay available through review and are [cleaned after the merge is recorded](tickets.md#review-and-merge).
 
@@ -96,6 +96,7 @@ If a cache counter is unavailable, the estimate requires that category to have t
 | Worker exited | The process ended. Record the test outcome separately. |
 | Worker exited with an error | The process returned a nonzero exit status. |
 | Worker could not start | The monitor could not launch the command. |
+| Worker worktree issue | The monitor recorded a worktree setup or verification error. |
 | Not monitored | The assignment has no monitor record. |
 | Monitoring data unavailable | The runtime record could not be read or interpreted. |
 

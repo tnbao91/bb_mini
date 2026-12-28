@@ -43,6 +43,31 @@ class PerformanceTests(unittest.TestCase):
         self.assertIsNone(group['costs']['reported_cost']['median'])
         self.assertEqual(group['duration_median'], 86400)
 
+    def test_changes_requested_counts_as_needs_work_until_retried(self):
+        tickets, attempts, runs = self.fixture(['completed', 'pending'])
+        returned = attempts['T-2'][0][0]
+        returned.update(result='PASS', review={'decision': 'changes_requested'})
+
+        group = ticket_metrics(tickets, attempts, runs)['groups'][0]
+        self.assertEqual((group['needs_work'], group['pending'], group['evaluated']), (1, 0, 2))
+        self.assertEqual(group['completion_rate'], .5)
+        self.assertEqual(group['first_pass_rate'], .5)
+
+        retry = {key: value for key, value in returned.items() if key != 'review'}
+        attempts['T-2'].append((dict(retry, attempt=2), ''))
+        runs[('T-2', 2)] = dict(runs[('T-2', 1)])
+        group = ticket_metrics(tickets, attempts, runs)['groups'][0]
+        self.assertEqual((group['needs_work'], group['pending'], group['evaluated']), (0, 1, 1))
+
+    def test_retry_failure_supersedes_previous_rate_limit(self):
+        tickets, attempts, runs = self.fixture(['completed', 'quota'])
+        attempts['T-2'].append((dict(attempts['T-2'][0][0], attempt=2, result='FAIL'), ''))
+        runs[('T-2', 2)] = dict(runs[('T-2', 1)], phase='exited')
+
+        group = ticket_metrics(tickets, attempts, runs)['groups'][0]
+        self.assertEqual((group['needs_work'], group['infrastructure'], group['evaluated']), (1, 0, 2))
+        self.assertEqual(group['completion_rate'], .5)
+
     def test_mixed_configs_are_excluded_and_costs_remain_visible(self):
         tickets, attempts, runs = self.fixture(['completed'])
         attempts['T-1'].append(({'attempt': 2, 'provider': 'codex', 'model': 'model-b', 'effort': 'low', 'result': 'PASS'}, ''))
@@ -124,6 +149,10 @@ class PerformanceTests(unittest.TestCase):
             attempts['T-1'][0][0].update(ticket_id='T-1', worker='fixture')
             write_record(root / 'tickets/T-1.md', tickets['T-1'], '# Historic')
             write_record(root / 'handoffs/T-1/H-1.md', attempts['T-1'][0][0], '# Handoff')
+            (root / 'tickets/T-2.md').write_text('broken ticket')
+            write_record(root / 'tickets/T-3.md', dict(tickets['T-1'], id='T-3'), '# Broken handoff')
+            (root / 'handoffs/T-3').mkdir()
+            (root / 'handoffs/T-3/H-1.md').write_text('broken handoff')
             (root / '.telemetry').mkdir()
             with sqlite3.connect(root / '.telemetry/workers.sqlite3') as connection:
                 connection.executescript(SCHEMA)
@@ -135,6 +164,7 @@ class PerformanceTests(unittest.TestCase):
             history = json.loads(subprocess.run(command + ['--all-time'], check=True, capture_output=True, text=True).stdout)
             self.assertEqual(recent['metrics']['groups'], [])
             self.assertEqual(history['metrics']['groups'][0]['evaluated'], 1)
+            self.assertEqual(history['metrics']['skipped_tickets'], ['T-2', 'T-3'])
             self.assertIsNone(history['metrics']['period']['since'])
 
 

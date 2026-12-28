@@ -23,7 +23,7 @@ Run the examples from the root of a project with [bb_mini installed](installatio
 
 `new` writes `.bb/tickets/T-1.md`. A title, description, and acceptance criterion are required. Repeat `--acceptance`, `--check`, `--allowed-file`, or `--attach` for multiple entries. Use `--depends-on T-1` when a different ticket depends on an existing ticket. Dependencies must be done before assignment.
 
-Use a prefix and a positive number without leading zeros for ticket IDs. For example, `T-1`, `T-2`, `T-999`, and `T-1000` are valid. The board sorts by prefix and then by number within each column.
+Use a prefix starting with an uppercase letter and containing only uppercase letters or digits, followed by a hyphen and a positive number without leading zeros. Examples include `T-1`, `T-1000`, and `UI-2`. The Board's default order sorts by prefix and then by number within each column.
 
 The verification plan, allowed files, and attachment paths guide the worker. They do not run tests or enforce filesystem permissions.
 
@@ -39,7 +39,7 @@ The verification plan, allowed files, and attachment paths guide the worker. The
 
 Handoff IDs are scoped to their ticket. The `H-` prefix identifies the file as a handoff. The number is its attempt without leading zeros, such as `H-1.md`, `H-2.md`, or `H-10.md`. Pass the numeric value in commands that take an attempt number.
 
-A ticket allows one active attempt at a time. An assignment records model and effort as metadata. Use the [model catalog](model-sync.md) to choose a model ID and pass its flags when you [launch the worker](worker-monitor.md). Set `--branch` to select the branch for the attempt's [worktree](worker-monitor.md#worker-worktrees).
+A ticket allows one active attempt at a time. Launch a previously assigned worker with `bb monitor`. Use `bb run` to assign and launch in one command. An assignment records model and effort as metadata. Use the model catalog to choose a model ID and pass its flags when you launch the worker. Set `--branch` to select the branch for the attempt's worktree. [Model catalog](model-sync.md) · [Worker monitoring](worker-monitor.md)
 
 ## Record a result
 
@@ -54,6 +54,8 @@ A ticket allows one active attempt at a time. An assignment records model and ef
 `result` is a shortcut for `finish T-1 --attempt 1 --result PASS`. Use the active attempt number. Every result needs a summary.
 
 A monitored worker normally submits its own verdict with `bb report` after running the checks. The monitor writes it to the handoff after the worker exits. Use `bb result` as a manual fallback when the worker could not report. A passing handoff still awaits review.
+
+For a managed worktree, recording `PASS` requires committing the tracked changes and any new project files first. The handoff stores the verified commit. Keep review artifacts in the managed evidence directory.
 
 | Result | Required details | Board state |
 | --- | --- | --- |
@@ -81,10 +83,10 @@ The attempt keeps its original result and the ticket moves to Needs Work. After 
 After reviewing and merging the change in your Git workflow, fetch the target branch if necessary, then record the merge commit:
 
 ```sh
-./.bb/bb done T-1 --merge-ref MERGE_COMMIT_SHA
+./.bb/bb done T-1 --attempt 1 --merge-ref MERGE_COMMIT_SHA
 ```
 
-For a monitored ticket, bb_mini verifies the worker's reviewed changes against a commit on the integration branch or its fetched upstream. It records **Done**, retains handoffs and telemetry, and removes the ticket's clean, verified local worktrees and branches. Legacy evidence in a worker checkout may still be archived; new managed temporary evidence is removed after cleanup. Exact squash merges can also be verified. A worktree with local changes, untracked or ignored files, or unmerged branch commits stays in place. After preserving those files or commits, repeat the command with the same merge SHA to retry cleanup.
+The optional `--attempt` pins the operation to the handoff you reviewed. For a monitored ticket, bb_mini verifies the worker's reviewed changes against a commit on the integration branch or its fetched upstream. Exact squash merges can also be verified. If the reviewed worktree still exists, tracked changes or untracked project files there must be resolved before bb_mini records **Done**. Worktree and evidence cleanup follow merge recording. Handoffs and telemetry are retained, and older evidence in a worker checkout can be archived. A remaining worktree with local files, ignored files, or unmerged branch commits stays in place. After preserving those files or commits, repeat the command with the same merge SHA to retry cleanup.
 
 Handoffs without a managed worker worktree can record a descriptive merge reference.
 

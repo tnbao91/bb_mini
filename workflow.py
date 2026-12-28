@@ -20,7 +20,8 @@ from workflow_board import render_board, serve_board
 from workflow_github import verify_github_pr
 from workflow_install import init_project, update_project
 from workflow_worktree import (
-    clean_merged_worktrees, prepare_worktree, project_git, resolve_commit, verify_merge, verify_worktree,
+    clean_merged_worktrees, managed_worktree_path, prepare_worktree, project_git, resolve_commit,
+    verify_committed_work, verify_merge, verify_worktree,
 )
 from workflow_store import (
     HANDOFF_FILE, ROOT, RESULT_STATES, WorkflowError, atomic_write, attempt_path, load_attempts,
@@ -170,6 +171,13 @@ def finish_attempt(root, args, *, reported_by_worker=False):
     body += list_section("Next Step", [args.next_step] if args.next_step else [])
     path = attempt_path(root, args.ticket, args.attempt)
     with (nullcontext() if reported_by_worker else monitor_lock(root, args.ticket)):
+        if args.result == "PASS" and attempt.get("worktree"):
+            project, env = project_git(root)
+            checkout = managed_worktree_path(root, attempt)
+            head = verify_committed_work(project, checkout, attempt["branch"], env)
+            if reported_by_worker and head != args.worker_head:
+                raise WorkflowError("Worker HEAD changed before the passing report could be recorded.")
+            attempt["worker_head"] = head
         write_record(path, attempt, body)
     print(f"Recorded {args.result} in {path.relative_to(root)}")
 
@@ -276,6 +284,9 @@ def mark_done(root, args):
                 if not latest.get("worktree"):
                     raise WorkflowError("The passing handoff must identify the worker checkout to verify this merge.")
                 project, env = project_git(root)
+                checkout = managed_worktree_path(root, latest)
+                if checkout.exists():
+                    verify_committed_work(project, checkout, latest["branch"], env)
                 reviewed_head = latest.get("worker_head") or resolve_commit(
                     project, env, f"refs/heads/{latest['branch']}",
                 )

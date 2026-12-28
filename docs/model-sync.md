@@ -18,10 +18,10 @@ From the source checkout, use `./bb models` or `python3 sync_models.py`. The scr
 | `codex` | Codex app server `model/list`, with a local catalog fallback |
 | `antigravity` | `agy models`, including effort-specific IDs when the CLI reports them |
 
-For recognized families, the catalog keeps the highest reported model version. The default output is `.bb/provider_models.json` in an installed project, or `provider_models.json` in the source checkout. Provider entries record their source and update time.
+The default output is `.bb/provider_models.json` in an installed project, or `provider_models.json` in the source checkout. Provider entries record their source and update time. `bb performance` uses the default catalog path to check the model, effort, and age of entries before recommending a configuration. [Performance](board.md#performance)
 
 If a provider fails, existing data for it is retained and successful providers are still saved. The command exits nonzero on any failure. Confirm the failing CLI is installed and authenticated, then retry that provider alone.
 
 Concurrent refreshes for different providers merge into the same catalog. If the existing catalog cannot be read, correct the file or choose a fresh destination with `--output`.
 
-Model sync reads metadata and does not start a model inference turn. Use the catalog to choose options and pass them to the actual worker CLI when [launching a run](worker-monitor.md). The catalog retains only the highest reported version for recognized families, so an omitted model is not necessarily unsupported; refresh and resolve it with the user rather than substituting another model. Unknown effort levels do not confirm support. Antigravity's `effort_model_ids` map contains the exact CLI model ID for each reported effort.
+Model sync reads metadata without starting a model inference turn. Use the catalog to choose options and pass them to the provider CLI when launching a worker. The catalog keeps the highest reported version for recognized families. If a requested model or effort is absent or unknown, refresh the catalog and confirm the available options with the user. Antigravity's `effort_model_ids` map contains the exact IDs for efforts reported by that CLI. [Worker monitoring](worker-monitor.md)

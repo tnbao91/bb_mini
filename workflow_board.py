@@ -2,7 +2,6 @@
 
 from datetime import date, datetime, timezone
 from html import escape
-from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -12,7 +11,7 @@ import sqlite3
 import stat
 import subprocess
 from time import time
-from threading import Event, Thread, Lock
+from threading import Event, Thread
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from worker_health import (
@@ -22,8 +21,8 @@ from worker_questions import answer_worker, question_alive, read_questions
 from worker_trace import recover_trace, redact, trace_dir
 from workflow_evidence import PREFIX, local_evidence, open_evidence
 from workflow_store import (
-    ROOT, STATES, WorkflowError, atomic_write, attempt_path, load_attempts, load_ticket, monitor_lock, pending_dependencies,
-    ticket_id, ticket_path, ticket_paths, ticket_state, timestamp, write_lock, write_record,
+    ROOT, STATES, WorkflowError, atomic_write, attempt_path, load_attempts, load_project_records, monitor_lock, pending_dependencies,
+    ticket_id, ticket_paths, ticket_state, timestamp,
 )
 from workflow_telemetry_view import (
     evidence_link, load_telemetry, read_trace, render_comparison, render_run, render_ticket_totals, render_timeline, trace_evidence,
@@ -192,12 +191,7 @@ def render_monitors(root, attempts, control_token=None):
     )
 
 
-def ticket_revision(ticket, body):
-    payload = json.dumps([ticket, body], ensure_ascii=False, sort_keys=True).encode("utf-8")
-    return sha256(payload).hexdigest()
-
-
-def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False, control_token=None):
+def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False):
     identifier = html_text(ticket["id"])
     created, updated, completed = ticket_times(ticket, attempts)
     updated_sort = str(int(updated.timestamp() * 1000)) if updated else ""
@@ -327,20 +321,8 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False, co
 
 
 def render_board(root, *, live=False, since=None, until=None, control_token=None):
-    records = {}
-    skipped = []
-    for path in ticket_paths(root):
-        try:
-            records[path.stem] = load_ticket(root, path.stem)
-        except (OSError, WorkflowError):
-            skipped.append(path.stem)
+    records, attempts, skipped = load_project_records(root)
     tickets = {identifier: pair[0] for identifier, pair in records.items()}
-    attempts = {}
-    for identifier in records:
-        try:
-            attempts[identifier] = load_attempts(root, identifier)
-        except (OSError, WorkflowError, KeyError, TypeError, ValueError):
-            skipped.append(identifier)
     telemetry_unavailable = False
     try:
         runs = load_telemetry(root, attempts)
@@ -352,7 +334,7 @@ def render_board(root, *, live=False, since=None, until=None, control_token=None
     for identifier, handoffs in attempts.items():
         ticket, body = records[identifier]
         try:
-            state, card = render_ticket(root, ticket, body, handoffs, tickets, runs, live=live, control_token=control_token)
+            state, card = render_ticket(root, ticket, body, handoffs, tickets, runs, live=live)
         except (OSError, WorkflowError, KeyError, TypeError, ValueError):
             skipped.append(identifier)
             continue
@@ -408,7 +390,6 @@ def render_board(root, *, live=False, since=None, until=None, control_token=None
         "EMPTY": empty,
         "COMPARISON": comparison,
         "MONITORS": render_monitors(root, attempts, control_token),
-        "CONTROL_TOKEN": (f"<input type='hidden' name='token' value='{html_text(control_token)}'>" if control_token else ""),
         "COLUMNS": "".join(columns),
     }
     return re.sub(r"\{\{([A-Z_]+)\}\}", lambda match: values[match[1]], template).replace("<pre>", "<pre tabindex='0'>")
@@ -417,7 +398,6 @@ def render_board(root, *, live=False, since=None, until=None, control_token=None
 def serve_board(root, port):
     control_token = token_urlsafe(32)
     recovery_closed = Event()
-    ticket_creation_lock = Lock()
 
     def recover_offline_monitors():
         attempted = set()
@@ -551,61 +531,18 @@ def serve_board(root, port):
             if not self.local_host():
                 self.send_error(403)
                 return
-            if self.path not in ("/worker-monitors/stop", "/worker-monitors/recover", "/worker-monitors/answer") and self.path not in ("/tickets/create", "/tickets/edit"):
+            if self.path not in ("/worker-monitors/stop", "/worker-monitors/recover", "/worker-monitors/answer"):
                 self.send_error(404)
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                limit = 65536 if self.path in ("/tickets/create", "/tickets/edit", "/worker-monitors/answer") else 4096
+                limit = 65536 if self.path == "/worker-monitors/answer" else 4096
                 if not 0 < length <= limit or self.headers.get_content_type() != "application/x-www-form-urlencoded":
                     raise ValueError
-                fields = parse_qs(self.rfile.read(length).decode("ascii"), max_num_fields=512 if self.path in ("/tickets/create", "/tickets/edit", "/worker-monitors/answer") else 4)
+                fields = parse_qs(self.rfile.read(length).decode("ascii"), max_num_fields=512 if self.path == "/worker-monitors/answer" else 4)
                 token = fields["token"][0].encode("ascii")
                 if not compare_digest(token, control_token.encode("ascii")):
                     self.send_error(403)
-                    return
-                if self.path == "/tickets/edit":
-                    identifier = ticket_id(fields["ticket"][0])
-                    title, body = fields["title"][0].strip(), fields["body"][0].strip()
-                    revision = fields["revision"][0]
-                    if not title or not body or "\n" in title or "\r" in title:
-                        raise ValueError
-                    with write_lock(root):
-                        ticket, old_body = load_ticket(root, identifier)
-                        if not compare_digest(ticket_revision(ticket, old_body), revision):
-                            raise WorkflowError("Ticket changed since you opened it. Reload and review the latest version before saving.")
-                        old_heading = "# " + ticket["title"]
-                        if title != ticket["title"] and body.split("\n", 1)[0] == old_heading:
-                            body = "# " + title + body[len(old_heading):]
-                        ticket["title"] = title
-                        for key in ("type", "domain", "difficulty"):
-                            value = fields.get(key, [""])[0].strip()
-                            if value:
-                                if len(value) > 100 or not value.isprintable():
-                                    raise ValueError
-                                ticket[key] = value
-                            else:
-                                ticket.pop(key, None)
-                        ticket["updated_at"] = timestamp()
-                        write_record(ticket_path(root, identifier), ticket, body)
-                    self.send_content("Ticket saved.", 200, "text/plain")
-                    return
-                if self.path == "/tickets/create":
-                    command = [str(ROOT / "bb"), "--root", str(root), "new"]
-                    for key in ("title", "description", "acceptance", "check", "type", "domain", "difficulty"):
-                        value = fields.get(key, [""])[0].strip()
-                        if key in ("title", "description", "acceptance") and not value:
-                            raise ValueError
-                        if value:
-                            command.extend(["--" + key, value])
-                    with ticket_creation_lock:
-                        numbers = [int(path.stem[2:]) for path in ticket_paths(root)
-                                   if re.fullmatch(r"T-[1-9][0-9]*", path.stem)]
-                        identifier = f"T-{max(numbers, default=0) + 1}"
-                        command.insert(4, identifier)
-                        result = subprocess.run(command, capture_output=True, text=True, timeout=15)
-                    self.send_content((result.stdout if result.returncode == 0 else result.stderr) or "Could not create ticket.",
-                                      201 if result.returncode == 0 else 409, "text/plain")
                     return
                 identifier = ticket_id(fields["ticket"][0])
                 sequence = int(fields["attempt"][0])

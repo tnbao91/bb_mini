@@ -17,8 +17,7 @@ from urllib.request import Request, urlopen
 
 import sync_models
 import workflow_install
-import workflow_board
-from workflow_store import WorkflowError, load_ticket
+from workflow_store import WorkflowError
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -77,9 +76,6 @@ class WorkflowTests(unittest.TestCase):
             worker = None
             try:
                 url = board.stdout.readline().strip().split()[-1]
-                with urlopen(url, timeout=5) as response:
-                    html = response.read().decode()
-                token = re.search(r"name='token' value='([^']+)'", html)[1]
                 worker = subprocess.Popen([self.cli, "run", "T-1", "worker-1", "--", sys.executable, "-c", script],
                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
                 path = self.workflow / "handoffs/T-1/H-1.questions.runtime.json"
@@ -93,6 +89,7 @@ class WorkflowTests(unittest.TestCase):
                     view = response.read().decode()
                 self.assertIn('Waiting for input', view)
                 self.assertIn('Which option?', view)
+                token = re.search(r"name='token' value='([^']+)'", view)[1]
                 fields = {'token': token, 'ticket': 'T-1', 'attempt': '1', 'monitor': question['monitor'],
                           'question': question['id'], 'answer': 'Use option A'}
                 def submit(values):
@@ -120,63 +117,28 @@ class WorkflowTests(unittest.TestCase):
                 board.terminate()
                 board.wait(timeout=10)
 
-    def test_live_board_creates_ticket_and_rejects_invalid_requests(self):
-        with subprocess.Popen([self.cli, "serve", "--port", "0"], stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, text=True) as board:
-            try:
-                url = board.stdout.readline().strip().split()[-1]
-                with urlopen(url, timeout=5) as response:
-                    html = response.read().decode()
-                token = re.search(r"name='token' value='([^']+)'", html)[1]
-                fields = {"token": token, "title": "Board ticket",
-                          "description": "Do the work", "acceptance": "Checks pass", "domain": "frontend"}
-                def submit(values):
-                    return urlopen(Request(url + "/tickets/create", data=urlencode(values).encode()), timeout=5)
-                with self.assertRaises(HTTPError) as invalid:
-                    submit({**fields, "token": "wrong"})
-                self.assertEqual(invalid.exception.code, 403)
-                with submit(fields) as response:
-                    self.assertEqual(response.status, 201)
-                with submit(fields) as response:
-                    self.assertEqual(response.status, 201)
-                self.assertTrue((self.workflow / "tickets" / "T-2.md").is_file())
-                with urlopen(url, timeout=5) as response:
-                    self.assertIn("Board ticket", response.read().decode())
-                self.assertIn('"domain": "frontend"', (self.workflow / "tickets" / "T-1.md").read_text())
-            finally:
-                board.terminate()
-                board.wait(timeout=10)
-
-    def test_live_board_edits_ticket_and_detects_stale_form(self):
+    def test_live_board_displays_cli_tickets_and_rejects_ticket_writes(self):
         self.new_ticket("T-1")
+        ticket = self.workflow / "tickets" / "T-1.md"
+        original = ticket.read_bytes()
         with subprocess.Popen([self.cli, "serve", "--port", "0"], stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, text=True) as board:
             try:
                 url = board.stdout.readline().strip().split()[-1]
                 with urlopen(url, timeout=5) as response:
                     html = response.read().decode()
-                token = re.search(r"name='token' value='([^']+)'", html)[1]
-                ticket, body = load_ticket(self.workflow, "T-1")
-                revision = workflow_board.ticket_revision(ticket, body)
+                self.assertIn("Ticket T-1", html)
                 self.assertNotIn("Edit ticket", html)
                 self.assertNotIn("Create ticket", html)
-                fields = {"token": token, "ticket": "T-1", "revision": revision,
-                          "title": "New title", "body": "# Ticket T-1\n\n## Custom\n\nKept content"}
-                def submit(values):
-                    return urlopen(Request(url + "/tickets/edit", data=urlencode(values).encode()), timeout=5)
-                with self.assertRaises(HTTPError) as invalid:
-                    submit({**fields, "token": "wrong"})
-                self.assertEqual(invalid.exception.code, 403)
-                with submit(fields) as response:
-                    self.assertEqual(response.status, 200)
-                record = (self.workflow / "tickets" / "T-1.md").read_text()
-                self.assertIn('"title": "New title"', record)
-                self.assertIn("# New title\n\n## Custom\n\nKept content", record)
-                self.assertIn('"dependencies": []', record)
-                with self.assertRaises(HTTPError) as stale:
-                    submit(fields)
-                self.assertEqual(stale.exception.code, 409)
-                self.assertEqual(record, (self.workflow / "tickets" / "T-1.md").read_text())
+                self.assertNotIn("name='token'", html)
+                for route in ("create", "edit"):
+                    with self.subTest(route=route):
+                        request = Request(f"{url}/tickets/{route}", data=b"ticket=T-1&title=Changed")
+                        with self.assertRaises(HTTPError) as error:
+                            urlopen(request, timeout=5)
+                        self.assertEqual(error.exception.code, 404)
+                self.assertEqual(ticket.read_bytes(), original)
+                self.assertEqual(list(ticket.parent.glob("*.md")), [ticket])
             finally:
                 board.terminate()
                 board.wait(timeout=10)
@@ -191,6 +153,30 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(ticket.read_bytes(), original)
         self.assertEqual((self.workflow / "README.md").read_bytes(), (ROOT / "README.md").read_bytes())
         self.assertEqual((self.other_workflow / "workflow.py").read_text(), "another tool\n")
+
+    def test_update_removes_retired_queue_files_with_current_manifest(self):
+        retired = self.workflow / "workflow_queue.py"
+        retired.write_bytes(b"# Former queue module\n")
+        unrelated = self.workflow / "local_module.py"
+        unrelated.write_bytes(b"# Local tool\n")
+        queue_dir = self.workflow / ".queue"
+        queue_dir.mkdir()
+        (queue_dir / "state.json").write_text('{"items": []}')
+        (queue_dir / ".gitignore").write_text("*\n")
+        lock_dir = self.workflow / ".monitor-locks"
+        lock_dir.mkdir()
+        (lock_dir / "board-queue.lock").touch()
+        (lock_dir / "T-1.lock").touch()
+
+        self.run_cli(ROOT / "bb", "update", self.project)
+        self.assertFalse(retired.exists())
+        self.assertFalse(queue_dir.exists())
+        self.assertFalse((lock_dir / "board-queue.lock").exists())
+        self.assertTrue((lock_dir / "T-1.lock").is_file())
+        self.assertFalse((self.workflow / "backups").exists())
+        self.assertEqual(unrelated.read_bytes(), b"# Local tool\n")
+        result = self.run_cli(ROOT / "bb", "update", self.project)
+        self.assertIn("already up to date", result.stdout)
 
     def test_install_and_update_set_up_root_agent_guidance_without_replacing_project_rules(self):
         for name in ("AGENTS.md", "CLAUDE.md"):
@@ -459,6 +445,34 @@ class WorkflowTests(unittest.TestCase):
         handoff = self.workflow / "handoffs/T-1/H-1.md"
         self.assertIsNone(json.loads(handoff.read_text().splitlines()[1])["result"])
         self.assertTrue(handoff.with_suffix(".result.runtime.json").exists())
+
+    def test_uncommitted_worker_changes_cannot_pass_or_mark_ticket_done(self):
+        self.new_ticket("T-1")
+        worker = (
+            "import os, subprocess\n"
+            "from pathlib import Path\n"
+            "Path('feature').write_text('uncommitted')\n"
+            "subprocess.run([os.environ['BB_CLI_PATH'], 'report', 'PASS', '--summary', 'Checked', "
+            "'--check', 'Verified', '--reference', 'HEAD', '--evidence', 'https://example.invalid/evidence'], check=True)\n"
+        )
+        run = self.run_cli(self.cli, "run", "T-1", "worker", "--", sys.executable, "-c", worker, status=1)
+        self.assertIn("contains uncommitted changes", run.stderr)
+        handoff = self.workflow / "handoffs/T-1/H-1.md"
+        self.assertIsNone(json.loads(handoff.read_text().splitlines()[1])["result"])
+        manual = self.run_cli(self.cli, "result", "T-1", "1", "PASS", "--summary", "Checked",
+                              "--check", "Verified", "--reference", "HEAD",
+                              "--evidence", "https://example.invalid/evidence", status=1)
+        self.assertIn("contains uncommitted changes", manual.stderr)
+
+        # Simulate a passing handoff accepted by an earlier version.
+        lines = handoff.read_text().splitlines(keepends=True)
+        recorded = json.loads(lines[1])
+        recorded.update(result="PASS", worker_head=self.run_cli("git", "-C", self.project, "rev-parse", "HEAD").stdout.strip())
+        handoff.write_text("".join([lines[0], json.dumps(recorded) + "\n", *lines[2:]]))
+        done = self.run_cli(self.cli, "done", "T-1", "--merge-ref", "HEAD", status=1)
+        self.assertIn("contains uncommitted changes", done.stderr)
+        self.assertIsNone(json.loads((self.workflow / "tickets/T-1.md").read_text().splitlines()[1])["merge"])
+        self.assertEqual((self.workflow / ".worktrees/T-1/H-1/feature").read_text(), "uncommitted")
 
     def test_squash_merge_cleanup_keeps_unmerged_commits(self):
         self.new_ticket("T-1")

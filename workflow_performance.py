@@ -6,7 +6,7 @@ import json
 from math import floor, isfinite, sqrt
 from statistics import median
 
-from workflow_store import WorkflowError, load_attempts, load_ticket, ticket_paths
+from workflow_store import WorkflowError, load_project_records
 from workflow_telemetry_view import load_telemetry, ticket_label
 
 MIN_EVALUATED = 20
@@ -123,10 +123,12 @@ def ticket_metrics(tickets, attempts, runs, *, since=None, until=None, policy=No
         ticket = tickets[identifier]
         last = handoffs[-1][0]
         done = bool(ticket.get("merge"))
-        quota = any(run.get("phase") in ("rate_limited", "interrupted", "waiting") for run in ticket_runs)
+        phase = ticket_runs[-1].get("phase")
         if done:
             outcome = "completed"
-        elif quota or (last.get("result") == "FAIL" and ticket_runs[-1].get("phase") != "exited"):
+        elif last.get("review"):
+            outcome = "needs_work"
+        elif phase in ("rate_limited", "interrupted", "waiting") or (last.get("result") == "FAIL" and phase != "exited"):
             outcome = "infrastructure"
         elif last.get("result") == "FAIL":
             outcome = "needs_work"
@@ -187,10 +189,11 @@ def ticket_metrics(tickets, attempts, runs, *, since=None, until=None, policy=No
 
 
 def read_metrics(root, *, since=None, until=None):
-    records = {path.stem: load_ticket(root, path.stem) for path in ticket_paths(root)}
+    records, attempts, skipped = load_project_records(root)
     tickets = {key: record[0] for key, record in records.items()}
-    attempts = {key: load_attempts(root, key) for key in records}
-    return ticket_metrics(tickets, attempts, load_telemetry(root, attempts), since=since, until=until, policy=load_policy(root))
+    metrics = ticket_metrics(tickets, attempts, load_telemetry(root, attempts), since=since, until=until, policy=load_policy(root))
+    metrics["skipped_tickets"] = skipped
+    return metrics
 
 
 def recommendation(metrics, catalog, task_type, domain, difficulty, basis="estimated_cost"):
@@ -232,4 +235,6 @@ def recommendation(metrics, catalog, task_type, domain, difficulty, basis="estim
         next_interval = median_interval([row[basis] for row in eligible[1]["tickets"] if row["outcome"] == "completed" and row[basis] is not None])
         if not best_interval or not next_interval or best_interval[1] >= next_interval[0]:
             return {"status": "review", "reason": "Approximate cost intervals overlap; user selection required.", "candidates": eligible}
+    if metrics.get("skipped_tickets"):
+        return {"status": "review", "reason": "Some ticket or handoff records could not be read.", "candidates": eligible}
     return {"status": "selected", "reason": "Meets configured thresholds and cost comparison checks; observational data is not causal.", "selection": eligible[0], "candidates": eligible}

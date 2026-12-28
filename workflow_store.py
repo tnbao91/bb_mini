@@ -172,3 +172,15 @@ def ticket_sort_key(path):
 def ticket_paths(root):
     files = (path for path in (root / "tickets").glob("*.md") if TICKET_ID.fullmatch(path.stem))
     return sorted(files, key=ticket_sort_key)
+
+
+def load_project_records(root):
+    records, attempts, skipped = {}, {}, []
+    for path in ticket_paths(root):
+        identifier = path.stem
+        try:
+            records[identifier] = load_ticket(root, identifier)
+            attempts[identifier] = load_attempts(root, identifier)
+        except (OSError, WorkflowError):
+            skipped.append(identifier)
+    return records, attempts, skipped
