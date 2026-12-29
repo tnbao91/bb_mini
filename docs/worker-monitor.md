@@ -4,7 +4,7 @@ bb_mini launches a worker CLI in its own worktree, follows its output, and recor
 
 ## Launch a worker
 
-For a **Ready** ticket, you can select [**Run** on the Board](board.md#run-a-ticket). It uses the same commands.
+For a **Ready** ticket, you can open it on the Board and [select **Run**](board.md#run-a-ticket). It uses the same commands.
 
 To launch from the terminal, put one of these commands after `--` in `bb run`:
 

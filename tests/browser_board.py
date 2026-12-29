@@ -171,11 +171,12 @@ class BrowserTests(unittest.TestCase):
         page = context.new_page()
         page.on("pageerror", lambda error: self.problems.append(str(error)))
         page.goto(self.serve(self.cli))
-        ready = page.locator("[data-lane=ready] .card-main [data-run]")
+        ready = page.locator("[data-lane=ready] .ticket-card")
         expect(ready).to_have_count(2)
         dialog = page.locator("#run-dialog")
-        page.get_by_role("button", name="Run T-1").click()
-        expect(page.locator("#ticket-drawer")).to_be_hidden()  # The button does not also open the card.
+        expect(page.locator("[data-run]:visible")).to_have_count(0)  # Only an open ticket offers to run.
+        ready.get_by_role("link", name="reports").click()
+        page.locator("#ticket-drawer [data-run]").click()
         expect(dialog).to_contain_text("Run T-1")
         # Nothing is chosen for the user the first time.
         self.assertFalse(page.evaluate("document.getElementById('run-form').checkValidity()"))
@@ -190,7 +191,10 @@ class BrowserTests(unittest.TestCase):
         expect(dialog).to_be_hidden(timeout=25_000)
         expect(ready).to_have_count(1)
         expect(page.locator("[data-lane=in-progress] .ticket-id").first).to_have_text("T-1")
-        # From the ticket details, the last choice is ready to use.
+        # The open ticket follows, and the last choice is ready for the next one.
+        expect(page.locator("#drawer-meta")).to_contain_text("In Progress")
+        expect(page.locator("#ticket-drawer [data-run]")).to_have_count(0)
+        page.keyboard.press("Escape")
         page.get_by_role("link", name="Fix the login").click()
         page.locator("#ticket-drawer [data-run]").click()
         expect(dialog.get_by_label("Model")).to_have_value("claude-x")

@@ -32,7 +32,7 @@ Search by ID, title, kind of work, or worker. Switch between **Board** and **Lis
 
 ### Run a ticket
 
-Select **Run** on a **Ready** ticket, choose the CLI, model, and effort, then select **Run worker**. The ticket moves to **In Progress** and the worker appears under **Workers**. It keeps running if you stop the Board.
+Open a **Ready** ticket and select **Run** under **Next step**. Choose the CLI, model, and effort, then select **Run worker**. The ticket moves to **In Progress** and the worker appears under **Workers**. It keeps running if you stop the Board.
 
 - The list shows the installed CLIs and the models from the last [model sync](model-sync.md). After a sync, reload the page.
 - The first time, you choose the model yourself. The browser then remembers your last choice.

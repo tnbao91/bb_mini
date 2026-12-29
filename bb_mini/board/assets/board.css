@@ -97,7 +97,6 @@ main:focus { outline: 0; }
 .list .ticket-card + .ticket-card { border-top: 1px solid var(--line); }
 .list .ticket-card:hover { background: var(--raised); }
 .list .card-main { display: grid; grid-template-columns: 9.5rem minmax(0, 1fr) auto; align-items: baseline; gap: 2px 16px; grid-template-areas: "top title foot" ". note note"; }
-.list .card-main:has(.run-button) { grid-template-columns: 9.5rem minmax(0, 1fr) auto auto; grid-template-areas: "top title foot run" ". note note run"; }
 .list .card-top { grid-area: top; }
 .list h3 { grid-area: title; }
 .list .card-top { justify-content: flex-start; }
@@ -245,8 +244,6 @@ body.drawer-open { overflow: hidden; }
 
 .primary, .run-button { color: var(--accent-on); background: var(--accent); border-color: var(--accent); }
 :is(.primary, .run-button):not(:disabled):hover { color: var(--accent-on); filter: brightness(.9); }
-.card-main .run-button { position: relative; z-index: 1; width: 100%; min-height: 36px; margin-top: 10px; padding: 4px 14px; }
-.list .card-main .run-button { grid-area: run; width: auto; margin: 0; align-self: center; }
 .next-step .run-button { margin: 6px 0 10px; padding-inline: 22px; }
 #run-form { display: grid; gap: 12px; margin-top: 14px; }
 #run-form label { display: grid; gap: 4px; color: var(--muted); font-size: 13px; }
@@ -287,8 +284,6 @@ body.drawer-open { overflow: hidden; }
   .toolbar input { flex: 1; width: auto; }
   .board:not(.list), .board.filtered:not(.list) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .list .card-main { grid-template-columns: minmax(0, 1fr); gap: 4px; grid-template-areas: "top" "title" "note" "foot"; }
-  .list .card-main:has(.run-button) { grid-template-columns: minmax(0, 1fr); grid-template-areas: "top" "title" "note" "foot" "run"; }
-  .list .card-main .run-button { margin-top: 8px; }
   .list .card-top { justify-content: space-between; }
   .list .card-foot { justify-content: space-between; }
   .worker-list li { grid-template-columns: minmax(0, 1fr) auto; }
