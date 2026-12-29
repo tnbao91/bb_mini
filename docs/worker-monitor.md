@@ -58,6 +58,16 @@ With narrower permissions, two provider rules can stop a worker:
 
 A worker can run `"$BB_CLI_PATH" ask "Your question"` and wait. The question appears under **Workers** on the Board, and your answer becomes the command's output.
 
+To offer choices, the worker repeats `--option`, up to six times. Each one becomes a button that sends its text; you can still type another answer.
+
+```sh
+"$BB_CLI_PATH" ask "Two settings have no match in the new schema. What should I do?" \
+  --option "Keep them: Store both in a legacy field" \
+  --option "Drop them: Simpler schema, but the values are lost"
+```
+
+A CLI's own question dialog is not available to a worker, because it runs without a screen.
+
 The CLI's tool timeout can interrupt the wait. For Claude Code, raise it with `BASH_DEFAULT_TIMEOUT_MS=600000` before `bb run`. If the monitor stops, `ask` exits with an error; an answer that was already saved is still delivered.
 
 ## Model token usage

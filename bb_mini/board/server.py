@@ -123,6 +123,18 @@ def control_form(action, token, button, hidden, *, content=""):
     return f"<form action='/worker-monitors/{action}' method='post'>{fields}{content}<button type='submit'>{button}</button></form>"
 
 
+def answer_fields(options):
+    """One button per option, then a free answer. The button sends its index, so the worker gets its own text back."""
+    buttons = []
+    for index, option in enumerate(options):
+        label, _, meaning = option.partition(": ")
+        buttons.append(f"<button type='submit' name='option' value='{index}' formnovalidate><strong>{html_text(label)}</strong>"
+                       + (f"<span>{html_text(meaning)}</span>" if meaning else "") + "</button>")
+    hint = "Or type another answer" if buttons else "Type your answer"
+    return ((f"<div class='answer-options' role='group' aria-label='Options'>{''.join(buttons)}</div>" if buttons else "")
+            + f"<textarea name='answer' maxlength='4000' rows='2' aria-label='Answer' placeholder='{hint}' required></textarea>")
+
+
 def pending_question(handoff, runtime):
     """The question this monitor's worker is blocked on, if its process still waits for it."""
     question = next((item for item in reversed(read_questions(handoff))
@@ -169,8 +181,8 @@ def render_monitors(root, attempts, control_token=None, tickets=None):
                     label = "Waiting for your answer" if attention else "Answer sent"
                     question_html = f"<p class='worker-question'>{html_text(question['question'])}</p>"
                     if attention and control_token:
-                        question_html += control_form("answer", control_token, "Send answer", {**hidden, "question": question["id"]}, content=(
-                            "<textarea name='answer' maxlength='4000' rows='2' aria-label='Answer' placeholder='Type your answer' required></textarea>"))
+                        question_html += control_form("answer", control_token, "Send answer", {**hidden, "question": question["id"]},
+                                                      content=answer_fields(question.get("options") or []))
                 elif not stopping:
                     notices = [item for item in health_notices(attempt, runtime) if item[0] != "Long-running session"]
                     if notices:
@@ -354,7 +366,9 @@ def render_attempt(root, ticket, attempt, handoff_body, run, *, live, activity, 
         parts.append("<p class='panel-note'>Worker questions could not be read.</p>")
     if questions:
         parts.append("<h4>Questions</h4><dl class='exchange'>" + "".join(
-            f"<dt>{html_text(item.get('question', ''))}</dt><dd>{html_text(item['answer']) if item.get('answer') else 'No answer yet.'}</dd>"
+            f"<dt>{html_text(item.get('question', ''))}</dt><dd>{html_text(item['answer']) if item.get('answer') else 'No answer yet.'}"
+            + (f"<small>Options: {html_text(' · '.join(option.partition(': ')[0] for option in item['options']))}</small>" if item.get("options") else "")
+            + "</dd>"
             for item in questions) + "</dl>")
     if live and (run is not None or trace_dir(root, ticket["id"], attempt["attempt"]).is_dir()):
         parts.append(activity_placeholder(ticket["id"], attempt["attempt"]))
@@ -688,7 +702,8 @@ def serve_board(root, port):
                     question = fields["question"][0]
                     if sequence < 1 or not re.fullmatch(r"[0-9a-f]{32}", monitor_id) or not re.fullmatch(r"[0-9a-f]{32}", question):
                         raise ValueError
-                    answer_worker(root, identifier, sequence, monitor_id, question, fields["answer"][0])
+                    answer_worker(root, identifier, sequence, monitor_id, question, fields.get("answer", [""])[0],
+                                  int(fields["option"][0]) if "option" in fields else None)
                     self.send_content("Answer saved; waiting for the worker to receive it.", 202, "text/plain")
                     return
                 if sequence < 1 or not re.fullmatch(r"[0-9a-f]{32}", monitor_id):

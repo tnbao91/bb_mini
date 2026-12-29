@@ -43,7 +43,7 @@ Tickets and workers
   assign TICKET WORKER [OPTIONS]          Create a worker handoff.
   run [OPTIONS] TICKET WORKER -- COMMAND  Assign and launch with monitoring.
   monitor TICKET ATTEMPT -- COMMAND       Launch a previously assigned worker.
-  ask QUESTION                            Ask the user from a monitored worker.
+  ask QUESTION [--option TEXT ...]        Ask the user from a monitored worker.
   report RESULT [OPTIONS]                 Submit the current worker's verdict.
   evidence-dir TICKET ATTEMPT             Locate temporary evidence for an attempt.
   result TICKET ATTEMPT RESULT [OPTIONS]  Record a verdict manually.
@@ -636,6 +636,8 @@ def main():
 
     ask = commands.add_parser("ask", help="Ask the user a question and wait for the answer on the Board.")
     ask.add_argument("question", type=nonempty)
+    ask.add_argument("--option", action="append", type=nonempty, default=[], metavar="TEXT",
+                     help="A choice, as 'Label' or 'Label: what it means'. Repeat for 2 to 6 choices, recommended first.")
 
     report = commands.add_parser("report", help="Submit the current monitored worker's result for review.")
     report.add_argument("result", choices=RESULT_STATES)
@@ -713,7 +715,7 @@ def main():
         elif args.command == "update":
             update_project(args.project)
         elif args.command == "ask":
-            print(ask_worker(args.question), flush=True)
+            print(ask_worker(args.question, args.option), flush=True)
         elif args.command == "report":
             report_worker_result(args)
         elif args.command in ("monitor", "run"):

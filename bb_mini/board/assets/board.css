@@ -108,10 +108,15 @@ main:focus { outline: 0; }
 .worker-now { color: var(--muted); font-size: 13px; }
 .worker-now code { color: var(--ink); }
 .worker-question { margin: 12px 0 8px; font-size: 16px; }
-.worker-card form[action$="/answer"] { display: flex; align-items: flex-end; gap: 8px; max-width: 760px; }
-.worker-card textarea { flex: 1; }
-.worker-card form[action$="/answer"] button { flex: none; color: var(--accent-on); background: var(--accent); border-color: var(--accent); }
-.worker-card form[action$="/answer"] button:hover { color: var(--accent-on); filter: brightness(.9); }
+.worker-card form[action$="/answer"] { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; max-width: 760px; }
+.worker-card textarea { flex: 1; min-width: 0; }
+.worker-card form[action$="/answer"] > button { flex: none; color: var(--accent-on); background: var(--accent); border-color: var(--accent); }
+.worker-card form[action$="/answer"] > button:hover { color: var(--accent-on); filter: brightness(.9); }
+.answer-options { display: grid; gap: 8px; width: 100%; }
+.answer-options button { display: block; width: 100%; padding: 10px 14px; text-align: left; font-weight: 400; }
+.answer-options button:hover { border-color: var(--accent); background: var(--accent-soft); }
+.answer-options strong { display: block; }
+.answer-options span { display: block; margin-top: 2px; color: var(--muted); font-size: 13px; }
 .worker-card form:not([action$="/answer"]) { position: absolute; top: 9px; right: 12px; }
 .worker-card form[action$="/stop"] button { border-color: transparent; background: transparent; color: var(--danger-ink); }
 .worker-card form[action$="/stop"] button:hover { background: var(--danger-soft); }
@@ -209,6 +214,7 @@ body.drawer-open { overflow: hidden; }
 .run-facts small { color: var(--muted); font-size: 12px; }
 .exchange { margin: 6px 0 14px; }
 .exchange dt { font-weight: 600; }
+.exchange small { display: block; color: var(--muted); }
 .exchange dd { margin: 2px 0 10px; padding-left: 12px; border-left: 2px solid var(--accent); }
 .confirm-dialog { width: min(92vw, 420px); padding: 24px; }
 .confirm-dialog h2 { margin-bottom: 8px; font-size: 19px; }

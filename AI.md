@@ -9,7 +9,7 @@ Your session coordinates tickets and launches workers. Each worker implements an
 1. Read the files at `BB_GUIDE_PATH`, `BB_TICKET_PATH`, and `BB_HANDOFF_PATH`.
 2. Work in `BB_WORKTREE_PATH` on `BB_WORKER_BRANCH`, and run the ticket's checks.
 3. Save real test output, screenshots, or recordings in `BB_EVIDENCE_DIR`.
-4. If you need a user decision, run `"$BB_CLI_PATH" ask "Question"` and wait for the printed answer. Do not guess.
+4. If you need a user decision, run `"$BB_CLI_PATH" ask "Question"` and wait for the printed answer. Do not guess. When the choices are clear, add 2 to 6 of them, recommended first: `--option "Label: what it means"`.
 5. Commit the verified changes, then submit your verdict before you exit:
 
 ```sh

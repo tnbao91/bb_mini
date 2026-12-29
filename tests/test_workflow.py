@@ -68,7 +68,7 @@ class WorkflowTests(unittest.TestCase):
     def test_worker_question_waits_for_board_answer_and_keeps_attempt(self):
         self.new_ticket("T-1")
         script = ("import os, subprocess, sys; "
-                  "answer = subprocess.check_output([os.environ['BB_CLI_PATH'], 'ask', 'Which option?'], text=True); "
+                  "answer = subprocess.check_output([os.environ['BB_CLI_PATH'], 'ask', 'Which option?', '--option', 'Keep <b>: Safe choice', '--option', 'Drop'], text=True); "
                   "print('ANSWER=' + answer.strip(), flush=True); "
                   "subprocess.run([os.environ['BB_CLI_PATH'], 'report', 'BLOCKED', '--summary', 'Answered', '--blocker', answer.strip()], check=True)")
         with subprocess.Popen([self.cli, "serve", "--port", "0"], stdout=subprocess.PIPE,
@@ -91,12 +91,17 @@ class WorkflowTests(unittest.TestCase):
                 self.assertIn('Which option?', view)
                 token = re.search(r"name='token' value='([^']+)'", view)[1]
                 fields = {'token': token, 'ticket': 'T-1', 'attempt': '1', 'monitor': question['monitor'],
-                          'question': question['id'], 'answer': 'Use option A'}
+                          'question': question['id'], 'option': '0'}
+                self.assertIn("<strong>Keep &lt;b&gt;</strong><span>Safe choice</span>", view)
+                self.assertIn("name='option' value='1' formnovalidate><strong>Drop</strong></button>", view)
                 def submit(values):
                     return urlopen(Request(url + '/worker-monitors/answer', data=urlencode(values).encode()), timeout=5)
                 with self.assertRaises(HTTPError) as invalid:
                     submit({**fields, 'question': '0' * 32})
                 self.assertEqual(invalid.exception.code, 409)
+                with self.assertRaises(HTTPError) as missing:
+                    submit({**fields, 'option': '2'})
+                self.assertEqual(missing.exception.code, 409)
                 with submit(fields) as response:
                     self.assertEqual(response.status, 202)
                 with self.assertRaises(HTTPError) as duplicate:
@@ -104,11 +109,11 @@ class WorkflowTests(unittest.TestCase):
                 self.assertEqual(duplicate.exception.code, 409)
                 stdout, stderr = worker.communicate(timeout=15)
                 self.assertEqual(worker.returncode, 0, stderr)
-                self.assertIn('ANSWER=Use option A', stdout)
+                self.assertIn('ANSWER=Keep <b>: Safe choice', stdout)
                 self.assertEqual(json.loads(path.read_text())[0]['status'], 'received')
                 with urlopen(url, timeout=5) as response:
                     html = response.read().decode()
-                self.assertIn('Use option A', html)
+                self.assertIn('Keep &lt;b&gt;: Safe choice<small>Options: Keep &lt;b&gt; · Drop</small>', html)
                 self.assertIn('Which option?', html)
             finally:
                 if worker and worker.poll() is None:
@@ -126,6 +131,11 @@ class WorkflowTests(unittest.TestCase):
         state = {"phase": "running", "monitor_id": "a" * 32, "last_heartbeat_at": time.time()}
         runtime.write_text(json.dumps(state))
         env = {**os.environ, "BB_HANDOFF_PATH": str(handoff)}
+        for options in (["Only one"], ["Same", "Same"], [str(number) for number in range(7)]):
+            arguments = [part for option in options for part in ("--option", option)]
+            result = subprocess.run([self.cli, "ask", "Which?", *arguments], env=env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("Give 2 to 6 different options", result.stderr)
         with subprocess.Popen([self.cli, "ask", "Which option?"], env=env, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, text=True) as worker:
             try:

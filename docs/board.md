@@ -30,7 +30,7 @@ Open a ticket to see:
 
 **Workers** shows the latest handoff of each assigned ticket in three groups: **Needs attention**, **Running**, and **Finished**.
 
-When a monitored worker runs `bb ask`, its question appears here as **Waiting for your answer**. Write the answer and select **Send answer**. The status stays **Answer sent** until the worker receives it. The exchange is also kept in the attempt.
+When a monitored worker runs `bb ask`, its question appears here as **Waiting for your answer**. Select one of the offered options, which sends it at once, or write an answer and select **Send answer**. The status stays **Answer sent** until the worker receives it. The exchange is also kept in the attempt.
 
 Use **Stop worker** and confirm to stop that worker process. The monitor records the final telemetry, and waits up to ten seconds before forcing an unresponsive worker to stop. The run is marked interrupted, and its logs and any submitted report are kept. An offline monitor, or one started with an older release, has no stop button.
 
