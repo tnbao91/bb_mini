@@ -21,8 +21,9 @@ from bb_mini import __version__
 from bb_mini.blockers import merge_refusals, record_merges
 from bb_mini.board.registry import ask_board, board_id, registry_dir
 from bb_mini.board.server import BoardServer, open_board_server, render_board, render_monitors, times_overview, worker_times
-from bb_mini.github import delete_remote_branch, merge_options
-from bb_mini.start import cancel_options, main_branch, main_sides, refresh, start_options
+from bb_mini.cleanup import cleanup_options
+from bb_mini.github import merge_options
+from bb_mini.start import main_branch, main_sides, refresh, start_options
 from bb_mini.store import WorkflowError, load_attempts, monitor_lock
 from bb_mini.workers.launch import change_ticket, worker_choices, worker_command
 from bb_mini.workers.monitor import process_start_marker
@@ -775,8 +776,8 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
                 self.assertEqual(change("release", ticket="T-2", needed="T-9"), 409)
                 self.assertEqual(change("reopen"), 409)
                 self.assertNotIn("cancelled", self.ticket_data("T-1"))
-                with urlopen(f"{url}/cancel-options?ticket=T-1", timeout=10) as response:
-                    self.assertEqual(json.load(response)["cleanup"]["names"], ["H-1"])
+                with urlopen(f"{url}/cleanup-options?ticket=T-1", timeout=10) as response:
+                    self.assertEqual(json.load(response)["tickets"][0]["worktrees"]["names"], ["H-1"])
                 self.assertEqual(change("cancel", reason="--undo\nkhông cần nữa", clean="1"), 202)
                 self.assertEqual(self.ticket_data("T-1")["cancelled"]["reason"], "--undo không cần nữa")
                 deadline = monotonic() + 15
@@ -909,54 +910,112 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
         self.assertEqual((merge["github"]["pr"], merge["cleanup"]), (pr, "complete"))
         self.assertEqual(change("/tickets/merge", ticket="T-1", needed="1", method="squash")[0], 409)
 
-    def test_merge_deletes_the_branch_on_github_and_the_worktree_when_the_user_selects_it(self):
+    def github_ticket(self, *work, **options):
+        """A project on GitHub with the passed ticket T-1. Returns its root, the state file of GitHub, and a function that finds a branch there."""
         pr, branch = "https://github.com/example/project/pull/12", "feature/ticket-t-1-T-1-H-1"
         self.run_cli("git", "-C", self.project, "branch", "-M", "main")
         (self.project / ".git/info/exclude").write_text(".bb/\nbuild\n")
         self.new_ticket("T-1")
-        self.work("T-1", "one", reference=pr, ignored="build")
+        self.work("T-1", *work, reference=pr, ignored="build", **options)
         home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "github"
         state = fake_github(home, self.project, branch, pr)
-        good, root, tree = json.loads(state.read_text()), self.workflow.resolve(), self.workflow / ".worktrees/T-1/H-1"
+        self.enterContext(patch.dict(os.environ, {"PATH": f"{home}{os.pathsep}{os.environ['PATH']}"}))
 
-        def remote():
-            return self.run_cli("git", "-C", self.project, "ls-remote", "origin", f"refs/heads/{branch}").stdout
+        def commit(name=branch):
+            return self.run_cli("git", "-C", self.project, "ls-remote", "origin", f"refs/heads/{name}").stdout[:40]
+        return self.workflow.resolve(), state, commit
 
-        with patch.dict(os.environ, {"PATH": f"{home}{os.pathsep}{os.environ['PATH']}"}):
-            for update in ({"into": {branch: [{"number": 13}]}}, {"repository": {**good["repository"], "deleteBranchOnMerge": True}},
-                           {"pull": {**good["pull"], "isCrossRepository": True}}, {"pull": {**good["pull"], "isDraft": True}}):
-                with self.subTest(update=update):
-                    state.write_text(json.dumps({**good, **update}))
-                    self.assertIsNone(merge_options(root, "T-1")["remote_branch"])
-            state.write_text(json.dumps(good))
-            self.assertEqual(merge_options(root, "T-1")["remote_branch"], branch)
-            self.assertEqual(cancel_options(root, "T-1")["cleanup"]["ignored"], ["build"])
+    def test_clean_up_after_a_merge(self):
+        root, state, commit = self.github_ticket("one")
+        branch, tree, clone = "feature/ticket-t-1-T-1-H-1", root / ".worktrees/T-1/H-1", state.parent / "clone"
+        head = commit()
 
-            # Somebody pushes to the branch after the merge, so it is not only the reviewed work, and it stays.
-            read, change = self.serve_board()
-            self.assertEqual(change("/tickets/merge", ticket="T-1", needed="1", method="squash")[0], 202)
-            self.assertTrue(remote())
-            clone = home / "clone"
-            self.run_cli("git", "-C", clone, "fetch", "-q", "origin")
-            self.run_cli("git", "-C", clone, "push", "-q", "origin", f"main:refs/heads/{branch}", "--force")
-            self.assertIn("could not delete the branch", delete_remote_branch(root, "T-1"))
-            self.assertTrue(remote())
-            self.run_cli("git", "-C", clone, "push", "-q", "origin", f"{good['pull']['headRefOid']}:refs/heads/{branch}", "--force")
-            state.write_text(json.dumps({**json.loads(state.read_text()), "into": {branch: [{"number": 13}]}}))
-            self.assertIn("an open pull request goes into it", delete_remote_branch(root, "T-1"))
-            state.write_text(json.dumps({**json.loads(state.read_text()), "into": {}}))
-            self.assertIsNone(delete_remote_branch(root, "T-1"))
-            self.assertEqual(remote(), "")
-            self.assertIsNone(delete_remote_branch(root, "T-1"))  # It is already deleted.
+        def update(**changes):
+            state.write_text(json.dumps({**json.loads(state.read_text()), **changes}))
+        [row] = cleanup_options(root, "T-1")["tickets"]
+        self.assertEqual(row["worktrees"]["ignored"], ["build"])
+        self.assertEqual(row["branches"], [{"name": branch, "commit": head, "merged": False, "accepted": True, "closes": 12, "used": None}])
+        self.assertEqual(cleanup_options(root)["tickets"], [])  # The list of all has only finished tickets.
+        read, change = self.serve_board()
+        self.assertNotIn("data-ticket-id=''", read())
+        selected = {"clean": "T-1", "branch": f"T-1 {branch} {head}"}
+        self.assertIn("is not finished", change("/tickets/clean", **selected)[1])
+        self.assertTrue(commit())
+        self.assertTrue(tree.is_dir())
 
-            # Without the selection, the worktree stays, and the card shows it.
-            self.assertTrue(tree.is_dir())
-            self.assertRegex(read(), r"<p class='card-note'>Worktree kept · \d+ MB</p>")
-            self.assertEqual(change("/tickets/clean", ticket="T-1")[0], 202)
-            self.wait_until(lambda: self.ticket_data("T-1")["merge"]["cleanup"] == "complete")
+        # Without a selection, both stay, and the card shows them.
+        self.assertEqual(change("/tickets/merge", ticket="T-1", needed="1", method="squash")[0], 202)
+        self.assertRegex(read(), r"<p class='card-note'>Worktree kept · \d+ MB · Branch kept on GitHub</p>")
+        self.assertRegex(read(), r"data-ticket-id=''>Clean up · \d+ MB</button>")
+        [row] = cleanup_options(root)["tickets"]
+        self.assertTrue(row["branches"][0]["merged"])
+
+        # Somebody pushes after the user saw the branch.
+        self.run_cli("git", "-C", clone, "fetch", "-q", "origin")
+        self.run_cli("git", "-C", clone, "push", "-q", "origin", f"main:refs/heads/{branch}", "--force")
+        status, answer = change("/tickets/clean", branch=selected["branch"])
+        self.assertEqual(status, 409)
+        self.assertIn("it has new commits", answer)
+        self.assertIn("it has new commits", self.ticket_data("T-1")["cleanup_note"])
+        self.run_cli("git", "-C", clone, "push", "-q", "origin", f"{head}:refs/heads/{branch}", "--force")
+        # GitHub closes a pull request if its target branch is deleted.
+        update(pulls=[{"number": 13, "headRefName": "other", "baseRefName": branch, "isCrossRepository": False}])
+        self.assertEqual(cleanup_options(root)["tickets"][0]["branches"][0]["used"], 13)
+        self.assertIn("pull request #13 goes into it", change("/tickets/clean", branch=selected["branch"])[1])
+        self.assertTrue(commit())
+        update(pulls=[])
+        self.assertEqual(change("/tickets/clean", **selected)[0], 202)
+        self.assertEqual(commit(), "")
+        self.wait_until(lambda: self.ticket_data("T-1")["merge"]["cleanup"] == "complete")
         self.assertFalse(tree.exists())
-        self.assertNotIn("Worktree kept", read())
-        self.assertEqual(self.run_cli("git", "-C", self.project, "branch", "--list", branch).stdout, "")
+        self.assertNotIn("cleanup_note", self.ticket_data("T-1"))
+        self.assertNotIn("class='card-note'", read())
+        self.assertNotIn("data-ticket-id=''", read())
+
+        # Somebody deletes the branch on GitHub, and Git here does not know that yet.
+        self.run_cli("git", "-C", self.project, "update-ref", f"refs/remotes/origin/{branch}", head)
+        self.assertIn("Branch kept on GitHub", read())
+        self.assertEqual(cleanup_options(root), {"tickets": [], "warning": None})
+        self.assertNotIn("Branch kept on GitHub", read())
+        self.run_cli("git", "-C", self.project, "update-ref", f"refs/remotes/origin/{branch}", head)
+        (state.parent / "gh").write_text("#!/bin/sh\nexit 1\n")
+        self.run_cli("git", "-C", clone, "push", "-q", "origin", f"{head}:refs/heads/{branch}")
+        self.assertIn("cannot show the branches on GitHub", cleanup_options(root)["warning"])
+
+    def test_merge_deletes_what_the_user_selected(self):
+        root, _, commit = self.github_ticket("one")
+        _, change = self.serve_board()
+        self.assertEqual(change("/tickets/merge", ticket="T-1", needed="1", method="squash", clean="T-1",
+                                branch=f"T-1 feature/ticket-t-1-T-1-H-1 {commit()}")[0], 202)
+        self.assertEqual(commit(), "")
+        self.wait_until(lambda: self.ticket_data("T-1")["merge"]["cleanup"] == "complete")
+        self.assertFalse((root / ".worktrees/T-1/H-1").exists())
+
+    def test_clean_up_a_cancelled_ticket(self):
+        root, _, commit = self.github_ticket("one")
+        read, change = self.serve_board()
+        self.assertEqual(change("/tickets/cancel", ticket="T-1", reason="Not needed")[0], 202)
+        self.assertIn("Worktree kept", read())
+        [row] = cleanup_options(root)["tickets"]
+        self.assertTrue(row["cancelled"])
+        self.assertFalse(row["branches"][0]["merged"])
+        self.assertEqual(row["branches"][0]["closes"], 12)
+        self.assertEqual(change("/tickets/clean", clean="T-1", branch=f"T-1 {row['branches'][0]['name']} {commit()}")[0], 202)
+        self.assertEqual(commit(), "")
+        self.wait_until(lambda: not (root / ".worktrees/T-1/H-1").exists())
+        # The work is not merged, so its commits stay on this computer.
+        self.assertTrue(self.run_cli("git", "-C", self.project, "branch", "--list", row["branches"][0]["name"]).stdout)
+        self.wait_until(lambda: "card-note'>Worktree" not in read())
+
+    def test_close_does_not_call_the_work_of_an_earlier_attempt_merged(self):
+        root, _, commit = self.github_ticket("one", verdict="BLOCKED")
+        self.work("T-1", None, "--start-from", "main")  # The second worker finds that no change is necessary.
+        [row] = cleanup_options(root, "T-1")["tickets"]
+        self.assertEqual([(item["merged"], item["accepted"]) for item in row["branches"]], [(False, False)])
+        self.run_cli(self.cli, "done", "T-1", "--no-merge", status=1)  # The commits of the first worker stop the cleanup.
+        [row] = cleanup_options(root)["tickets"]
+        self.assertFalse(row["branches"][0]["merged"])
+        self.assertTrue(commit())
 
     def wait_until(self, done, seconds=20):
         deadline = monotonic() + seconds
@@ -1133,7 +1192,7 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
                 outdated.exception.close()
                 change("close", ticket="T-2", needed="1")
                 self.assertTrue(self.ticket_data("T-2")["merge"]["no_changes"])
-                change("clean", ticket="T-1")
+                change("clean", clean="T-1")
                 wait_for(lambda: self.ticket_data("T-1")["merge"]["cleanup"] == "complete")
                 self.assertFalse((self.workflow / ".worktrees/T-1/H-1").exists())
             finally:

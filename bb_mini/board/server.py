@@ -27,6 +27,7 @@ from bb_mini.workers.monitor import (
 from bb_mini.workers.launch import change_ticket, launch_worker, sync_models, worker_choices
 from bb_mini.workers.questions import answer_worker, question_alive, read_questions
 from bb_mini.workers.trace import recover_trace, redact, trace_dir
+from bb_mini.cleanup import clean_up, cleanup_options, kept_worktrees, remembered_branches
 from bb_mini.github import CHECKS_FAILED, FAILED, METHODS, PR, merge_options
 from bb_mini.evidence import PREFIX, local_evidence, open_evidence
 from bb_mini.store import (
@@ -36,7 +37,7 @@ from bb_mini.store import (
 from bb_mini import __version__
 from bb_mini.board import ASSETS
 from bb_mini.blockers import merge_refusals, record_merges, unrecorded_merges, waiting_tickets
-from bb_mini.start import cancel_options, made_no_commits, outdated_start, start_options, undeclared_tickets
+from bb_mini.start import made_no_commits, outdated_start, start_options, undeclared_tickets
 from bb_mini.checks import check_line, check_passed, read_checks
 from bb_mini.board.registry import board_id, other_boards, register, unregister
 from bb_mini.performance import load_policy
@@ -639,12 +640,23 @@ def size_text(value):
     return f"{value / 1e9:.0f} GB" if value >= 1e10 else f"{value / 1e9:.1f} GB" if value >= 1e9 else f"{max(1, round(value / 1e6))} MB"
 
 
+def cleanup_button(root, tickets, attempts, branches):
+    """Opens the list of all that finished tickets left. Without anything to delete, there is no button."""
+    trees = [(ticket.get("merge") or ticket.get("cancelled")).get("kept_bytes") for identifier, ticket in tickets.items()
+             if (ticket.get("merge") or {}).get("cleanup") != "pending" and kept_worktrees(root, ticket, attempts.get(identifier, ()))]
+    if not trees and not branches:
+        return ""
+    # A size that leaves out a worktree would mislead.
+    size = f" · {size_text(sum(trees))}" if trees and all(trees) else ""
+    return f"<button type='button' data-ticket-action='clean' data-ticket-id=''>Clean up{size}</button>"
+
+
 def short_list(identifiers, limit=3):
     more = len(identifiers) - limit
     return ", ".join(identifiers[:limit]) + (f" +{more}" if more > 0 else "")
 
 
-def render_ticket(root, ticket, body, attempts, tickets, runs, all_attempts, merged, *, needed_by=(), live=False, activity=True, control_token=None):
+def render_ticket(root, ticket, body, attempts, tickets, runs, all_attempts, merged, *, needed_by=(), branches=(), live=False, activity=True, control_token=None):
     identifier = html_text(ticket["id"])
     created, updated, completed = ticket_times(ticket, attempts)
     state = ticket_state(ticket, attempts, tickets, all_attempts)
@@ -690,22 +702,24 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, all_attempts, mer
                f"<p>No CI ran on <code>{html_text(proof['head'])}</code>.</p>")
             + (f"<p class='callout needs-work'>Merged with failed checks: {html_text(', '.join(failed))}</p>" if failed else "")
         )
-    kept = merge and merge.get("cleanup") in ("blocked", "pending") and any(
-        (root / attempt["worktree"]).is_dir() for attempt, _ in attempts if attempt.get("worktree"))
-    if kept:
-        size = f" · {size_text(merge['kept_bytes'])}" if merge.get("kept_bytes") else ""
-        note = f"<p class='card-note'>{'Worktree kept' + size if merge['cleanup'] == 'blocked' else 'Deleting the worktree…'}</p>"
-    if merge and merge.get("remote_branch_note"):
-        merge_html += f"<p class='callout needs-work'>{html_text(merge['remote_branch_note'])}</p>"
-    if kept and live and merge["cleanup"] == "pending":
-        merge_html += ("<p>bb_mini deletes the worktree now. If it is still here after some minutes, delete it again.</p>"
-                       + ticket_button("clean", ticket["id"], "Delete worktree"))
-    if merge and merge.get("cleanup_error"):
-        if live and merge.get("only_ignored_files"):
-            merge_html += ("<p>bb_mini kept the worktree, because it contains files that Git ignores.</p>"
-                           + ticket_button("clean", ticket["id"], "Delete worktree"))
-        else:
-            merge_html += f"<p class='callout needs-work'>{html_text(merge['cleanup_error'])}</p>"
+    kept = kept_worktrees(root, ticket, attempts)
+    pending = kept and merge and merge["cleanup"] == "pending"
+    size = (merge or cancelled or {}).get("kept_bytes")
+    left = (["Deleting the worktree…"] if pending else [f"Worktree kept{f' · {size_text(size)}' if size else ''}"] if kept else [])
+    if branches:
+        left.append("Branch kept on GitHub" if len(branches) == 1 else f"{len(branches)} branches kept on GitHub")
+    if left:
+        note += f"<p class='card-note'>{' · '.join(left)}</p>"
+    if merge and merge.get("cleanup_error") and not merge.get("only_ignored_files"):
+        merge_html += f"<p class='callout needs-work'>{html_text(merge['cleanup_error'])}</p>"
+    if ticket.get("cleanup_note"):
+        merge_html += f"<p class='callout needs-work'>{html_text(ticket['cleanup_note'])}</p>"
+    if left:
+        merge_html += ("<p>bb_mini deletes the worktree now. If it is still here after some minutes, clean up again.</p>" if pending else
+                       "<p>bb_mini kept the worktree, because it contains files that Git ignores.</p>" if kept and merge and merge.get("only_ignored_files") else
+                       "<p>bb_mini kept the worktree.</p>" if kept else "")
+        merge_html += "".join(f"<p>On GitHub: <code>{html_text(name)}</code></p>" for name in branches)
+        merge_html += ticket_button("clean", ticket["id"], "Clean up") if live else ""
     tags = [ticket_label(ticket, key) if key == "difficulty" else ticket[key] for key in ("type", "domain", "difficulty") if ticket.get(key)]
     tags_html = html_text(" · ".join(tags))
     worker = f"{html_text(latest['worker'])} · H-{latest['attempt']}" if latest else ""
@@ -769,9 +783,7 @@ def ticket_dialog(control_token):
             "<label><span></span><textarea name='reason' rows='3'></textarea></label>"
             "<p class='callout needs-work' data-warning hidden></p><input type='hidden' name='failed'>"
             "<label class='run-check'><input type='checkbox' name='accept' value='1'> <span></span></label>"
-            "<div class='cleanup' hidden><label class='run-check'><input type='checkbox' name='clean' value='1'> <span></span></label>"
-            "<p class='panel-note'></p></div>"
-            "<label class='run-check'><input type='checkbox' name='remote' value='1'> <span></span></label><p class='notice' role='alert' hidden></p>"
+            "<div class='leftovers' hidden></div><p class='notice' role='alert' hidden></p>"
             "<div class='confirm-actions'><button type='button' data-ticket-close>Keep as is</button>"
             "<button type='submit' data-accept></button><button type='submit' name='next' value='run' hidden>Save and run again</button></div></form></dialog>")
 
@@ -809,11 +821,12 @@ def render_board(root, *, live=False, activity=True, control_token=None):
     groups = {state: [] for state in STATES}
     merged = unrecorded_merges(root, tickets, attempts)
     needed_by, followers = waiting_tickets(tickets)
+    branches = remembered_branches(root, tickets, attempts)
     for identifier, handoffs in attempts.items():
         ticket, body = records[identifier]
         try:
             state, updated, card = render_ticket(root, ticket, body, handoffs, tickets, runs, attempts, merged, needed_by=needed_by[identifier],
-                                                 live=live, activity=activity, control_token=control_token)
+                                                 branches=branches.get(identifier, ()),                                                 live=live, activity=activity, control_token=control_token)
         except (OSError, WorkflowError, KeyError, TypeError, ValueError):
             skipped.append(identifier)
             continue
@@ -855,6 +868,7 @@ def render_board(root, *, live=False, activity=True, control_token=None):
     values = {
         "UPDATED": timestamp(),
         "PROGRESS": progress,
+        "CLEANUP": cleanup_button(root, tickets, attempts, branches) if live else "",
         "MODE": mode,
         "LIVE": "true" if live else "false",
         "RUN_DIALOG": ("<dialog id='run-dialog' class='confirm-dialog' aria-labelledby='run-title'><h2 id='run-title'>Run</h2>"
@@ -1133,13 +1147,24 @@ def serve_board(root, port=None):
                 limit = 65536 if self.path in ("/worker-monitors/answer", "/workers/run") or self.path.startswith("/tickets/") else 4096
                 if not 0 < length <= limit or self.headers.get_content_type() != "application/x-www-form-urlencoded":
                     raise ValueError
-                fields = parse_qs(self.rfile.read(length).decode("ascii"), max_num_fields=512 if self.path == "/worker-monitors/answer" else 10)
+                fields = parse_qs(self.rfile.read(length).decode("ascii"), max_num_fields=512 if self.path in ("/worker-monitors/answer", "/tickets/clean") else 50)
                 token = fields["token"][0].encode("ascii")
                 if not compare_digest(token, control_token.encode("ascii")):
                     self.send_error(403)
                     return
                 if self.path == "/models/sync":
                     self.send_content(json.dumps(sync_models(root)), mime="application/json")
+                    return
+                # Each selected branch is its ticket, its name, and the commit that the user saw.
+                branches = {}
+                for value in fields.get("branch", []) if self.path.startswith("/tickets/") else []:
+                    owner, name, commit = value.split(" ")
+                    branches.setdefault(ticket_id(owner), {})[name] = commit
+                if self.path == "/tickets/clean":
+                    notes = clean_up(root, [ticket_id(value) for value in fields.get("clean", [])], branches)
+                    if notes:
+                        raise WorkflowError(" ".join(notes))
+                    self.send_content("Cleaned.", 202, "text/plain")
                     return
                 identifier = ticket_id(fields["ticket"][0])
                 if self.path == "/workers/run":
@@ -1168,7 +1193,7 @@ def serve_board(root, port=None):
                     needed = (ticket_id(fields["needed"][0]) if action == "release" else
                               str(int(fields["needed"][0])) if action in ("close", "merge", "request-changes", "result") else "")
                     change_ticket(root, identifier, action, reason=reason, clean="clean" in fields, needed=needed, choice=choice, accepted=accepted,
-                                  remote="remote" in fields)
+                                  branches=branches.get(identifier))
                     self.send_content(f"Changed {identifier}.", 202, "text/plain")
                     return
                 sequence = int(fields["attempt"][0])
@@ -1217,7 +1242,7 @@ def serve_board(root, port=None):
                 return
             url = urlsplit(self.path)
             params = parse_qs(url.query)
-            if url.path not in ("/", "/worker-events", "/worker-monitors", "/worker-evidence", "/worker-activity", "/boards", "/board-status", "/run-options", "/cancel-options",
+            if url.path not in ("/", "/worker-events", "/worker-monitors", "/worker-evidence", "/worker-activity", "/boards", "/board-status", "/run-options", "/cleanup-options",
                                 "/merge-options"):
                 self.send_error(404)
                 return
@@ -1228,10 +1253,10 @@ def serve_board(root, port=None):
                 if url.path == "/board-status":
                     self.send_content(json.dumps(board_status(root)), mime="application/json")
                     return
-                if url.path in ("/run-options", "/cancel-options", "/merge-options"):
-                    options = {"/run-options": start_options, "/cancel-options": cancel_options, "/merge-options": merge_options}[url.path]
+                if url.path in ("/run-options", "/cleanup-options", "/merge-options"):
+                    options = {"/run-options": start_options, "/cleanup-options": cleanup_options, "/merge-options": merge_options}[url.path]
                     try:
-                        self.send_content(json.dumps(options(root, ticket_id(params["ticket"][0]))), mime="application/json")
+                        self.send_content(json.dumps(options(root, *map(ticket_id, params.get("ticket", []) if options is cleanup_options else params["ticket"][:1]))), mime="application/json")
                     except WorkflowError as error:
                         self.send_content(str(error), 409, "text/plain")
                     return

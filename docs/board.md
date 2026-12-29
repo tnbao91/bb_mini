@@ -68,7 +68,7 @@ Open a ticket to see its buttons below **Next step**. The cards on the Board hav
 | **Stop waiting for T-1** | The ticket waits for a ticket that was cancelled or deleted | Removes that dependency |
 | **Cancel ticket** | Ready, In Review, Needs Work, or Blocked | The ticket moves to Done as Cancelled |
 | **Reopen ticket** | The ticket was cancelled | The ticket goes back to its last state |
-| **Delete worktree** | Done, and the card shows **Worktree kept** | Deletes the worktree after your confirmation |
+| **Clean up** | Done, and a worktree or a branch on GitHub stays | [Deletes what you select](#clean-up) |
 | **Copy worktree path** | The worktree of the last attempt is there | Copies the path, so that you can try the work |
 
 ### Run a ticket
@@ -110,20 +110,7 @@ The ticket shows the checks that failed. To avoid this decision, set the [requir
 
 If no CI ran on the commit, the dialog shows a warning, and you can merge. Examine the checks of the worker first.
 
-bb_mini uses your `gh` account. It does not bypass the branch rules.
-
-### Clean up after a merge
-
-After a merge or **Close ticket**, bb_mini deletes the worktree and the local branch. If the worktree has files that Git ignores, such as build folders, the dialog asks you first:
-
-| Option | Selected at the start | Result |
-| --- | --- | --- |
-| **Delete the old worktree** | Yes, but not if a file looks private, such as `.env` | Deletes the worktree, these files, the local branch, and the evidence files of the worker |
-| **Delete the branch on GitHub** | Yes. Only for **Merge pull request** | Deletes the branch if it has only the commit that you examined |
-
-- The dialog shows the size of the worktree and the names of the ignored files.
-- You do not see the option for the branch if GitHub deletes it automatically, if it is in a fork, or if a different open pull request goes into it.
-- If you keep the worktree, the card in **Done** shows **Worktree kept** and its size. This is also the result if you merge on GitHub. To delete it later, open the ticket and select **Delete worktree**.
+bb_mini uses your `gh` account. It does not bypass the branch rules. The dialog can also [delete the worktree and the branch](#clean-up).
 
 If the work is based on a ticket that is not merged, the dialog tells you to merge that ticket first. If you do not, the merge also includes the changes of that ticket.
 
@@ -144,9 +131,34 @@ Sometimes a worker stops without a result, for example after a restart of the co
 
 bb_mini refuses the result if the worker process continues to run. You cannot record `PASS` on the Board. Use [`bb result`](tickets.md#record-a-result) for that.
 
+### Clean up
+
+A ticket can leave a worktree on your computer and branches on GitHub. You can delete them in three places:
+
+- **When you finish the ticket.** The dialogs of **Merge pull request**, **Close ticket**, and **Cancel ticket** show what stays.
+- **For one ticket in Done.** Open it and select **Clean up**.
+- **For all tickets in Done.** Select **Clean up** next to the search field. The button shows only if there is something to delete.
+
+![The list of what finished tickets left, with options to delete each worktree and each branch on GitHub](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/clean-up.png)
+
+bb_mini selects the items of merged and closed tickets for you, but not these:
+
+| Not selected | Why |
+| --- | --- |
+| Each item of a cancelled ticket | The work is not merged |
+| A worktree with a file that looks private, such as `.env` | You possibly need the file |
+| A branch with commits that are not merged | GitHub can have the only copy |
+
+- After a merge or **Close ticket**, bb_mini deletes a worktree without ignored files automatically. If a worktree has ignored files, such as build folders, the dialog shows their names and the size.
+- If you delete the worktree of a merged or closed ticket, bb_mini also deletes its local branch and the evidence files of the worker. It keeps the records.
+- bb_mini deletes a branch on GitHub only if it still has the commit that you saw. It keeps a branch if an open pull request goes into it.
+- If you delete the branch of an open pull request, GitHub closes that pull request. The dialog tells you this.
+- bb_mini shows only branches that it named. It does not show a branch that you selected with `--branch`.
+- A card in **Done** shows **Worktree kept** or **Branch kept on GitHub** until you delete them. This is also the result if you merge on GitHub.
+
 ### Cancel or release a ticket
 
-Select **Cancel ticket** and write a reason. bb_mini keeps the records. You can also delete the worktrees, but the dialog does not select this for you.
+Select **Cancel ticket** and write a reason. bb_mini keeps the records. You can also delete the worktrees and the branches on GitHub, but the dialog does not select them for you.
 
 ![The Cancel dialog with a reason and an option to delete the old worktree](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/cancel.png)
 

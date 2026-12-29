@@ -19,6 +19,7 @@ bb_mini/board/views.py
 bb_mini/checks.py
 bb_mini/cli.py
 bb_mini/evidence.py
+bb_mini/cleanup.py
 bb_mini/github.py
 bb_mini/install.py
 bb_mini/models.py

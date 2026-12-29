@@ -35,7 +35,8 @@ def git(*command):
 if args[:2] == ["pr", "view"]:
     print(json.dumps(state["pull"]))
 elif args[:2] == ["pr", "list"]:
-    print(json.dumps(state["into"].get(args[args.index("--base") + 1], [])))
+    pull = state["pull"]
+    print(json.dumps(state["pulls"] + ([{key: pull[key] for key in ("number", "headRefName", "baseRefName", "isCrossRepository")}] if pull["state"] == "OPEN" else [])))
 elif args[:2] == ["repo", "view"]:
     print(json.dumps(state["repository"]))
 elif args[0] == "api" and "/rules/branches/main" in args[1]:
@@ -78,7 +79,7 @@ def fake_github(directory, project, branch, url):
     gh.write_text(f"#!{sys.executable}\n{FAKE_GH}", encoding="utf-8")
     gh.chmod(0o755)
     state = directory / "pull.json"
-    state.write_text(json.dumps({"ci": "success", "lint": None, "required": [], "into": {}, "repository": {
+    state.write_text(json.dumps({"ci": "success", "lint": None, "required": [], "pulls": [], "repository": {
         "deleteBranchOnMerge": False,
         "mergeCommitAllowed": True, "squashMergeAllowed": True, "rebaseMergeAllowed": False, "viewerDefaultMergeMethod": "SQUASH"}, "pull": {
             "state": "OPEN", "url": url, "number": 12, "title": "Add <b>one</b>", "isDraft": False, "isCrossRepository": False, "headRefName": branch,

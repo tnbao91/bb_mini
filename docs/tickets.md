@@ -129,7 +129,7 @@ Then `done` deletes the worktree, the local branch, and the submitted evidence f
 Usually you do not run `done`. An open Board gets the target branch every five minutes and records the merges that it finds. `bb run` and `bb assign` do the same for the tickets that the new ticket waits for. Tickets that waited become **Ready**. They do not start automatically.
 
 - If a check refuses the merge, the ticket shows the reason. If GitHub checks failed, you can select **Record with failed checks**.
-- If a worktree has files that Git ignores, bb_mini records the merge and keeps the worktree. The card shows **Worktree kept**. Open the ticket and select **Delete worktree**.
+- If a worktree has files that Git ignores, bb_mini records the merge and keeps the worktree. The card shows **Worktree kept**. Open the ticket and select [**Clean up**](board.md#clean-up).
 - A ticket without commits has no merge. Examine it, then select **Close ticket**.
 
 ## Cancel a ticket
@@ -142,7 +142,7 @@ If a ticket is no longer necessary, select **Cancel ticket** on the Board, or ru
 
 The ticket moves to **Done** with the label **Cancelled**. It does not count as done in the progress or in Performance. bb_mini keeps its handoffs, logs, and cost.
 
-- `--clean` deletes its worktrees and the files in them that Git ignores. bb_mini keeps uncommitted work and branches with commits that are not merged.
+- `--clean` deletes its worktrees and the files in them that Git ignores. bb_mini keeps uncommitted work and branches with commits that are not merged. To delete a branch on GitHub, use [**Clean up**](board.md#clean-up) on the Board.
 - `./.bb/bb cancel T-1 --undo` opens the ticket again.
 
 Tickets that wait for a cancelled ticket stay **Blocked**, because they can need its work. If they do not, select **Stop waiting** in each one, or run:

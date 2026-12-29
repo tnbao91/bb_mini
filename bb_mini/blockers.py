@@ -5,6 +5,7 @@ from functools import lru_cache
 import json
 import subprocess
 
+from bb_mini.cleanup import forget_deleted_branches
 from bb_mini.start import FETCH_AGAIN_SECONDS, find_commit, made_no_commits, refresh, remote_branch
 from bb_mini.store import (
     ROOT, WorkflowError, atomic_write, load_project_records, load_ticket, monitor_lock, passed_attempt, ticket_path,
@@ -144,6 +145,8 @@ def record_merges(root, identifiers=None, *, max_age=FETCH_AGAIN_SECONDS, accept
                 error = str(problem)
             # A blocked cleanup is shown on the ticket; its merge is recorded all the same.
             tried[identifier] = None if load_ticket(root, identifier)[0].get("merge") else error
+        if recorded := [key for key, error in tried.items() if not error]:
+            forget_deleted_branches(root, recorded)
         refusals.update({key: error for key, error in tried.items() if error})
         atomic_write(refusals_path(root), json.dumps(refusals))
         return tried

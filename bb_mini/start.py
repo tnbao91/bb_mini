@@ -241,14 +241,6 @@ def worktree_cleanup(root, project, env, attempts):
             "private": any(PRIVATE_FILE.search(name.rstrip("/").rsplit("/", 1)[-1]) for name in ignored)}
 
 
-def cancel_options(root, identifier):
-    """What the Cancel dialog offers to delete."""
-    attempts = [attempt for attempt, _ in load_attempts(root, identifier)]
-    if not any(attempt.get("worktree") for attempt in attempts):
-        return {"cleanup": None}
-    return {"cleanup": worktree_cleanup(root, *project_git(root), attempts)}
-
-
 def start_options(root, identifier):
     """What the Run dialog offers for this ticket, with the default first."""
     ticket, body = load_ticket(root, identifier)

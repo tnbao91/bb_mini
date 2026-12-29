@@ -15,7 +15,7 @@ REMOTE = re.compile(r"(?:https://(?:[^/@]+@)?github\.com/|ssh://git@github\.com/
                     + REPOSITORY + r"(?:\.git)?/?$", re.IGNORECASE)
 PR = re.compile(r"https://github\.com/" + REPOSITORY + r"/pull/([1-9][0-9]*)/?$", re.IGNORECASE)
 FIELDS = "state,url,headRefName,headRefOid,baseRefName,mergeCommit,reviewDecision"
-MERGE_FIELDS = "state,url,number,title,isDraft,headRefOid,baseRefName,mergeable,mergeStateStatus,reviewDecision,commits,headRefName,isCrossRepository"
+MERGE_FIELDS = "state,url,number,title,isDraft,headRefOid,baseRefName,mergeable,mergeStateStatus,reviewDecision,commits"
 METHODS = {"merge": ("mergeCommitAllowed", "Create a merge commit"), "squash": ("squashMergeAllowed", "Squash into one commit"),
            "rebase": ("rebaseMergeAllowed", "Rebase")}
 PASSED = {"SUCCESS", "NEUTRAL", "SKIPPED"}
@@ -161,39 +161,6 @@ def reviewed_pull(root, identifier):
     return project, env, attempt, *target
 
 
-def open_pulls_into(project, env, repository, branch):
-    return github_json(project, env, "pr", "list", "--repo", repository, "--base", branch, "--state", "open", "--json", "number")
-
-
-def delete_remote_branch(root, identifier):
-    """Delete the branch of a recorded merge on GitHub, if it still has only the reviewed commit. Returns a note if it stays."""
-    merge = load_ticket(root, identifier)[0].get("merge") or {}
-    proof = merge.get("github")
-    if not proof:
-        return None
-    attempt = next(item for item, _ in load_attempts(root, identifier) if item["attempt"] == merge["attempt"])
-    branch, (project, env) = attempt["branch"], project_git(root)
-    try:
-        if open_pulls_into(project, env, PR.fullmatch(proof["pr"])[1], branch):
-            return f"bb_mini kept the branch {branch} on GitHub, because an open pull request goes into it."
-        base = (attempt.get("base_ref") or "").removeprefix("refs/heads/")
-        remote = git(project, env, "config", "--get", f"branch.{base}.remote", accepted=(0, 1)).stdout.strip() or "origin"
-        ref = f"refs/heads/{branch}"
-        # Git deletes the branch only if nobody pushed to it after the review. The hooks of the project are for new work.
-        deleted = subprocess.run(["git", "-C", project, "push", "--quiet", "--no-verify", f"--force-with-lease={ref}:{proof['head']}", remote, f":{ref}"],
-                                 env={**env, "GIT_TERMINAL_PROMPT": "0"}, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                 errors="replace", timeout=30, check=False)
-        if not deleted.returncode:
-            return None
-        left = subprocess.run(["git", "-C", project, "ls-remote", remote, ref], env={**env, "GIT_TERMINAL_PROMPT": "0"},
-                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30, check=False)
-        if not left.returncode and not left.stdout.strip():
-            return None  # GitHub, or a person, deleted it before.
-    except (OSError, subprocess.SubprocessError, WorkflowError):
-        pass
-    return f"bb_mini could not delete the branch {branch} on GitHub. Delete it there if it is not necessary."
-
-
 def merge_options(root, identifier):
     """What the Merge dialog shows: the pull request, the permitted methods, and all that prevents the merge."""
     project, env, attempt, pull, branch = reviewed_pull(root, identifier)
@@ -238,11 +205,8 @@ def merge_options(root, identifier):
         base = attempt.get("built_on") or {}
         if base.get("ticket") and base["ticket"] != identifier and not load_ticket(root, base["ticket"])[0].get("merge"):
             warnings.append(f"This pull request also contains the changes of {base['ticket']}, which is not merged. Merge {base['ticket']} first.")
-        # GitHub closes a pull request if the branch that it goes into is deleted. A branch of a fork belongs to someone else.
-        head = data["headRefName"]
-        removable = (not problems and not merged and not allowed["deleteBranchOnMerge"] and not data["isCrossRepository"]
-                     and head == attempt["branch"] and head != branch and not open_pulls_into(project, env, pull[1], head))
-        return {"attempt": attempt["attempt"], "remote_branch": head if removable else None, "number": data["number"], "title": data["title"], "url": data["url"], "branch": branch,
+        return {"attempt": attempt["attempt"], "auto_deletes": allowed["deleteBranchOnMerge"], "number": data["number"], "title": data["title"], "url": data["url"],
+                "branch": branch,
                 "methods": methods, "default": default if any(item["value"] == default for item in methods) else None,
                 "problems": problems, "warning": " ".join(warnings) or None, "failed": failed, "merged": merged}
     except (AttributeError, KeyError, TypeError, ValueError) as error:

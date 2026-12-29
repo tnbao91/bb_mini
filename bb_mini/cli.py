@@ -148,6 +148,7 @@ def cancel_ticket(root, args):
             if args.undo:
                 if not ticket.pop("cancelled", None):
                     raise WorkflowError(f"Ticket {args.ticket} is not cancelled.")
+                ticket.pop("cleanup_note", None)
                 body += "\n\n## Reopened"
             else:
                 if ticket.get("merge"):
@@ -157,6 +158,9 @@ def cancel_ticket(root, args):
                 if attempts and attempts[-1][0]["result"] is None:
                     raise WorkflowError(f"Attempt {attempts[-1][0]['attempt']} has no result yet. Stop its worker and record one with bb result first.")
                 ticket["cancelled"] = {"reason": args.reason, "recorded_at": timestamp()}
+                kept = [tree for attempt, _ in attempts if attempt.get("worktree") and (tree := root / attempt["worktree"]).is_dir()]
+                if size := folder_size(kept):
+                    ticket["cancelled"]["kept_bytes"] = size
                 body += f"\n\n## Cancelled\n\n{args.reason}"
             ticket["updated_at"] = timestamp()
             write_record(path, ticket, body)

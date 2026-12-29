@@ -350,11 +350,17 @@ class BrowserTests(unittest.TestCase):
         dialog.get_by_role("button", name="Close ticket").click()
         expect(page.locator("#drawer-meta")).to_contain_text("Done")
         expect(page.locator("[data-lane=done] .ticket-card")).to_contain_text("Worktree kept")
-        drawer.get_by_role("button", name="Delete worktree").click()
+        page.keyboard.press("Escape")
+        page.locator("#ticket-cleanup").get_by_role("button", name="Clean up").click()  # The list of all finished tickets.
+        expect(dialog).to_contain_text("T-2 · Fix the login")
         expect(dialog).to_contain_text("Also deletes files that Git ignores: build.")
+        expect(clean).to_be_checked()
+        clean.uncheck()
+        expect(dialog.get_by_role("button", name="Delete selected")).to_be_disabled()
+        clean.check()
         tree = self.cli.parent / ".worktrees/T-2/H-1"
         self.assertTrue(tree.exists())
-        dialog.get_by_role("button", name="Delete worktree").click()
+        dialog.get_by_role("button", name="Delete selected").click()
         expect(dialog).to_be_hidden()
         # It is deleted in the background, and recorded last.
         record = self.cli.parent / "tickets/T-2.md"
@@ -363,6 +369,8 @@ class BrowserTests(unittest.TestCase):
             sleep(.1)
         self.assertIn('"cleanup": "complete"', record.read_text())
         self.assertFalse(tree.exists())
+        page.get_by_role("button", name="Refresh").click()
+        expect(page.locator("#ticket-cleanup button")).to_have_count(0)
 
     def test_answer_and_stop_a_worker_inside_its_ticket(self):
         answer = self.home / "answer.txt"
@@ -457,6 +465,7 @@ class BrowserTests(unittest.TestCase):
         drawer.get_by_role("button", name="Merge pull request").click()
         expect(clean).to_be_checked(timeout=20_000)
         expect(remote).to_be_checked()
+        remote.uncheck()
         expect(dialog).to_contain_text("“Add <b>one</b>” (#12) goes into main", timeout=20_000)
         expect(dialog.get_by_label("Merge method")).to_have_value("squash")
         accept.click()  # A failed check needs a decision first, so nothing is sent.
@@ -470,6 +479,11 @@ class BrowserTests(unittest.TestCase):
         while tree.exists() and monotonic() < deadline:
             sleep(.1)
         self.assertFalse(tree.exists())
+        drawer.get_by_role("button", name="Clean up").click()
+        expect(remote).to_be_checked(timeout=20_000)
+        dialog.get_by_role("button", name="Delete selected").click()
+        expect(dialog).to_be_hidden(timeout=20_000)
+        expect(drawer.get_by_role("button", name="Clean up")).to_have_count(0, timeout=20_000)
         self.assertNotIn("T-2-H-1", self.run_command("git", "-C", project, "ls-remote", "origin"))
 
     def test_switch_boards_and_share_the_theme(self):

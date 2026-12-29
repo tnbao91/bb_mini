@@ -79,7 +79,7 @@ The thick line is the usual path. You make the decisions: when to run, what to m
 | **In Review** | The worker passed the ticket | **Merge pull request**, **Request changes**, **Open pull request**, or **Close ticket** if there are no commits |
 | **Needs Work** | The worker failed, or you requested changes | **Run** again |
 | **Blocked** | A worker found a blocker, or the ticket waits for another ticket | **Run** again, or **Stop waiting** if that ticket was cancelled |
-| **Done** | The work is merged, closed, or cancelled | **Reopen ticket** if it was cancelled, or **Delete worktree** |
+| **Done** | The work is merged, closed, or cancelled | **Reopen ticket** if it was cancelled, or **Clean up** what stays |
 
 - Each run is a new handoff: `H-1`, `H-2`, and so on. A new run continues from the commits of the last one.
 - You can select **Cancel ticket** in **Ready**, **In Review**, **Needs Work**, and **Blocked**.
@@ -98,7 +98,7 @@ The thick line is the usual path. You make the decisions: when to run, what to m
 
 ![The Run dialog with a CLI, model, effort, and starting point](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/run.png)
 
-**Merge pull request** merges the work on GitHub after your confirmation. bb_mini makes sure that the pull request has the commit that you examined. If a required check failed, you cannot merge. If a different check failed, you make the decision. The dialog can also delete the worktree and the branch on GitHub. [How this works](docs/board.md#examine-and-merge)
+**Merge pull request** merges the work on GitHub after your confirmation. bb_mini makes sure that the pull request has the commit that you examined. If a required check failed, you cannot merge. If a different check failed, you make the decision. The dialog can also delete the worktree and the branch on GitHub. To do this later for all finished tickets, select **Clean up**. [How this works](docs/board.md#examine-and-merge)
 
 ![The Merge dialog with the pull request, its target branch, the merge method, a failed check to accept, and options to delete the worktree and the branch](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/merge.png)
 
