@@ -440,6 +440,8 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
                     self.assertEqual(list((self.workflow / "handoffs").glob("*/*")), [])
                     with run(fields) as response:
                         self.assertEqual(response.status, 202)
+                    # The page reloads now, and shows the worker's activity only if its recording has started.
+                    self.assertTrue((self.workflow / ".telemetry/traces/T-1/H-1").is_dir())
                     with self.assertRaises(HTTPError) as second:
                         run(fields)
                     self.assertIn("no longer ready", second.exception.read().decode())

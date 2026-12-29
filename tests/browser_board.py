@@ -209,7 +209,7 @@ class BrowserTests(unittest.TestCase):
         # Raw events are read once, when opened, so the worker has to be finished by then.
         runtime = self.cli.parent / "handoffs/T-1/H-1.runtime.json"
         deadline = monotonic() + 20
-        while json.loads(runtime.read_text())["phase"] == "running" and monotonic() < deadline:
+        while json.loads(runtime.read_text())["phase"] in ("starting", "running") and monotonic() < deadline:
             sleep(.1)
         page.locator("[data-lane=in-progress] h3 a").click()
         page.locator("#ticket-drawer").get_by_text("Worker activity", exact=True).click()

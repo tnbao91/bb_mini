@@ -80,7 +80,7 @@ def launch_worker(root, identifier, catalog, provider, model, effort, start_from
         if worktree_setup_failed(runtime):
             raise WorkflowError(f"The worker did not start. {runtime['worktree_error']} "
                                 f"Fix this, then launch attempt {sequence} with bb monitor.")
-        if runtime:
+        if runtime and runtime["phase"] != "starting":  # From here on, its activity is recorded.
             break
         if ended:
             raise WorkflowError(f"The worker did not start. Launch attempt {sequence} with bb monitor to see why.")
