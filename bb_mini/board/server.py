@@ -26,7 +26,7 @@ from bb_mini.workers.monitor import (
 from bb_mini.workers.launch import change_ticket, launch_worker, sync_models, worker_choices
 from bb_mini.workers.questions import answer_worker, question_alive, read_questions
 from bb_mini.workers.trace import recover_trace, redact, trace_dir
-from bb_mini.github import METHODS, PR, merge_options
+from bb_mini.github import CHECKS_FAILED, FAILED, METHODS, PR, merge_options
 from bb_mini.evidence import PREFIX, local_evidence, open_evidence
 from bb_mini.store import (
     RESULT_STATES, ROOT, STATES, TICKET_ID, WorkflowError, atomic_write, attempt_path, load_attempts, load_project_records, monitor_lock,
@@ -56,7 +56,7 @@ SECURITY_HEADERS = {
 }
 MERGE_CHECK_SECONDS = 300
 # The changes that an open ticket offers, with the longest text that the user can give; 0 means no text.
-TICKET_ACTIONS = {"cancel": 500, "reopen": 0, "release": 0, "close": 0, "clean": 0, "check": 0, "merge": 0, "request-changes": 4000, "result": 4000}
+TICKET_ACTIONS = {"cancel": 500, "reopen": 0, "release": 0, "close": 0, "clean": 0, "check": 0, "accept": 0, "merge": 0, "request-changes": 4000, "result": 4000}
 STATE_STYLES = {state: state.lower().replace(" ", "-") for state in STATES}
 
 
@@ -409,6 +409,10 @@ def next_step(root, identifier, state, latest, waiting, notices, tickets, merged
         if not live:
             return "<p>This work is already in the target branch. Record the merge to complete the ticket:</p>" + record
         now = step_actions(ticket_button("check", identifier, "Record the merge now", primary=True))
+        if refusal and refusal.startswith(CHECKS_FAILED):
+            names = refusal.removeprefix(CHECKS_FAILED).partition(". The user must")[0]
+            return (f"<p>This work is already in the target branch, but these GitHub checks failed:</p><p class='callout needs-work'>{html_text(names)}</p>"
+                    f"<p>To complete the ticket, accept the failures.</p>{step_actions(ticket_button('accept', identifier, 'Record with failed checks', primary=True))}{drop}")
         if refusal:
             return (f"<p>This work is already in the target branch, but bb_mini could not record the merge:</p>"
                     f"<p class='callout needs-work'>{html_text(refusal)}</p><p>Correct the problem. Then record the merge.</p>{now}{drop}")
@@ -583,10 +587,12 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, all_attempts, mer
     if merge and merge.get("github"):
         proof = merge["github"]
         checks = ", ".join(f"{check['name']} ({check['outcome']})" for check in proof["checks"])
+        failed = dict.fromkeys(check["name"] for check in proof["checks"] if check["outcome"] in FAILED)
         merge_html += (
             f"<p>Verified GitHub pull request · {evidence_link(proof['pr'])}</p>"
             + (f"<p>CI on <code>{html_text(proof['head'])}</code> · {html_text(checks)}</p>" if checks else
                f"<p>No CI ran on <code>{html_text(proof['head'])}</code>.</p>")
+            + (f"<p class='callout needs-work'>Merged with failed checks: {html_text(', '.join(failed))}</p>" if failed else "")
         )
     if merge and merge.get("cleanup_error"):
         if live and merge.get("only_ignored_files"):
@@ -655,7 +661,8 @@ def ticket_dialog(control_token):
             "<option value='FAIL'>Failed: the work is not correct</option></select></label>"
             "<label>Merge method <select name='method'></select></label>"
             "<label><span></span><textarea name='reason' rows='3'></textarea></label>"
-            "<p class='callout needs-work' data-warning hidden></p>"
+            "<p class='callout needs-work' data-warning hidden></p><input type='hidden' name='failed'>"
+            "<label class='run-check'><input type='checkbox' name='accept' value='1'> <span></span></label>"
             "<div class='cleanup' hidden><label class='run-check'><input type='checkbox' name='clean' value='1'> <span></span></label>"
             "<p class='panel-note'></p></div><p class='notice' role='alert' hidden></p>"
             "<div class='confirm-actions'><button type='button' data-ticket-close>Keep as is</button>"
@@ -1046,9 +1053,12 @@ def serve_board(root, port=None):
                     choice = fields[choice][0] if choice else ""
                     if choice not in {"merge": METHODS, "result": ("FAIL", "BLOCKED")}.get(action, ("",)):
                         raise ValueError
+                    accepted = json.loads(fields["failed"][0]) if "accept" in fields else []
+                    if not isinstance(accepted, list) or not all(isinstance(name, str) for name in accepted):
+                        raise ValueError
                     needed = (ticket_id(fields["needed"][0]) if action == "release" else
                               str(int(fields["needed"][0])) if action in ("close", "merge", "request-changes", "result") else "")
-                    change_ticket(root, identifier, action, reason=reason, clean="clean" in fields, needed=needed, choice=choice)
+                    change_ticket(root, identifier, action, reason=reason, clean="clean" in fields, needed=needed, choice=choice, accepted=accepted)
                     self.send_content(f"Changed {identifier}.", 202, "text/plain")
                     return
                 sequence = int(fields["attempt"][0])

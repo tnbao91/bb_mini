@@ -79,30 +79,30 @@ def sync_models(root):
             "problem": (synced.stderr.strip()[-600:] or "The sync failed.") if synced.returncode else None}
 
 
-def check_merge(root, identifier):
+def check_merge(root, identifier, accepted=()):
     """Look for a merge of this ticket now, and record it."""
     attempt = passed_attempt(load_attempts(root, identifier))
     if not attempt or not attempt.get("base_ref"):
         raise WorkflowError(f"{identifier} is not in review.")
     project, env = project_git(root)
     warning = refresh(root, project, env, attempt["base_ref"], max_age=0)
-    found = record_merges(root, [identifier])
+    found = record_merges(root, [identifier], accepted=accepted)
     if load_ticket(root, identifier)[0].get("merge"):
         return
     branch = attempt["base_ref"].removeprefix("refs/heads/")
     raise WorkflowError(found.get(identifier) or warning or f"bb_mini did not find this work in {branch}. Merge it, then try again.")
 
 
-def change_ticket(root, identifier, action, *, reason="", needed="", clean=False, choice=""):
+def change_ticket(root, identifier, action, *, reason="", needed="", clean=False, choice="", accepted=()):
     """Change a ticket through bb and its checks. For a review or a result, needed is the attempt that the user saw."""
-    if action == "check":
-        check_merge(root, identifier)
+    if action in ("check", "accept"):
+        check_merge(root, identifier, accepted)
         return
     if action == "merge":
-        merge_pull_request(root, identifier, int(needed), choice)
+        merge_pull_request(root, identifier, int(needed), choice, accepted)
         # The merge itself is done. If its record is refused, the ticket shows the reason.
         with suppress(OSError, WorkflowError):
-            record_merges(root, [identifier], max_age=0)
+            record_merges(root, [identifier], max_age=0, accepted=accepted)
         return
     if action == "clean":
         merge = load_ticket(root, identifier)[0].get("merge") or {}

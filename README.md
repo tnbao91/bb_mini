@@ -96,7 +96,7 @@ The thick line is the usual path. You make the decisions: when to run, what to m
 
 ![The Run dialog with a CLI, model, effort, and starting point](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/run.png)
 
-**Merge pull request** merges the work on GitHub after your confirmation. bb_mini makes sure that the pull request has the commit that you examined. It refuses a merge if CI failed, and shows a warning if no CI ran. [How this works](docs/board.md#examine-and-merge)
+**Merge pull request** merges the work on GitHub after your confirmation. bb_mini makes sure that the pull request has the commit that you examined. If a required check failed, you cannot merge. If a different check failed, you make the decision. [How this works](docs/board.md#examine-and-merge)
 
 ![The Merge dialog with the pull request, its target branch, and the merge method](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/merge.png)
 

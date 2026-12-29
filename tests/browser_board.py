@@ -399,7 +399,7 @@ class BrowserTests(unittest.TestCase):
         drawer, dialog = page.locator("#ticket-drawer"), page.locator("#ticket-dialog")
         page.get_by_role("link", name="Fix the login").click()
         expect(drawer.get_by_role("link", name="Open pull request")).to_have_attribute("href", url)
-        good = state.read_text()
+        good = state.read_text().replace('"lint": null', '"lint": "failure"')
         state.write_text(good.replace('"MERGEABLE"', '"CONFLICTING"'))
         drawer.get_by_role("button", name="Merge pull request").click()
         accept = dialog.get_by_role("button", name="Merge pull request")
@@ -410,9 +410,13 @@ class BrowserTests(unittest.TestCase):
         drawer.get_by_role("button", name="Merge pull request").click()
         expect(dialog).to_contain_text("“Add <b>one</b>” (#12) goes into main", timeout=20_000)
         expect(dialog.get_by_label("Merge method")).to_have_value("squash")
+        accept.click()  # A failed check needs a decision first, so nothing is sent.
+        self.assertIn('"state": "OPEN"', state.read_text())
+        dialog.get_by_label("Merge with failed checks: Lint, docs").check()
         accept.click()
         expect(dialog).to_be_hidden(timeout=30_000)
         expect(page.locator("#drawer-meta")).to_contain_text("Done", timeout=20_000)
+        expect(drawer).to_contain_text("Merged with failed checks: Lint, docs")
 
     def test_switch_boards_and_share_the_theme(self):
         other = self.project("other-app")

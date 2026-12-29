@@ -21,6 +21,7 @@ from bb_mini import __version__
 from bb_mini.blockers import merge_refusals, record_merges
 from bb_mini.board.registry import ask_board, board_id, registry_dir
 from bb_mini.board.server import BoardServer, open_board_server, render_board
+from bb_mini.github import merge_options
 from bb_mini.start import main_branch, main_sides, refresh, start_options
 from bb_mini.store import WorkflowError, monitor_lock
 from bb_mini.workers.launch import change_ticket, worker_choices, worker_command
@@ -839,7 +840,7 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
         options = json.loads(read("/merge-options?ticket=T-1"))
         self.assertEqual((options["default"], options["branch"], options["problems"], options["warning"]), ("squash", "main", [], None))
         self.assertEqual([item["value"] for item in options["methods"]], ["merge", "squash"])
-        for update, ci, reason in (({"mergeable": "CONFLICTING"}, "success", "merge conflicts"), ({}, "failure", "has not passed"),
+        for update, ci, reason in (({"mergeable": "CONFLICTING"}, "success", "merge conflicts"), ({}, "failure", "These GitHub checks failed: Tests"), ({}, "in_progress", "has not passed (IN_PROGRESS)"),
                                    ({"isDraft": True}, "success", "draft"), ({"mergeStateStatus": "BLOCKED"}, "success", "branch rules"),
                                    ({"headRefOid": "0" * 40}, "success", "does not have the commit"),
                                    ({"baseRefName": "dev"}, "success", "goes into dev, not into main")):
@@ -867,6 +868,60 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
         merge = self.ticket_data("T-1")["merge"]
         self.assertEqual((merge["github"]["pr"], merge["cleanup"]), (pr, "complete"))
         self.assertEqual(change("/tickets/merge", ticket="T-1", needed="1", method="squash")[0], 409)
+
+    def test_user_accepts_failed_checks_by_name(self):
+        pr = "https://github.com/example/project/pull/12"
+        self.run_cli("git", "-C", self.project, "branch", "-M", "main")
+        self.new_ticket("T-1")
+        self.work("T-1", "one", reference=pr)
+        home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "github"
+        state = fake_github(home, self.project, "feature/ticket-t-1-T-1-H-1", pr)
+        good = {**json.loads(state.read_text()), "lint": "failure"}
+        root = self.workflow.resolve()
+        with patch.dict(os.environ, {"PATH": f"{home}{os.pathsep}{os.environ['PATH']}"}):
+            def options(**update):
+                state.write_text(json.dumps({**good, **update}))
+                found = merge_options(root, "T-1")
+                return found["failed"], found["problems"], found["warning"]
+            self.assertEqual(options(), (["Lint, docs"], [], None))
+            # If GitHub declares the important checks, only those decide.
+            self.assertEqual(options(required=["Tests"]), ([], [], "These checks failed, but GitHub does not require them: Lint, docs."))
+            self.assertEqual(options(required=["Lint, docs"]), ([], ["GitHub requires these checks, and they failed: Lint, docs."], None))
+
+            state.write_text(json.dumps(good))
+            read, change = self.serve_board()
+            fields = {"ticket": "T-1", "needed": "1", "method": "squash"}
+            for extra, status in (({}, 409), ({"failed": '["Lint, docs"]'}, 409), ({"accept": "1", "failed": '["Tests"]'}, 409),
+                                  ({"accept": "1", "failed": "{}"}, 400)):
+                with self.subTest(extra=extra):
+                    self.assertEqual(change("/tickets/merge", **fields, **extra)[0], status)
+            self.assertEqual(json.loads(state.read_text())["pull"]["state"], "OPEN")
+
+            # The user merges on GitHub instead. The Board finds the merge, but does not accept the failure for the user.
+            head = good["pull"]["headRefOid"]
+            self.run_cli(home / "gh", "pr", "merge", pr, "--merge", "--match-head-commit", head)
+            self.assertIn("These GitHub checks failed: Lint, docs.", change("/tickets/check", ticket="T-1")[1])
+            html = read()
+            self.assertIn("data-ticket-action='accept' data-ticket-id='T-1'", html)
+            self.assertIn("<p class='callout needs-work'>Lint, docs</p>", html)
+            self.assertTrue(merge_options(root, "T-1")["merged"])
+            self.assertEqual(change("/tickets/accept", ticket="T-1", accept="1", failed='["Lint, docs"]')[0], 202)
+            self.assertEqual(self.ticket_data("T-1")["merge"]["cleanup"], "complete")
+            self.assertIn("Merged with failed checks: Lint, docs", read())
+
+    def test_optional_failed_checks_are_recorded_automatically(self):
+        pr = "https://github.com/example/project/pull/12"
+        self.run_cli("git", "-C", self.project, "branch", "-M", "main")
+        self.new_ticket("T-1")
+        self.work("T-1", "one", reference=pr)
+        home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "github"
+        state = fake_github(home, self.project, "feature/ticket-t-1-T-1-H-1", pr)
+        data = {**json.loads(state.read_text()), "lint": "failure", "required": ["Tests"]}
+        state.write_text(json.dumps(data))
+        with patch.dict(os.environ, {"PATH": f"{home}{os.pathsep}{os.environ['PATH']}"}):
+            self.run_cli(home / "gh", "pr", "merge", pr, "--merge", "--match-head-commit", data["pull"]["headRefOid"])
+            self.assertEqual(record_merges(self.workflow.resolve(), max_age=0), {"T-1": None})
+        self.assertEqual([check["outcome"] for check in self.ticket_data("T-1")["merge"]["github"]["checks"]], ["SUCCESS", "FAILURE"])
 
     def test_board_syncs_models_and_gives_the_worker_a_note(self):
         self.new_ticket("T-1")
@@ -1325,6 +1380,8 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
                       f"if sys.argv[1:4] == ['pr', 'view', {pr!r}]:\n"
                       "    assert sys.argv[4] == '--json'\n"
                       "    path = 'pr.json'\n"
+                      "elif '/branches/' in sys.argv[2]:\n"
+                      "    sys.exit('gh: Not Found (HTTP 404)')\n"
                       "else:\n"
                       "    assert sys.argv[1] == 'api' and '--paginate' in sys.argv and '--slurp' in sys.argv\n"
                       f"    assert sys.argv[2].startswith('repos/example/project/commits/{head}/')\n"
@@ -1363,7 +1420,8 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
             statuses.write_text(json.dumps([{"sha": head, "statuses": [{"context": "External CI", "state": "failure"}]}]),
                                 encoding="utf-8")
             rejected = self.run_cli(self.cli, "done", "T-1", "--merge-ref", merged, status=1)
-            self.assertIn("External CI has not passed", rejected.stderr)
+            self.assertIn("These GitHub checks failed: External CI.", rejected.stderr)
+            self.run_cli(self.cli, "done", "T-1", "--merge-ref", merged, "--allow-failed-check", "Tests", status=1)
             history = json.loads((self.workflow / "tickets/T-1.md").read_text().splitlines()[1])
             self.assertIsNone(history["merge"])
             statuses.write_text(json.dumps([{"sha": head, "statuses": []}]), encoding="utf-8")

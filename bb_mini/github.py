@@ -4,6 +4,7 @@ import json
 import re
 import subprocess
 from time import sleep
+from urllib.parse import quote
 
 from bb_mini.store import WorkflowError, load_attempts, load_ticket, passed_attempt, timestamp
 from bb_mini.worktree import git, project_git
@@ -17,9 +18,13 @@ FIELDS = "state,url,headRefName,headRefOid,baseRefName,mergeCommit,reviewDecisio
 MERGE_FIELDS = "state,url,number,title,isDraft,headRefOid,baseRefName,mergeable,mergeStateStatus,reviewDecision,commits"
 METHODS = {"merge": ("mergeCommitAllowed", "Create a merge commit"), "squash": ("squashMergeAllowed", "Squash into one commit"),
            "rebase": ("rebaseMergeAllowed", "Rebase")}
+PASSED = {"SUCCESS", "NEUTRAL", "SKIPPED"}
+FAILED = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"}
+CHECKS_FAILED = "These GitHub checks failed: "
 
 
-def github_json(project, env, *args):
+def github_json(project, env, *args, absent=None):
+    """The JSON answer of gh. If absent is given, it replaces an answer that GitHub does not have or does not permit."""
     try:
         response = subprocess.run(
             ["gh", *args], cwd=project, env={**env, "GH_PROMPT_DISABLED": "1"},
@@ -29,13 +34,15 @@ def github_json(project, env, *args):
         raise WorkflowError("GitHub CLI (gh) is required to verify this pull request and its checks.") from error
     except subprocess.TimeoutExpired as error:
         raise WorkflowError("GitHub verification timed out. Try recording the merge again.") from error
+    if response.returncode and absent is not None and re.search(r"HTTP 40[34]\b", response.stderr):
+        return absent
     if response.returncode:
         raise WorkflowError("Could not read GitHub verification data. Check gh authentication and repository access.")
     return json.loads(response.stdout)
 
 
 def verified_checks(project, env, repository, head):
-    """The CI checks of a commit, which must all have passed. The list is empty if no CI ran on it."""
+    """The completed CI checks of a commit. The list is empty if no CI ran on it."""
     prefix = f"repos/{repository}/commits/{head}"
     options = ("--hostname", "github.com", "--paginate", "--slurp")
     runs = github_json(project, env, "api", f"{prefix}/check-runs?filter=latest&per_page=100", *options)
@@ -56,11 +63,39 @@ def verified_checks(project, env, repository, head):
         for check in page["statuses"]:
             checks.append({"name": check["context"], "outcome": check["state"].upper()})
     for check in checks:
-        if check["outcome"] not in {"SUCCESS", "NEUTRAL", "SKIPPED"}:
+        if check["outcome"] not in PASSED | FAILED:
             raise WorkflowError(f"GitHub check {check['name']} has not passed ({check['outcome']}).")
-    if checks and not any(check["outcome"] == "SUCCESS" for check in checks):
+    if checks and all(check["outcome"] in PASSED - {"SUCCESS"} for check in checks):
         raise WorkflowError("GitHub has no successful CI check for the reviewed worker commit.")
     return checks
+
+
+def required_checks(project, env, repository, branch):
+    """The checks that the branch protection and the rulesets of the target branch require."""
+    place = f"repos/{repository}/branches/{quote(branch, safe='')}"
+    rules = f"repos/{repository}/rules/branches/{quote(branch, safe='')}?per_page=100"
+    protection = github_json(project, env, "api", place, "--hostname", "github.com", absent={}).get("protection") or {}
+    names = set((protection.get("required_status_checks") or {}).get("contexts") or [])
+    # A private repository on a free plan has no rulesets, and GitHub then refuses the request.
+    for rule in github_json(project, env, "api", rules, "--hostname", "github.com", absent=[]):
+        if rule.get("type") == "required_status_checks":
+            names.update(item["context"] for item in rule["parameters"]["required_status_checks"])
+    return names
+
+
+def judge_checks(project, env, repository, branch, head):
+    """The checks of a commit, the names of those that failed, and if the user must accept the failures.
+
+    A required check that failed is refused. If the branch requires no checks, only the user knows which ones are important."""
+    checks = verified_checks(project, env, repository, head)
+    failed = list(dict.fromkeys(check["name"] for check in checks if check["outcome"] in FAILED))
+    if not failed:
+        return checks, [], False
+    required = required_checks(project, env, repository, branch)
+    broken = [name for name in failed if name in required]
+    if broken:
+        raise WorkflowError(f"GitHub requires these checks, and they failed: {', '.join(broken)}.")
+    return checks, failed, not required
 
 
 def target_pull(project, env, attempt):
@@ -83,7 +118,7 @@ def target_pull(project, env, attempt):
                      accepted=(0, 1)).stdout.strip().removeprefix("refs/heads/") or local_branch
 
 
-def verify_github_pr(project, env, attempt, head, merged):
+def verify_github_pr(project, env, attempt, head, merged, accepted=()):
     target = target_pull(project, env, attempt)
     if target is None:
         return None
@@ -101,7 +136,9 @@ def verify_github_pr(project, env, attempt, head, merged):
             raise WorkflowError("The GitHub pull request head, worker branch, or target branch does not match the handoff.")
         if data.get("reviewDecision") in {"REVIEW_REQUIRED", "CHANGES_REQUESTED"}:
             raise WorkflowError("GitHub still reports required review or requested changes on this pull request.")
-        checks = verified_checks(project, env, pull[1], head)
+        checks, failed, ask = judge_checks(project, env, pull[1], remote_branch, head)
+        if ask and not set(failed) <= set(accepted):
+            raise WorkflowError(f"{CHECKS_FAILED}{', '.join(failed)}. The user must accept each one with --allow-failed-check NAME.")
     except (AttributeError, KeyError, TypeError, ValueError) as error:
         raise WorkflowError("GitHub returned incomplete pull request or check data.") from error
     return {
@@ -139,44 +176,54 @@ def merge_options(root, identifier):
         methods = [{"value": method, "label": label} for method, (field, label) in METHODS.items()
                    if allowed[field] and (method != "rebase" or len(data["commits"]) == 1)]
         default = allowed["viewerDefaultMergeMethod"].lower()
+        merged = data["state"] == "MERGED"
         problems = [text for wrong, text in (
-            (data["state"] == "MERGED", "This pull request is already merged. Select Check now."),
             (data["state"] == "CLOSED", "This pull request is closed."),
             (data["isDraft"], "This pull request is a draft. Mark it as ready for review on GitHub."),
             (data["headRefOid"] != attempt["worker_head"], "The pull request does not have the commit that the worker submitted."),
             (data["baseRefName"] != branch, f"The pull request goes into {data['baseRefName']}, not into {branch}."),
-            (data["mergeable"] == "CONFLICTING", "The pull request has merge conflicts."),
-            (data["mergeable"] == "UNKNOWN", "GitHub does not know yet if there are merge conflicts. Try again."),
-            (data["mergeStateStatus"] == "BEHIND", f"GitHub requires the latest commits of {branch} in the pull request."),
+            (not merged and data["mergeable"] == "CONFLICTING", "The pull request has merge conflicts."),
+            (not merged and data["mergeable"] == "UNKNOWN", "GitHub does not know yet if there are merge conflicts. Try again."),
+            (not merged and data["mergeStateStatus"] == "BEHIND", f"GitHub requires the latest commits of {branch} in the pull request."),
             (data.get("reviewDecision") in ("REVIEW_REQUIRED", "CHANGES_REQUESTED"), "GitHub requires an approved review."),
             (not methods, "This repository permits only rebase merges, and bb_mini cannot verify a rebase of more than one commit."),
         ) if wrong]
-        warnings = []
-        if data["state"] == "OPEN" and not data["isDraft"]:
+        warnings, failed = [], []
+        if data["state"] != "CLOSED" and not data["isDraft"]:
             try:
-                if not verified_checks(project, env, pull[1], attempt["worker_head"]):
+                checks, failures, ask = judge_checks(project, env, pull[1], branch, attempt["worker_head"])
+                if not checks:
                     warnings.append("No CI ran on this commit. Examine the checks of the worker before you merge.")
+                elif ask:
+                    failed = failures
+                elif failures:
+                    warnings.append(f"These checks failed, but GitHub does not require them: {', '.join(failures)}.")
             except WorkflowError as error:
                 problems.append(str(error))
-            if data["mergeStateStatus"] == "BLOCKED" and not problems:
+            if not merged and data["mergeStateStatus"] == "BLOCKED" and not problems:
                 problems.append("The branch rules on GitHub prevent this merge.")
         base = attempt.get("built_on") or {}
         if base.get("ticket") and base["ticket"] != identifier and not load_ticket(root, base["ticket"])[0].get("merge"):
             warnings.append(f"This pull request also contains the changes of {base['ticket']}, which is not merged. Merge {base['ticket']} first.")
         return {"attempt": attempt["attempt"], "number": data["number"], "title": data["title"], "url": data["url"], "branch": branch,
                 "methods": methods, "default": default if any(item["value"] == default for item in methods) else None,
-                "problems": problems, "warning": " ".join(warnings) or None}
+                "problems": problems, "warning": " ".join(warnings) or None, "failed": failed, "merged": merged}
     except (AttributeError, KeyError, TypeError, ValueError) as error:
         raise WorkflowError("GitHub returned incomplete pull request data.") from error
 
 
-def merge_pull_request(root, identifier, sequence, method):
+def merge_pull_request(root, identifier, sequence, method, accepted=()):
     """Merge the reviewed pull request with the user's gh account. GitHub refuses it if the head has changed."""
     options = merge_options(root, identifier)
     if options["attempt"] != sequence:
         raise WorkflowError("There is a newer handoff. Review it before you merge.")
+    if options["merged"]:
+        raise WorkflowError("This pull request is already merged. Select Check for a merge now.")
     if options["problems"]:
         raise WorkflowError(" ".join(options["problems"]))
+    # The user accepts the failures by name, so a check that fails later is not included.
+    if not set(options["failed"]) <= set(accepted):
+        raise WorkflowError(f"{CHECKS_FAILED}{', '.join(options['failed'])}. Accept them, then merge.")
     if method not in {item["value"] for item in options["methods"]}:
         raise WorkflowError("This repository does not permit this merge method.")
     project, env, attempt, _, _ = reviewed_pull(root, identifier)

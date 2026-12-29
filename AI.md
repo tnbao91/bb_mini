@@ -101,10 +101,11 @@ Tell the worker to read the three `BB_*_PATH` files, work in `BB_WORKTREE_PATH`,
 | Sync models and prices | `./.bb/bb models` |
 | Delete old logs | `./.bb/bb prune` shows what it can delete |
 
-Ask the user before you add one of these options, and show what bb_mini will delete:
+Ask the user before you add one of these options. Show what bb_mini will delete or accept:
 
 - `--apply` to `prune`
 - `--discard-ignored` to `done`
+- `--allow-failed-check` to `done`. Show the checks that failed. Do not use it on your own decision
 - `--clean-previous` to `run`
 - `--clean` to `cancel`
 

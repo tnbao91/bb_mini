@@ -487,7 +487,7 @@ def mark_done(root, args):
                     if warning:
                         print(warning, file=sys.stderr)
                     commit = verify_merge(project, env, latest, args.merge_ref)
-                    github = verify_github_pr(project, env, latest, reviewed_head, commit)
+                    github = verify_github_pr(project, env, latest, reviewed_head, commit, args.allow_failed_check)
                 merge.update(commit=commit, worker_head=reviewed_head, cleanup="pending")
                 if github:
                     merge["github"] = github
@@ -848,6 +848,8 @@ def main():
     outcome.add_argument("--merge-ref", type=nonempty)
     outcome.add_argument("--no-merge", action="store_true", help="Close a reviewed ticket whose worker made no commits.")
     done.add_argument("--attempt", type=int, help="Require the exact reviewed handoff.")
+    done.add_argument("--allow-failed-check", action="append", default=[], metavar="NAME",
+                      help="Record the merge although this GitHub check failed. Repeat for more checks. Only the user can decide this.")
     done.add_argument("--discard-ignored", action="store_true",
                       help="Delete files ignored by Git, such as build output, along with the merged worktree.")
 

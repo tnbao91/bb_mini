@@ -100,7 +100,13 @@ To accept the work, merge the change with Git or GitHub. bb_mini then [records t
 For a monitored ticket, `done` makes sure that the target branch has the reviewed changes. For a GitHub.com project, it also uses `gh` to make sure that:
 
 - the pull request in the report is merged and has the reviewed commit
-- CI passed on that commit, if CI ran on it
+- the CI checks of that commit are complete, and all required checks passed
+
+If a check failed and the branch requires no checks, `done` refuses the merge. If the failure is not important, name each failed check:
+
+```sh
+./.bb/bb done T-1 --merge-ref MERGE_COMMIT_SHA --allow-failed-check "Lint"
+```
 
 If no CI ran, bb_mini records the merge, and the ticket shows that there was no CI.
 
@@ -122,7 +128,7 @@ Then `done` deletes the worktree, the local branch, and the submitted evidence f
 
 Usually you do not run `done`. An open Board gets the target branch every five minutes and records the merges that it finds. `bb run` and `bb assign` do the same for the tickets that the new ticket waits for. Tickets that waited become **Ready**. They do not start automatically.
 
-- If a check refuses the merge, the ticket shows the reason.
+- If a check refuses the merge, the ticket shows the reason. If GitHub checks failed, you can select **Record with failed checks**.
 - If a worktree has files that Git ignores, bb_mini records the merge and keeps the worktree. Open the ticket and select **Delete worktree**.
 - A ticket without commits has no merge. Examine it, then select **Close ticket**.
 

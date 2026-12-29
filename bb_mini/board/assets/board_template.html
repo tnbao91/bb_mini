@@ -545,6 +545,7 @@
       release: { title: (id, needed) => `Stop waiting for ${needed}?`, label: "Stop waiting", message: "This ticket can then start without that work." },
       check: { title: (id) => `Check ${id} for a merge`, label: "Check again", now: true, message: "bb_mini gets the latest commits and looks for this work…" },
       merge: { title: (id) => `Merge ${id}?`, label: "Merge pull request", options: "/merge-options", needsOptions: true, busy: "Merging…", message: "Reading the pull request from GitHub…" },
+      accept: { title: (id) => `Record the merge of ${id}?`, label: "Record merge", options: "/merge-options", needsOptions: true, busy: "Recording…", message: "Reading the checks from GitHub…" },
       "request-changes": { title: (id) => `Request changes on ${id}`, label: "Save", text: "What must change?", limit: 4000, again: true,
         message: "The ticket moves to Needs Work. The next worker reads your text." },
       result: { title: (id) => `Record a result for ${id}`, label: "Record result", text: "What occurred?", limit: 4000, again: true,
@@ -555,16 +556,22 @@
       problem.textContent = text || "";
       problem.hidden = !text;
     }
-    function showMerge(options) {
-      const { method } = ticketForm.elements;
-      ticketMessage.textContent = `“${options.title}” (#${options.number}) goes into ${options.branch} on GitHub. bb_mini then records the merge. You cannot undo this from the Board.`;
+    function showMerge(options, recording) {
+      const { method, accept, failed } = ticketForm.elements;
+      const problems = recording || !options.merged ? options.problems : ["This pull request is already merged. Close this dialog and select Check for a merge now."];
+      ticketMessage.textContent = recording ? `“${options.title}” (#${options.number}) is already in ${options.branch}. The ticket will show the checks that failed.` : `“${options.title}” (#${options.number}) goes into ${options.branch} on GitHub. bb_mini then records the merge. You cannot undo this from the Board.`;
       const warning = ticketForm.querySelector("[data-warning]");
       warning.textContent = options.warning || "";
       warning.hidden = !options.warning;
-      showProblem(options.problems.join(" "));
-      method.closest("label").hidden = options.problems.length > 0;
+      showProblem(problems.join(" "));
+      method.closest("label").hidden = recording || problems.length > 0;
+      const ask = options.failed.length > 0 && problems.length === 0;
+      failed.value = JSON.stringify(options.failed);
+      accept.required = ask;
+      accept.closest("label").hidden = !ask;
+      accept.closest("label").querySelector("span").textContent = `${recording ? "Accept" : "Merge with"} failed checks: ${options.failed.join(", ")}`;
       fillSelect(method, options.methods.map((item) => [item.value, item.label]), options.default, "Choose a method");
-      acceptTicket.disabled = options.problems.length > 0;
+      acceptTicket.disabled = problems.length > 0;
     }
     document.addEventListener("click", async (event) => {
       const button = event.target.closest("[data-ticket-action]");
@@ -583,6 +590,8 @@
       result.closest("label").hidden = name !== "result";
       method.closest("label").hidden = true;
       method.required = name === "merge";
+      ticketForm.elements.accept.required = false;
+      ticketForm.elements.accept.closest("label").hidden = true;
       ticketForm.elements.next.hidden = !action.again;
       ticketForm.querySelector("[data-warning]").hidden = true;
       showProblem("");
@@ -605,7 +614,7 @@
         if (!response.ok) throw new Error(response.status === 409 ? await response.text() : "Could not read the details. Try again.");
         const options = await response.json();
         if (!current()) return;
-        if (name === "merge") showMerge(options);
+        if (action.needsOptions) showMerge(options, name === "accept");
         else if (name === "cancel") showCleanup(cleanup, options.cleanup, false);
         else if (options.cleanup) ticketMessage.textContent = describeCleanup(options.cleanup);
       } catch (error) {

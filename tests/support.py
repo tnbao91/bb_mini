@@ -36,9 +36,15 @@ if args[:2] == ["pr", "view"]:
     print(json.dumps(state["pull"]))
 elif args[:2] == ["repo", "view"]:
     print(json.dumps(state["repository"]))
+elif args[0] == "api" and "/rules/branches/main" in args[1]:
+    sys.exit("gh: Upgrade to GitHub Pro (HTTP 403)")
+elif args[0] == "api" and args[1].endswith("/branches/main"):
+    print(json.dumps({"protection": {"required_status_checks": {"contexts": state["required"]}}}))
 elif args[0] == "api":
     head = state["pull"]["headRefOid"]
-    print(json.dumps([{"check_runs": [{"name": "Tests", "head_sha": head, "status": "completed", "conclusion": state["ci"]}] if state["ci"] else []}]
+    print(json.dumps([{"check_runs": [{"name": "Tests", "head_sha": head, "conclusion": state["ci"],
+                                                      "status": state["ci"] if state["ci"] == "in_progress" else "completed"}] if state["ci"] else []}, {"check_runs": [
+                      {"name": "Lint, docs", "head_sha": head, "status": "completed", "conclusion": state["lint"]}] if state["lint"] else []}]
                      if "/check-runs?" in args[1] else [{"sha": head, "statuses": []}]))
 else:
     assert args[:2] == ["pr", "merge"] and args[4:] == ["--match-head-commit", state["pull"]["headRefOid"]], args
@@ -70,7 +76,7 @@ def fake_github(directory, project, branch, url):
     gh.write_text(f"#!{sys.executable}\n{FAKE_GH}", encoding="utf-8")
     gh.chmod(0o755)
     state = directory / "pull.json"
-    state.write_text(json.dumps({"ci": "success", "repository": {
+    state.write_text(json.dumps({"ci": "success", "lint": None, "required": [], "repository": {
         "mergeCommitAllowed": True, "squashMergeAllowed": True, "rebaseMergeAllowed": False, "viewerDefaultMergeMethod": "SQUASH"}, "pull": {
             "state": "OPEN", "url": url, "number": 12, "title": "Add <b>one</b>", "isDraft": False, "headRefName": branch,
             "headRefOid": git("-C", project, "rev-parse", branch), "baseRefName": "main", "mergeable": "MERGEABLE",

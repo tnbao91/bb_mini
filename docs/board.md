@@ -44,6 +44,7 @@ Open a ticket to see its buttons below **Next step**. The cards on the Board hav
 | **Request changes** | In Review | The ticket moves to Needs Work, and the next worker reads your text |
 | **Open pull request** | In Review, with a GitHub pull request | Opens GitHub in a new tab |
 | **Check for a merge now** | In Review | Records a merge that you made on GitHub or with Git |
+| **Record with failed checks** | In Review, after a merge on GitHub with failed checks | The ticket moves to Done, and shows these checks |
 | **Close ticket** | In Review, without commits | The ticket moves to Done without a merge |
 | **Stop waiting for T-1** | The ticket waits for a ticket that was cancelled or deleted | Removes that dependency |
 | **Cancel ticket** | Ready, In Review, Needs Work, or Blocked | The ticket moves to Done as Cancelled |
@@ -74,8 +75,19 @@ Open a ticket to see its buttons below **Next step**. The cards on the Board hav
 
 - the pull request is a draft, is closed, or has conflicts
 - the pull request does not have the commit that the worker submitted
-- a CI check failed or continues to run
+- a CI check continues to run
+- a CI check failed that the branch requires
 - the branch rules or a necessary review prevent the merge
+
+Some checks are not important for a merge. bb_mini uses the required checks of the target branch on GitHub to know this:
+
+| Check that failed | Result |
+| --- | --- |
+| The branch requires it | You cannot merge |
+| The branch requires other checks | The dialog shows a warning, and you can merge |
+| The branch requires no checks | You must select **Merge with failed checks** for this merge |
+
+The ticket shows the checks that failed. To avoid this decision, set the [required checks](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches#require-status-checks-before-merging) of the branch on GitHub.
 
 If no CI ran on the commit, the dialog shows a warning, and you can merge. Examine the checks of the worker first.
 

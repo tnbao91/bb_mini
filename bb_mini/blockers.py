@@ -100,7 +100,7 @@ def merge_refusals(root):
         return {}
 
 
-def record_merges(root, identifiers=None, *, max_age=FETCH_AGAIN_SECONDS):
+def record_merges(root, identifiers=None, *, max_age=FETCH_AGAIN_SECONDS, accepted=()):
     """Fetch, then record finished merges with every check of bb done. Returns the tickets tried and any refusal."""
     with monitor_lock(root, "record-merges", blocking=True):
         records, attempts, _ = load_project_records(root)
@@ -115,7 +115,8 @@ def record_merges(root, identifiers=None, *, max_age=FETCH_AGAIN_SECONDS):
                     if find_commit(project, env, ref):
                         refresh(root, project, env, ref, max_age=max_age)
         for identifier, commit in unrecorded_merges(root, tickets, attempts).items():
-            command = [ROOT / "bb", "--root", root, "done", identifier, "--merge-ref", commit, "--attempt", str(waiting[identifier]["attempt"])]
+            command = [ROOT / "bb", "--root", root, "done", identifier, "--merge-ref", commit, "--attempt", str(waiting[identifier]["attempt"]),
+                       *(f"--allow-failed-check={name}" for name in accepted)]
             try:
                 # In a session of its own, a cleanup that has begun can finish when the Board stops.
                 done = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300, check=False,
