@@ -19,6 +19,7 @@ from bb_mini.workers.trace import redact_text
 from bb_mini.worktree import git, managed_worktree_path, project_git
 
 LOG_HEAD, LOG_TAIL = 1_000_000, 4_000_000
+NOT_RUN = (126, 127, 130)  # Not executable, not found, or interrupted: a failure like this shows nothing about a bug.
 
 
 def checks_path(handoff):
@@ -130,8 +131,11 @@ def run_check(name, command, *, before_fix=False):
                 item.update(exit_code=code, seconds=round(seconds, 1))
         save_checks(handoff, checks)
     if before_fix:
-        print(f"[bb] {name}: {'failed before the fix, as it should' if code else 'passed, so it does not show the bug'}", flush=True)
-        return 0 if code else 1
+        shown = check_passed({"before_fix": True, "exit_code": code})
+        outcome = ("failed before the fix, as it should" if shown else "passed, so it does not show the bug" if code == 0
+                   else f"the command did not run (exit code {code}), so it does not show the bug")
+        print(f"[bb] {name}: {outcome}", flush=True)
+        return 0 if shown else 1
     print(f"[bb] {name}: {'passed' if code == 0 else f'failed with exit code {code}'}", flush=True)
     return code if 0 <= code < 256 else 1
 
@@ -142,7 +146,7 @@ def save_checks(handoff, checks):
 
 def check_passed(check):
     code = check.get("exit_code")
-    return type(code) is int and (code != 0 if check.get("before_fix") else code == 0)
+    return type(code) is int and (code != 0 and code not in NOT_RUN if check.get("before_fix") else code == 0)
 
 
 def check_line(check):
@@ -150,7 +154,8 @@ def check_line(check):
     if code is None:
         outcome = "did not finish"
     elif check.get("before_fix"):
-        outcome = "failed before the fix, as expected" if code else "passed before the fix, so it does not show the bug"
+        outcome = ("failed before the fix, as expected" if check_passed(check) else "passed before the fix, so it does not show the bug"
+                   if code == 0 else f"did not run before the fix (exit code {code})")
     else:
         outcome = "passed" if code == 0 else f"failed with exit code {code}"
     seconds = check.get("seconds")
@@ -177,7 +182,9 @@ def passing_problems(checks, criteria, proofs, evidence, tree, *, unchecked):
                         "If nothing can be tested, explain why with --no-check-reason.")
     for check in checks:
         if not check_passed(check):
-            problems.append(f"{check_line(check)}. Fix the cause and run this check again under the same name.")
+            again = ("Run it again with --before-fix on the code without the fix, under the same name." if check.get("before_fix")
+                     else "Fix the cause and run this check again under the same name.")
+            problems.append(f"{check_line(check)}. {again}")
         elif not check.get("before_fix") and check.get("tree") != tree:
             problems.append(f"{check['name']}: the code changed after this check. Run it again.")
     names = [check["name"] for check in checks if check_passed(check)]

@@ -62,7 +62,7 @@ A worker runs its tests through `bb check`, so the result comes from bb_mini and
 "$BB_CLI_PATH" check "Unit tests" -- npm test
 ```
 
-bb_mini saves the command, output, exit code, time, and the exact code that was tested. A later run under the same name replaces the earlier one, and the Board shows how often it ran. For a bug, `--before-fix` records that a new test fails before the fix.
+bb_mini saves the command, output, exit code, time, and the exact code that was tested. A later run under the same name replaces the earlier one, and the Board shows how often it ran. For a bug, `--before-fix` records that a new test fails before the fix; a command that cannot run does not count.
 
 `bb report PASS` is refused, with a list of what is missing, when:
 

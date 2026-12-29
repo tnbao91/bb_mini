@@ -167,21 +167,23 @@ Path('feature').write_text('broken')
 report()                                                  # 0: uncommitted
 commit('broken')
 report()                                                  # 1: everything missing
-bb('check', '--before-fix', 'Regression', *grep)          # 2: fails, as it should
-bb('check', 'Unit tests', *grep)                          # 3: fails
-report(*proof)                                            # 4: failed check
+bb('check', 'Regression', '--before-fix', '--', 'no-such-command-here')  # 2: cannot run, so it shows no bug
+report()                                                  # 3
+bb('check', '--before-fix', 'Regression', *grep)          # 4: fails, as it should
+bb('check', 'Unit tests', *grep)                          # 5: fails
+report(*proof)                                            # 6: failed check
 Path('feature').write_text('fixed')
-bb('check', 'Unit tests', *grep)                          # 5: passes before the commit
+bb('check', 'Unit tests', *grep)                          # 7: passes before the commit
 commit('fixed')
-report('--criterion', '1', 'Trust me', '--criterion', '2', 'timing.txt', '--evidence', str(evidence / 'timing.txt'))  # 6: vague proof
+report('--criterion', '1', 'Trust me', '--criterion', '2', 'timing.txt', '--evidence', str(evidence / 'timing.txt'))  # 8: vague proof
 commit('fixed, then edited')
-report(*proof)                                            # 7: the code changed after the check
-bb('check', 'Unit tests', '--', 'sh', '-c', 'echo password=hunter2; grep -q fixed feature')  # 8
-bb('check', 'Outside', '--', 'true', cwd='/')             # 9: wrong checkout
-bb('check', 'Missing', '--', 'no-such-command-here')      # 10
-report(*proof)                                            # 11: a check that cannot run
-bb('check', 'Missing', '--', 'true')                      # 12
-report(*proof)                                            # 13: accepted
+report(*proof)                                            # 9: the code changed after the check
+bb('check', 'Unit tests', '--', 'sh', '-c', 'echo password=hunter2; grep -q fixed feature')  # 10
+bb('check', 'Outside', '--', 'true', cwd='/')             # 11: wrong checkout
+bb('check', 'Missing', '--', 'no-such-command-here')      # 12
+report(*proof)                                            # 13: a check that cannot run
+bb('check', 'Missing', '--', 'true')                      # 14
+report(*proof)                                            # 15: accepted
 Path(os.environ['STEPS']).write_text(json.dumps(steps))
 """
         steps_path = self.project / "steps.json"
@@ -189,21 +191,22 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
             self.run_cli(self.cli, "run", "T-1", "worker", "--", sys.executable, "-c", script)
         steps = json.loads(steps_path.read_text())
         expected = {
-            0: (1, "uncommitted changes"), 1: (1, "No check was run"), 2: (0, "failed before the fix, as it should"),
-            3: (1, "failed with exit code 1"), 4: (1, "Unit tests: failed with exit code 1"), 5: (0, "Unit tests: passed"),
-            6: (1, "The proof of criterion 1 must name"), 7: (1, "the code changed after this check"), 8: (0, "passed"),
-            9: (1, "Run checks inside"), 10: (127, "no-such-command-here"), 11: (1, "Missing: failed with exit code 127"),
-            12: (0, "passed"), 13: (0, "Submitted PASS"),
+            0: (1, "uncommitted changes"), 1: (1, "No check was run"), 2: (1, "the command did not run (exit code 127)"),
+            3: (1, "Regression: did not run before the fix (exit code 127)"), 4: (0, "failed before the fix, as it should"),
+            5: (1, "failed with exit code 1"), 6: (1, "Unit tests: failed with exit code 1"), 7: (0, "Unit tests: passed"),
+            8: (1, "The proof of criterion 1 must name"), 9: (1, "the code changed after this check"), 10: (0, "passed"),
+            11: (1, "Run checks inside"), 12: (127, "no-such-command-here"), 13: (1, "Missing: failed with exit code 127"),
+            14: (0, "passed"), 15: (0, "Submitted PASS"),
         }
         for index, (code, message) in expected.items():
             with self.subTest(step=index):
                 self.assertEqual(steps[index][0], code, steps[index])
                 self.assertIn(message, steps[index][1] + steps[index][2])
         self.assertIn('Criterion 2 has no proof: "It is fast"', steps[1][2])
-        self.assertNotIn("criterion 2", steps[6][2])
+        self.assertNotIn("criterion 2", steps[8][2])
         record = json.loads((self.workflow / "handoffs/T-1/H-1.md").read_text().splitlines()[1])
         self.assertEqual(record["result"], "PASS")
-        self.assertEqual([(check["name"], check["runs"]) for check in record["verified_checks"]], [("Regression", 1), ("Unit tests", 3), ("Missing", 2)])
+        self.assertEqual([(check["name"], check["runs"]) for check in record["verified_checks"]], [("Regression", 2), ("Unit tests", 3), ("Missing", 2)])
         self.assertEqual(record["criteria"][1], {"criterion": "It is fast", "proof": "timing.txt shows it"})
         log = (self.workflow / ".evidence/T-1/H-1/check-2.log").read_text()
         self.assertIn("password=[redacted]", log)

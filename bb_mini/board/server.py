@@ -99,7 +99,7 @@ def render_checks(root, identifier, attempt, checks, *, live=False):
         if code is None:
             tone, label = ("in-progress", "Running") if attempt.get("result") is None else ("needs-work", "Did not finish")
         elif check.get("before_fix"):
-            tone, label = ("done", "Failed first, as expected") if passed else ("needs-work", "Passed before the fix")
+            tone, label = ("done", "Failed first, as expected") if passed else ("needs-work", "Passed before the fix" if code == 0 else "Did not run")
         else:
             tone, label = ("done", "Passed") if passed else ("needs-work", f"Failed · exit {code}")
         facts = [f"{check['seconds']:g} s" if isinstance(check.get("seconds"), (int, float)) else "",
