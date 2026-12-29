@@ -68,7 +68,7 @@ Open a ticket to see its buttons below **Next step**. The cards on the Board hav
 | **Stop waiting for T-1** | The ticket waits for a ticket that was cancelled or deleted | Removes that dependency |
 | **Cancel ticket** | Ready, In Review, Needs Work, or Blocked | The ticket moves to Done as Cancelled |
 | **Reopen ticket** | The ticket was cancelled | The ticket goes back to its last state |
-| **Delete worktree** | Done, but the worktree has files that Git ignores | Deletes the worktree after your confirmation |
+| **Delete worktree** | Done, and the card shows **Worktree kept** | Deletes the worktree after your confirmation |
 | **Copy worktree path** | The worktree of the last attempt is there | Copies the path, so that you can try the work |
 
 ### Run a ticket
@@ -110,7 +110,20 @@ The ticket shows the checks that failed. To avoid this decision, set the [requir
 
 If no CI ran on the commit, the dialog shows a warning, and you can merge. Examine the checks of the worker first.
 
-bb_mini uses your `gh` account. It does not bypass the branch rules. It does not delete the remote branch.
+bb_mini uses your `gh` account. It does not bypass the branch rules.
+
+### Clean up after a merge
+
+After a merge or **Close ticket**, bb_mini deletes the worktree and the local branch. If the worktree has files that Git ignores, such as build folders, the dialog asks you first:
+
+| Option | Selected at the start | Result |
+| --- | --- | --- |
+| **Delete the old worktree** | Yes, but not if a file looks private, such as `.env` | Deletes the worktree, these files, the local branch, and the evidence files of the worker |
+| **Delete the branch on GitHub** | Yes. Only for **Merge pull request** | Deletes the branch if it has only the commit that you examined |
+
+- The dialog shows the size of the worktree and the names of the ignored files.
+- You do not see the option for the branch if GitHub deletes it automatically, if it is in a fork, or if a different open pull request goes into it.
+- If you keep the worktree, the card in **Done** shows **Worktree kept** and its size. This is also the result if you merge on GitHub. To delete it later, open the ticket and select **Delete worktree**.
 
 If the work is based on a ticket that is not merged, the dialog tells you to merge that ticket first. If you do not, the merge also includes the changes of that ticket.
 

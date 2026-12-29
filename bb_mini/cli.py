@@ -27,7 +27,7 @@ from bb_mini.checks import (
 from bb_mini.github import verify_github_pr
 from bb_mini.install import init_project, update_project
 from bb_mini.blockers import needed_tickets, record_merges, refuse_loop
-from bb_mini.start import clean_earlier_worktrees, made_no_commits, refresh, resolve_start, undeclared_tickets
+from bb_mini.start import clean_earlier_worktrees, folder_size, made_no_commits, refresh, resolve_start, undeclared_tickets
 from bb_mini.workers.investigation import allowed_paths
 from bb_mini.worktree import (
     IgnoredFilesRemain,     clean_merged_worktrees, managed_worktree_path, prepare_worktree, project_git, resolve_commit,
@@ -454,6 +454,12 @@ def mark_done(root, args):
             if merge["cleanup"] == "complete":
                 print(f"Ticket {args.ticket} is done and cleanup is complete.")
                 return
+            # The Board shows that the deletion runs, and not the reason of the last refusal.
+            for key in ("cleanup_error", "only_ignored_files", "kept_bytes"):
+                merge.pop(key, None)
+            merge["cleanup"] = "pending"
+            with write_lock(root):
+                write_record(path, ticket, body)
         else:
             if ticket.get("cancelled"):
                 raise WorkflowError(f"Ticket {args.ticket} is cancelled. To reopen it, run: bb cancel {args.ticket} --undo")
@@ -505,13 +511,14 @@ def mark_done(root, args):
                 with write_lock(root):
                     cleanup_evidence(root, load_attempts(root, args.ticket))
             except (OSError, WorkflowError) as error:
-                merge.update(cleanup="blocked", cleanup_error=str(error), only_ignored_files=isinstance(error, IgnoredFilesRemain))
+                merge.update(cleanup="blocked", cleanup_error=str(error), only_ignored_files=isinstance(error, IgnoredFilesRemain),
+                             kept_bytes=folder_size([tree for attempt, _ in managed if (tree := root / attempt["worktree"]).is_dir()]))
                 with write_lock(root):
                     write_record(path, ticket, body)
                 raise WorkflowError(f"Merge recorded. Cleanup blocked: {error}") from error
             merge["cleanup"] = "complete"
-            merge.pop("cleanup_error", None)
-            merge.pop("only_ignored_files", None)
+            for key in ("cleanup_error", "only_ignored_files", "kept_bytes"):
+                merge.pop(key, None)
             with write_lock(root):
                 write_record(path, ticket, body)
             print(f"Cleaned worker branches and worktrees for {args.ticket}.")

@@ -220,6 +220,8 @@ def outdated_start(attempt, tickets, attempts):
 
 
 def folder_size(paths):
+    if not paths:
+        return None
     try:
         result = subprocess.run(["du", "-skc", "--", *paths], capture_output=True, text=True, timeout=5, check=False)
         return int(result.stdout.splitlines()[-1].split()[0]) * 1024

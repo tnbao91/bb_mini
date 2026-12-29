@@ -343,8 +343,13 @@ class BrowserTests(unittest.TestCase):
         drawer, dialog = page.locator("#ticket-drawer"), page.locator("#ticket-dialog")
         page.get_by_role("link", name="Fix the login").click()
         drawer.get_by_role("button", name="Close ticket").click()
+        clean = dialog.get_by_label("Delete the old worktree of H-1")
+        expect(clean).to_be_checked()
+        expect(dialog).to_contain_text("The evidence files of the worker are also deleted.")
+        clean.uncheck()
         dialog.get_by_role("button", name="Close ticket").click()
         expect(page.locator("#drawer-meta")).to_contain_text("Done")
+        expect(page.locator("[data-lane=done] .ticket-card")).to_contain_text("Worktree kept")
         drawer.get_by_role("button", name="Delete worktree").click()
         expect(dialog).to_contain_text("Also deletes files that Git ignores: build.")
         tree = self.cli.parent / ".worktrees/T-2/H-1"
@@ -418,7 +423,12 @@ class BrowserTests(unittest.TestCase):
 
     def test_merge_the_pull_request_of_a_ticket(self):
         url = "https://github.com/example/project/pull/12"
+        project = self.cli.parent.parent
+        (project / ".git/info/exclude").write_text(".bb/\nbuild\n.env\n")
         self.run_command(self.cli, "run", "T-2", "worker", "--", sys.executable, "-c", PASS_WITH_COMMIT, url)
+        tree = self.cli.parent / ".worktrees/T-2/H-1"
+        (tree / "build").write_text("x")
+        (tree / ".env").write_text("x")
         home = self.home.resolve() / "github"
         state = fake_github(home, self.cli.parent.parent, "feature/fix-the-login-T-2-H-1", url)
         path = os.environ["PATH"]
@@ -437,7 +447,16 @@ class BrowserTests(unittest.TestCase):
         expect(accept).to_be_disabled()
         dialog.get_by_role("button", name="Cancel").click()
         state.write_text(good)
+        # A file that can be private is not deleted without a decision.
+        clean, remote = dialog.get_by_label("Delete the old worktree of H-1"), dialog.get_by_label("on GitHub")
         drawer.get_by_role("button", name="Merge pull request").click()
+        expect(dialog).to_contain_text("Check first: some files look private.", timeout=20_000)
+        expect(clean).not_to_be_checked()
+        dialog.get_by_role("button", name="Cancel").click()
+        (tree / ".env").unlink()
+        drawer.get_by_role("button", name="Merge pull request").click()
+        expect(clean).to_be_checked(timeout=20_000)
+        expect(remote).to_be_checked()
         expect(dialog).to_contain_text("“Add <b>one</b>” (#12) goes into main", timeout=20_000)
         expect(dialog.get_by_label("Merge method")).to_have_value("squash")
         accept.click()  # A failed check needs a decision first, so nothing is sent.
@@ -447,6 +466,11 @@ class BrowserTests(unittest.TestCase):
         expect(dialog).to_be_hidden(timeout=30_000)
         expect(page.locator("#drawer-meta")).to_contain_text("Done", timeout=20_000)
         expect(drawer).to_contain_text("Merged with failed checks: Lint, docs")
+        deadline = monotonic() + 15
+        while tree.exists() and monotonic() < deadline:
+            sleep(.1)
+        self.assertFalse(tree.exists())
+        self.assertNotIn("T-2-H-1", self.run_command("git", "-C", project, "ls-remote", "origin"))
 
     def test_switch_boards_and_share_the_theme(self):
         other = self.project("other-app")

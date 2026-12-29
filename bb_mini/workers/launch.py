@@ -9,11 +9,11 @@ from threading import Thread
 from time import monotonic, sleep
 
 from bb_mini.blockers import record_merges
-from bb_mini.github import merge_pull_request
+from bb_mini.github import delete_remote_branch, merge_pull_request
 from bb_mini.start import clean_earlier_worktrees, refresh
 from bb_mini.store import (
     ROOT, WorkflowError, attempt_path, load_attempts, load_project_records, load_ticket, monitor_lock, passed_attempt, pending_dependencies,
-    pending_start, ticket_state,
+    pending_start, ticket_path, ticket_state, write_lock, write_record,
 )
 from bb_mini.worktree import project_git
 from bb_mini.workers.monitor import process_start_marker, read_runtime, worktree_setup_failed
@@ -93,24 +93,41 @@ def check_merge(root, identifier, accepted=()):
     raise WorkflowError(found.get(identifier) or warning or f"bb_mini did not find this work in {branch}. Merge it, then try again.")
 
 
-def change_ticket(root, identifier, action, *, reason="", needed="", clean=False, choice="", accepted=()):
+def delete_kept_worktree(root, identifier):
+    """Delete a worktree that only its ignored files kept. Large build folders take a while, so nobody waits for it."""
+    merge = load_ticket(root, identifier)[0].get("merge") or {}
+    if merge.get("cleanup") not in ("blocked", "pending"):
+        return False
+    subprocess.Popen([ROOT / "bb", "--root", root, "done", identifier, "--discard-ignored",
+                      *(["--no-merge"] if merge.get("no_changes") else ["--merge-ref", merge["commit"]])],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    return True
+
+
+def change_ticket(root, identifier, action, *, reason="", needed="", clean=False, choice="", accepted=(), remote=False):
     """Change a ticket through bb and its checks. For a review or a result, needed is the attempt that the user saw."""
     if action in ("check", "accept"):
         check_merge(root, identifier, accepted)
+        if clean:
+            delete_kept_worktree(root, identifier)
         return
     if action == "merge":
         merge_pull_request(root, identifier, int(needed), choice, accepted)
         # The merge itself is done. If its record is refused, the ticket shows the reason.
         with suppress(OSError, WorkflowError):
             record_merges(root, [identifier], max_age=0, accepted=accepted)
+            note = delete_remote_branch(root, identifier) if remote else None
+            if note:
+                with write_lock(root):
+                    ticket, body = load_ticket(root, identifier)
+                    ticket["merge"]["remote_branch_note"] = note
+                    write_record(ticket_path(root, identifier), ticket, body)
+            if clean:
+                delete_kept_worktree(root, identifier)
         return
     if action == "clean":
-        merge = load_ticket(root, identifier)[0].get("merge") or {}
-        if merge.get("cleanup") != "blocked":
+        if not delete_kept_worktree(root, identifier):
             raise WorkflowError(f"{identifier} has no worktree left to delete.")
-        subprocess.Popen([ROOT / "bb", "--root", root, "done", identifier, "--discard-ignored",
-                          *(["--no-merge"] if merge.get("no_changes") else ["--merge-ref", merge["commit"]])],
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         return
     if action == "cancel":
         options = ["cancel", identifier, f"--reason={reason}"]
@@ -137,6 +154,8 @@ def change_ticket(root, identifier, action, *, reason="", needed="", clean=False
     # Closing succeeds even if the worktree is kept, which the ticket then shows.
     if changed.returncode and not (action == "close" and load_ticket(root, identifier)[0].get("merge")):
         raise WorkflowError(changed.stderr.strip().removeprefix("Error: ") or f"Could not change {identifier}.")
+    if clean and action == "close":
+        delete_kept_worktree(root, identifier)
     if clean and action == "cancel":
         # Large build folders take a while to delete, so the Board does not wait for it.
         def remove():

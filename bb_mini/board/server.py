@@ -635,6 +635,10 @@ def related_tickets(root, ticket, body, state, tickets, all_attempts, needed_by)
     return (f"<dl class='ticket-links'>{rows}</dl>" if rows else "") + hint
 
 
+def size_text(value):
+    return f"{value / 1e9:.0f} GB" if value >= 1e10 else f"{value / 1e9:.1f} GB" if value >= 1e9 else f"{max(1, round(value / 1e6))} MB"
+
+
 def short_list(identifiers, limit=3):
     more = len(identifiers) - limit
     return ", ".join(identifiers[:limit]) + (f" +{more}" if more > 0 else "")
@@ -686,6 +690,16 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, all_attempts, mer
                f"<p>No CI ran on <code>{html_text(proof['head'])}</code>.</p>")
             + (f"<p class='callout needs-work'>Merged with failed checks: {html_text(', '.join(failed))}</p>" if failed else "")
         )
+    kept = merge and merge.get("cleanup") in ("blocked", "pending") and any(
+        (root / attempt["worktree"]).is_dir() for attempt, _ in attempts if attempt.get("worktree"))
+    if kept:
+        size = f" · {size_text(merge['kept_bytes'])}" if merge.get("kept_bytes") else ""
+        note = f"<p class='card-note'>{'Worktree kept' + size if merge['cleanup'] == 'blocked' else 'Deleting the worktree…'}</p>"
+    if merge and merge.get("remote_branch_note"):
+        merge_html += f"<p class='callout needs-work'>{html_text(merge['remote_branch_note'])}</p>"
+    if kept and live and merge["cleanup"] == "pending":
+        merge_html += ("<p>bb_mini deletes the worktree now. If it is still here after some minutes, delete it again.</p>"
+                       + ticket_button("clean", ticket["id"], "Delete worktree"))
     if merge and merge.get("cleanup_error"):
         if live and merge.get("only_ignored_files"):
             merge_html += ("<p>bb_mini kept the worktree, because it contains files that Git ignores.</p>"
@@ -756,7 +770,8 @@ def ticket_dialog(control_token):
             "<p class='callout needs-work' data-warning hidden></p><input type='hidden' name='failed'>"
             "<label class='run-check'><input type='checkbox' name='accept' value='1'> <span></span></label>"
             "<div class='cleanup' hidden><label class='run-check'><input type='checkbox' name='clean' value='1'> <span></span></label>"
-            "<p class='panel-note'></p></div><p class='notice' role='alert' hidden></p>"
+            "<p class='panel-note'></p></div>"
+            "<label class='run-check'><input type='checkbox' name='remote' value='1'> <span></span></label><p class='notice' role='alert' hidden></p>"
             "<div class='confirm-actions'><button type='button' data-ticket-close>Keep as is</button>"
             "<button type='submit' data-accept></button><button type='submit' name='next' value='run' hidden>Save and run again</button></div></form></dialog>")
 
@@ -1152,7 +1167,8 @@ def serve_board(root, port=None):
                         raise ValueError
                     needed = (ticket_id(fields["needed"][0]) if action == "release" else
                               str(int(fields["needed"][0])) if action in ("close", "merge", "request-changes", "result") else "")
-                    change_ticket(root, identifier, action, reason=reason, clean="clean" in fields, needed=needed, choice=choice, accepted=accepted)
+                    change_ticket(root, identifier, action, reason=reason, clean="clean" in fields, needed=needed, choice=choice, accepted=accepted,
+                                  remote="remote" in fields)
                     self.send_content(f"Changed {identifier}.", 202, "text/plain")
                     return
                 sequence = int(fields["attempt"][0])

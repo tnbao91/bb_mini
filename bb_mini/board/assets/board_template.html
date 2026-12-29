@@ -522,7 +522,7 @@
       return (old.bytes ? `Frees ${fileSize(old.bytes)}. ` : "") + (old.private ? "Check first: some files look private. " : "")
         + (shown ? `Also deletes files that Git ignores: ${shown}. ` : "") + "bb_mini keeps the records.";
     }
-    function showCleanup(box, old, checked) {
+    function showCleanup(box, old, checked, accepted = false) {
       box.hidden = !old;
       box.querySelector("input").checked = Boolean(old) && checked;
       if (!old) return;
@@ -530,7 +530,8 @@
         + (old.bytes ? ` (${fileSize(old.bytes)})` : "");
       const shown = old.ignored.slice(0, 8).join(", ") + (old.ignored.length > 8 ? `, and ${old.ignored.length - 8} more` : "");
       box.querySelector("p").textContent = (old.private ? "Check first: some files look private. " : "")
-        + (shown ? `Also deletes files that Git ignores: ${shown}. ` : "") + "bb_mini keeps the records and the commits that are not merged.";
+        + (shown ? `Also deletes files that Git ignores: ${shown}. ` : "")
+        + (accepted ? "The evidence files of the worker are also deleted. bb_mini keeps the records." : "bb_mini keeps the records and the commits that are not merged.");
     }
 
     const ticketDialog = byId("ticket-dialog");
@@ -542,12 +543,12 @@
       cancel: { title: (id) => `Cancel ${id}?`, label: "Cancel ticket", text: "Reason", options: "/cancel-options", danger: true, limit: 500,
         message: "The ticket moves to Done with the label Cancelled. bb_mini keeps its records, and you can reopen it." },
       reopen: { title: (id) => `Reopen ${id}?`, label: "Reopen ticket", message: "The ticket can run again. It continues from its last attempt." },
-      close: { title: (id) => `Close ${id}?`, label: "Close ticket", message: "You accept the result. The worker made no commits, so there is nothing to merge." },
+      close: { title: (id) => `Close ${id}?`, label: "Close ticket", options: "/cancel-options", cleanup: true, message: "You accept the result. The worker made no commits, so there is nothing to merge." },
       clean: { title: (id) => `Delete the worktree of ${id}?`, label: "Delete worktree", options: "/cancel-options", danger: true, message: "" },
       release: { title: (id, needed) => `Stop waiting for ${needed}?`, label: "Stop waiting", message: "This ticket can then start without that work." },
       check: { title: (id) => `Check ${id} for a merge`, label: "Check again", now: true, message: "bb_mini gets the latest commits and looks for this work…" },
-      merge: { title: (id) => `Merge ${id}?`, label: "Merge pull request", options: "/merge-options", needsOptions: true, busy: "Merging…", message: "Reading the pull request from GitHub…" },
-      accept: { title: (id) => `Record the merge of ${id}?`, label: "Record merge", options: "/merge-options", needsOptions: true, busy: "Recording…", message: "Reading the checks from GitHub…" },
+      merge: { title: (id) => `Merge ${id}?`, label: "Merge pull request", options: "/merge-options", needsOptions: true, cleanup: true, busy: "Merging…", message: "Reading the pull request from GitHub…" },
+      accept: { title: (id) => `Record the merge of ${id}?`, label: "Record merge", options: "/merge-options", needsOptions: true, cleanup: true, busy: "Recording…", message: "Reading the checks from GitHub…" },
       "request-changes": { title: (id) => `Request changes on ${id}`, label: "Save", text: "What must change?", limit: 4000, again: true,
         message: "The ticket moves to Needs Work. The next worker reads your text." },
       result: { title: (id) => `Record a result for ${id}`, label: "Record result", text: "What occurred?", limit: 4000, again: true,
@@ -559,7 +560,7 @@
       problem.hidden = !text;
     }
     function showMerge(options, recording) {
-      const { method, accept, failed } = ticketForm.elements;
+      const { method, accept, failed, remote } = ticketForm.elements;
       const problems = recording || !options.merged ? options.problems : ["This pull request is already merged. Close this dialog and select Check for a merge now."];
       ticketMessage.textContent = recording ? `“${options.title}” (#${options.number}) is already in ${options.branch}. The ticket will show the checks that failed.` : `“${options.title}” (#${options.number}) goes into ${options.branch} on GitHub. bb_mini then records the merge. You cannot undo this from the Board.`;
       const warning = ticketForm.querySelector("[data-warning]");
@@ -574,6 +575,9 @@
       accept.closest("label").querySelector("span").textContent = `${recording ? "Accept" : "Merge with"} failed checks: ${options.failed.join(", ")}`;
       fillSelect(method, options.methods.map((item) => [item.value, item.label]), options.default, "Choose a method");
       acceptTicket.disabled = problems.length > 0;
+      remote.checked = !recording && Boolean(options.remote_branch) && problems.length === 0;
+      remote.closest("label").hidden = !remote.checked;
+      remote.closest("label").querySelector("span").textContent = `Delete the branch ${options.remote_branch} on GitHub`;
     }
     document.addEventListener("click", async (event) => {
       const button = event.target.closest("[data-ticket-action]");
@@ -594,6 +598,7 @@
       method.required = name === "merge";
       ticketForm.elements.accept.required = false;
       ticketForm.elements.accept.closest("label").hidden = true;
+      ticketForm.elements.remote.closest("label").hidden = true;
       ticketForm.elements.next.hidden = !action.again;
       ticketForm.querySelector("[data-warning]").hidden = true;
       showProblem("");
@@ -603,7 +608,7 @@
       acceptTicket.textContent = action.label;
       acceptTicket.className = action.danger ? "destructive" : action.again ? "" : "primary";
       ticketForm.elements.next.className = "primary";
-      acceptTicket.disabled = Boolean(action.needsOptions);
+      acceptTicket.disabled = Boolean(action.needsOptions || action.cleanup);
       const cleanup = ticketForm.querySelector(".cleanup");
       showCleanup(cleanup, null, false);
       ticketDialog.showModal();
@@ -611,17 +616,28 @@
       if (action.now) ticketForm.requestSubmit(acceptTicket);
       if (!action.options) return;
       const current = () => ticketDialog.open && ticketForm.elements.ticket.value === ticket && ticketForm.action.endsWith(`/${name}`);
+      const read = (path) => fetch(`${path}?ticket=${encodeURIComponent(ticket)}`, { cache: "no-store" });
       try {
-        const response = await fetch(`${action.options}?ticket=${encodeURIComponent(ticket)}`, { cache: "no-store" });
+        // Without this list, the user can still merge or close. bb_mini then keeps the worktree.
+        const trees = action.cleanup ? read("/cancel-options").then((answer) => answer.ok ? answer.json() : null).catch(() => null) : null;
+        const response = await read(action.options);
         if (!response.ok) throw new Error(response.status === 409 ? await response.text() : "Could not read the details. Try again.");
-        const options = await response.json();
+        const options = await response.json(), found = (await trees)?.cleanup;
         if (!current()) return;
         if (action.needsOptions) showMerge(options, name === "accept");
-        else if (name === "cancel") showCleanup(cleanup, options.cleanup, false);
+        // Without ignored files, the worktree is deleted in any case.
+        if (action.cleanup && !(action.needsOptions && acceptTicket.disabled) && found?.ignored.length) showCleanup(cleanup, found, !found.private, true);
+        if (action.cleanup && !action.needsOptions) acceptTicket.disabled = false;
+        if (action.cleanup) return;
+        if (name === "cancel") showCleanup(cleanup, options.cleanup, false);
         else if (options.cleanup) ticketMessage.textContent = describeCleanup(options.cleanup);
       } catch (error) {
         // The deletion of worktrees is optional, so the user can still cancel the ticket.
-        if (!action.needsOptions || !current()) return;
+        if (!current()) return;
+        if (!action.needsOptions) {
+          acceptTicket.disabled = false;
+          return;
+        }
         ticketMessage.textContent = "";
         showProblem(error instanceof TypeError ? "Could not reach the Board. Make sure that it is open." : error.message);
       }

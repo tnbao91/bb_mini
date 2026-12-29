@@ -129,7 +129,7 @@ Then `done` deletes the worktree, the local branch, and the submitted evidence f
 Usually you do not run `done`. An open Board gets the target branch every five minutes and records the merges that it finds. `bb run` and `bb assign` do the same for the tickets that the new ticket waits for. Tickets that waited become **Ready**. They do not start automatically.
 
 - If a check refuses the merge, the ticket shows the reason. If GitHub checks failed, you can select **Record with failed checks**.
-- If a worktree has files that Git ignores, bb_mini records the merge and keeps the worktree. Open the ticket and select **Delete worktree**.
+- If a worktree has files that Git ignores, bb_mini records the merge and keeps the worktree. The card shows **Worktree kept**. Open the ticket and select **Delete worktree**.
 - A ticket without commits has no merge. Examine it, then select **Close ticket**.
 
 ## Cancel a ticket

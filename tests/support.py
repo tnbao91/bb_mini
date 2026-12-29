@@ -34,6 +34,8 @@ def git(*command):
                           check=True, capture_output=True, text=True).stdout.strip()
 if args[:2] == ["pr", "view"]:
     print(json.dumps(state["pull"]))
+elif args[:2] == ["pr", "list"]:
+    print(json.dumps(state["into"].get(args[args.index("--base") + 1], [])))
 elif args[:2] == ["repo", "view"]:
     print(json.dumps(state["repository"]))
 elif args[0] == "api" and "/rules/branches/main" in args[1]:
@@ -76,9 +78,10 @@ def fake_github(directory, project, branch, url):
     gh.write_text(f"#!{sys.executable}\n{FAKE_GH}", encoding="utf-8")
     gh.chmod(0o755)
     state = directory / "pull.json"
-    state.write_text(json.dumps({"ci": "success", "lint": None, "required": [], "repository": {
+    state.write_text(json.dumps({"ci": "success", "lint": None, "required": [], "into": {}, "repository": {
+        "deleteBranchOnMerge": False,
         "mergeCommitAllowed": True, "squashMergeAllowed": True, "rebaseMergeAllowed": False, "viewerDefaultMergeMethod": "SQUASH"}, "pull": {
-            "state": "OPEN", "url": url, "number": 12, "title": "Add <b>one</b>", "isDraft": False, "headRefName": branch,
+            "state": "OPEN", "url": url, "number": 12, "title": "Add <b>one</b>", "isDraft": False, "isCrossRepository": False, "headRefName": branch,
             "headRefOid": git("-C", project, "rev-parse", branch), "baseRefName": "main", "mergeable": "MERGEABLE",
             "mergeStateStatus": "CLEAN", "reviewDecision": "", "mergeCommit": None, "commits": [{}]}}), encoding="utf-8")
     return state

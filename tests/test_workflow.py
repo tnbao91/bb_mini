@@ -21,8 +21,8 @@ from bb_mini import __version__
 from bb_mini.blockers import merge_refusals, record_merges
 from bb_mini.board.registry import ask_board, board_id, registry_dir
 from bb_mini.board.server import BoardServer, open_board_server, render_board, render_monitors, times_overview, worker_times
-from bb_mini.github import merge_options
-from bb_mini.start import main_branch, main_sides, refresh, start_options
+from bb_mini.github import delete_remote_branch, merge_options
+from bb_mini.start import cancel_options, main_branch, main_sides, refresh, start_options
 from bb_mini.store import WorkflowError, load_attempts, monitor_lock
 from bb_mini.workers.launch import change_ticket, worker_choices, worker_command
 from bb_mini.workers.monitor import process_start_marker
@@ -908,6 +908,61 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
         merge = self.ticket_data("T-1")["merge"]
         self.assertEqual((merge["github"]["pr"], merge["cleanup"]), (pr, "complete"))
         self.assertEqual(change("/tickets/merge", ticket="T-1", needed="1", method="squash")[0], 409)
+
+    def test_merge_deletes_the_branch_on_github_and_the_worktree_when_the_user_selects_it(self):
+        pr, branch = "https://github.com/example/project/pull/12", "feature/ticket-t-1-T-1-H-1"
+        self.run_cli("git", "-C", self.project, "branch", "-M", "main")
+        (self.project / ".git/info/exclude").write_text(".bb/\nbuild\n")
+        self.new_ticket("T-1")
+        self.work("T-1", "one", reference=pr, ignored="build")
+        home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "github"
+        state = fake_github(home, self.project, branch, pr)
+        good, root, tree = json.loads(state.read_text()), self.workflow.resolve(), self.workflow / ".worktrees/T-1/H-1"
+
+        def remote():
+            return self.run_cli("git", "-C", self.project, "ls-remote", "origin", f"refs/heads/{branch}").stdout
+
+        with patch.dict(os.environ, {"PATH": f"{home}{os.pathsep}{os.environ['PATH']}"}):
+            for update in ({"into": {branch: [{"number": 13}]}}, {"repository": {**good["repository"], "deleteBranchOnMerge": True}},
+                           {"pull": {**good["pull"], "isCrossRepository": True}}, {"pull": {**good["pull"], "isDraft": True}}):
+                with self.subTest(update=update):
+                    state.write_text(json.dumps({**good, **update}))
+                    self.assertIsNone(merge_options(root, "T-1")["remote_branch"])
+            state.write_text(json.dumps(good))
+            self.assertEqual(merge_options(root, "T-1")["remote_branch"], branch)
+            self.assertEqual(cancel_options(root, "T-1")["cleanup"]["ignored"], ["build"])
+
+            # Somebody pushes to the branch after the merge, so it is not only the reviewed work, and it stays.
+            read, change = self.serve_board()
+            self.assertEqual(change("/tickets/merge", ticket="T-1", needed="1", method="squash")[0], 202)
+            self.assertTrue(remote())
+            clone = home / "clone"
+            self.run_cli("git", "-C", clone, "fetch", "-q", "origin")
+            self.run_cli("git", "-C", clone, "push", "-q", "origin", f"main:refs/heads/{branch}", "--force")
+            self.assertIn("could not delete the branch", delete_remote_branch(root, "T-1"))
+            self.assertTrue(remote())
+            self.run_cli("git", "-C", clone, "push", "-q", "origin", f"{good['pull']['headRefOid']}:refs/heads/{branch}", "--force")
+            state.write_text(json.dumps({**json.loads(state.read_text()), "into": {branch: [{"number": 13}]}}))
+            self.assertIn("an open pull request goes into it", delete_remote_branch(root, "T-1"))
+            state.write_text(json.dumps({**json.loads(state.read_text()), "into": {}}))
+            self.assertIsNone(delete_remote_branch(root, "T-1"))
+            self.assertEqual(remote(), "")
+            self.assertIsNone(delete_remote_branch(root, "T-1"))  # It is already deleted.
+
+            # Without the selection, the worktree stays, and the card shows it.
+            self.assertTrue(tree.is_dir())
+            self.assertRegex(read(), r"<p class='card-note'>Worktree kept · \d+ MB</p>")
+            self.assertEqual(change("/tickets/clean", ticket="T-1")[0], 202)
+            self.wait_until(lambda: self.ticket_data("T-1")["merge"]["cleanup"] == "complete")
+        self.assertFalse(tree.exists())
+        self.assertNotIn("Worktree kept", read())
+        self.assertEqual(self.run_cli("git", "-C", self.project, "branch", "--list", branch).stdout, "")
+
+    def wait_until(self, done, seconds=20):
+        deadline = monotonic() + seconds
+        while not done() and monotonic() < deadline:
+            sleep(0.05)
+        self.assertTrue(done())
 
     def test_user_accepts_failed_checks_by_name(self):
         pr = "https://github.com/example/project/pull/12"
