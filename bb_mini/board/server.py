@@ -326,12 +326,12 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False):
         f"<h3><a href='#ticket-{identifier}'>{title}</a></h3>"
         f"{waiting_html}<div class='card-tags'>{tags}</div><p class='card-date'>Updated {time_html(updated)}</p>"
         f"<p class='card-foot'>{current}</p></div>"
-        f"<details class='ticket-record' id='ticket-{identifier}' data-detail='{identifier}-ticket'>"
+        f"<details class='ticket-record' id='ticket-{identifier}'>"
         f"<summary>Ticket details</summary><div class='ticket-content'>"
         f"<div class='ticket-overview'><p>Created: {time_html(created)}</p><p>Last recorded update: {time_html(updated)}</p><p>Completed: {time_html(completed)}</p>{merge_html}{render_ticket_totals(ticket_runs, attempts)}"
         f"<details data-detail='{identifier}-description'><summary>Ticket record</summary>"
         f"<pre>{syntax_text(body.strip(), 'markdown')}</pre></details></div>"
-        f"<h3 class='detail-heading'>Handoffs</h3><div class='history'>{history_html}</div>"
+        f"<h3 class='detail-heading'>Handoffs</h3>{history_html}"
         f"</div></details></article>"
     )
 

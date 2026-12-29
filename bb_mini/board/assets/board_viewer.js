@@ -35,7 +35,7 @@ document.addEventListener('DOMContentLoaded', () => {
   if (target?.matches('.monitor-summary')) target.open = true;
   if (target?.closest('main') && target.closest('.trace-content')) revealWorkerEvidence(target);
 });
-document.addEventListener('click', async (event) => {
+document.addEventListener('click', (event) => {
   const evidence = event.target.closest('[data-worker-evidence]');
   if (evidence && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
     const scope = evidence.closest('.attempt-body') || document;

@@ -99,6 +99,7 @@
 <script>
 {{PERFORMANCE_SCRIPT}}
   const byId = (id) => document.getElementById(id);
+  const timestampFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
   const board = byId("ticket-board");
   const search = byId("ticket-search");
   const statusFilter = byId("status-filter");
@@ -137,15 +138,10 @@
   confirmDialog.querySelector("[data-confirm-cancel]").addEventListener("click", () => confirmDialog.close("cancel"));
   confirmDialog.querySelector("[data-confirm-accept]").addEventListener("click", () => confirmDialog.close("accept"));
 
-  function formatTimestamp() {
-    const time = byId("board-updated");
-    const date = new Date(time.dateTime);
-    if (!Number.isNaN(date.valueOf())) {
-      time.textContent = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(date);
-    }
-    for (const item of document.querySelectorAll("time.ticket-time")) {
+  function formatTimestamps(scope = document) {
+    for (const item of scope.querySelectorAll("#board-updated, time.ticket-time")) {
       const value = new Date(item.dateTime);
-      if (!Number.isNaN(value.valueOf())) item.textContent = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(value);
+      if (!Number.isNaN(value.valueOf())) item.textContent = timestampFormat.format(value);
     }
   }
 
@@ -272,7 +268,7 @@
       drawer.scrollTop = scrollTop;
     }
     bbHighlight();
-    formatTimestamp();
+    formatTimestamps(drawerBody);
     if (!drawer.open) {
       returnFocus = document.activeElement;
       drawer.showModal();
@@ -349,19 +345,21 @@
       if (!nextBoard) throw new Error("Incomplete Board response");
       const updated = byId("board-updated");
       updated.dateTime = next.getElementById("board-updated").dateTime;
-      formatTimestamp();
       byId("board-empty").textContent = next.getElementById("board-empty").textContent;
       byId("ticket-progress").replaceChildren(...next.getElementById("ticket-progress").childNodes);
       const left = board.scrollLeft;
-      if (!board.contains(document.activeElement) && !drawer.open) {
+      const canReplaceTickets = drawer.open
+        ? !drawerBody.contains(document.activeElement)
+        : !board.contains(document.activeElement);
+      if (canReplaceTickets) {
         board.replaceChildren(...nextBoard.childNodes);
-      } else if (drawer.open && !drawerBody.contains(document.activeElement)) {
-        board.replaceChildren(...nextBoard.childNodes);
-        if (byId(`ticket-${activeTicket}`)) renderDrawer(activeTicket, "", true);
-        else drawer.close();
+        sortTickets();
+        if (drawer.open) {
+          if (byId(`ticket-${activeTicket}`)) renderDrawer(activeTicket, "", true);
+          else drawer.close();
+        }
       }
-      if (!board.contains(document.activeElement)) sortTickets();
-      formatTimestamp();
+      formatTimestamps();
       for (const metric of metrics.querySelectorAll("[data-focus-status] strong")) {
         const status = metric.closest("button").dataset.focusStatus;
         metric.textContent = next.querySelector(`[data-focus-status="${status}"] strong`).textContent;
@@ -413,7 +411,7 @@
   document.documentElement.classList.add("enhanced");
   toolbar.hidden = false;
   setLayout(matchMedia("(max-width: 740px)").matches ? "list" : "board");
-  formatTimestamp();
+  formatTimestamps();
   sortTickets();
   filterTickets();
   filterMonitors();
