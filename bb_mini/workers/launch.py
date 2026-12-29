@@ -1,11 +1,16 @@
-"""Build the worker commands that the Board can launch, and launch them through bb."""
+"""Build the worker commands that the Board can launch, and run its ticket actions through bb."""
 
+from contextlib import suppress
 import re
 import shutil
 import subprocess
+from threading import Thread
 from time import monotonic, sleep
 
-from bb_mini.store import ROOT, WorkflowError, attempt_path, load_project_records, pending_dependencies, pending_start, ticket_state
+from bb_mini.start import clean_earlier_worktrees
+from bb_mini.store import (
+    ROOT, WorkflowError, attempt_path, load_project_records, load_ticket, monitor_lock, pending_dependencies, pending_start, ticket_state,
+)
 from bb_mini.workers.monitor import read_runtime, worktree_setup_failed
 
 START_SECONDS = 20
@@ -50,6 +55,41 @@ def worker_command(catalog, provider, model, effort):
     return ["agy", "-p", PROMPT, "--output-format", "stream-json", "--dangerously-skip-permissions", "--model", slug]
 
 
+def change_ticket(root, identifier, action, *, reason="", needed="", clean=False):
+    """Change a ticket through bb and its checks. For close, needed is the attempt that the user reviewed."""
+    if action == "clean":
+        merge = load_ticket(root, identifier)[0].get("merge") or {}
+        if merge.get("cleanup") != "blocked":
+            raise WorkflowError(f"{identifier} has no worktree left to delete.")
+        subprocess.Popen([ROOT / "bb", "--root", root, "done", identifier, "--discard-ignored",
+                          *(["--no-merge"] if merge.get("no_changes") else ["--merge-ref", merge["commit"]])],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        return
+    if action == "cancel":
+        options = ["cancel", identifier, f"--reason={reason}"]
+    elif action == "close":
+        options = ["done", identifier, "--no-merge", "--attempt", needed]
+    elif action == "reopen":
+        options = ["cancel", identifier, "--undo"]
+    else:
+        ticket, _ = load_ticket(root, identifier)
+        options = ["touch", identifier, *(["--drop-dependency", needed] if needed in ticket.get("dependencies", []) else []),
+                   *(["--starts-from", "none"] if ticket.get("starts_from") == needed else [])]
+        if len(options) == 2:
+            raise WorkflowError(f"{identifier} no longer waits for {needed}.")
+    changed = subprocess.run([ROOT / "bb", "--root", root, *options], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                             timeout=30, check=False)
+    # Closing succeeds even if the worktree is kept, which the ticket then shows.
+    if changed.returncode and not (action == "close" and load_ticket(root, identifier)[0].get("merge")):
+        raise WorkflowError(changed.stderr.strip().removeprefix("Error: ") or f"Could not change {identifier}.")
+    if clean and action == "cancel":
+        # Large build folders take a while to delete, so the Board does not wait for it.
+        def remove():
+            with suppress(OSError, WorkflowError), monitor_lock(root, identifier):
+                clean_earlier_worktrees(root, identifier, float("inf"))
+        Thread(target=remove).start()
+
+
 STARTABLE = ("Ready", "Needs Work", "Blocked")
 
 
@@ -65,7 +105,7 @@ def launch_worker(root, identifier, catalog, provider, model, effort, start_from
     options = ["--provider", provider, "--model", model, *(["--effort", effort] if effort else []),
                "--start-from", start_from, *(["--clean-previous"] if clean_previous else [])]
     # The assignment refuses a second launch, so two clicks cannot start two workers.
-    assigned = subprocess.run([*cli, "assign", *options, identifier, CLIS[provider][0]], stdin=subprocess.DEVNULL,
+    assigned = subprocess.run([*cli, "assign", *options, identifier, "-".join(filter(None, (model, effort)))], stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, timeout=30, check=False)
     started = re.search(r"/H-(\d+)\.md", assigned.stdout)
     if assigned.returncode or not started:

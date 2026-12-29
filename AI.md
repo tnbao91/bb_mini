@@ -44,8 +44,10 @@ Run every check through bb_mini, which records the command, output, and result:
 4. **Launch through bb_mini**, never directly. Put bb_mini options before the ticket ID:
 
    ```sh
-   ./.bb/bb run --provider codex --model MODEL_ID --effort medium T-1 worker-1 -- COMMAND
+   ./.bb/bb run --provider codex --model MODEL_ID --effort medium T-1 MODEL_ID-medium -- COMMAND
    ```
+
+   Name the worker after its model and effort, such as `claude-opus-5-6-low`.
 
    For an attempt that is already assigned, run `./.bb/bb monitor T-1 ATTEMPT -- COMMAND`.
 5. **Stay attached** until the worker exits. If structured output or monitoring cannot start, report the problem instead of starting the worker another way.
@@ -80,10 +82,12 @@ Tell the worker to read the three `BB_*_PATH` files, work in `BB_WORKTREE_PATH`,
 | Create a ticket that needs another ticket's code | Add `--starts-from T-1` to start as soon as T-1 passes, or `--depends-on T-1` to wait for its merge. Never leave this only in the description. If `new` says that the description names an undeclared ticket, declare it or tell the user why it is not needed |
 | Run a ticket again | `./.bb/bb run` continues the last attempt's commits; add `--start-from main` to start over |
 | Edit a ticket | Change its Markdown, then `./.bb/bb touch T-1` |
-| Assign without launching | `./.bb/bb assign T-1 worker-1`, then report the handoff path |
+| Assign without launching | `./.bb/bb assign T-1 MODEL-EFFORT`, then report the handoff path |
 | Request changes | `./.bb/bb request-changes T-1 --attempt 1 --notes "Feedback"` |
-| Record a merge | After the user merges, `./.bb/bb done T-1 --merge-ref MERGE_COMMIT_SHA` |
+| Record a merge | An open Board and `bb run` do this. To do it now, after the user merges: `./.bb/bb done T-1 --merge-ref MERGE_COMMIT_SHA` |
 | Close a ticket without commits | After the user accepts the result, `./.bb/bb done T-1 --no-merge` |
+| Cancel a ticket | Only when the user asks: `./.bb/bb cancel T-1 --reason "Why"`. Report the tickets it says still wait for T-1. `--undo` reopens it |
+| Stop waiting for a ticket | When the user confirms that its work is not needed: `./.bb/bb touch T-2 --drop-dependency T-1` or `--starts-from none` |
 | Open the Board | `./.bb/bb serve`, then report the local URL |
 | Report status | Read the ticket and its handoffs |
 | Explain what a worker did | `./.bb/bb audit T-1 [ATTEMPT]`; cite the evidence column |
@@ -91,4 +95,4 @@ Tell the worker to read the three `BB_*_PATH` files, work in `BB_WORKTREE_PATH`,
 | Sync models and prices | `./.bb/bb models` |
 | Remove old logs | `./.bb/bb prune` to preview |
 
-Ask the user before you add `--apply` to `prune`, `--discard-ignored` to `done`, or `--clean-previous` to `run`, and show what would be deleted. Report command errors with the affected paths.
+Ask the user before you add `--apply` to `prune`, `--discard-ignored` to `done`, `--clean-previous` to `run`, or `--clean` to `cancel`, and show what would be deleted. Report command errors with the affected paths.

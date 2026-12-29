@@ -114,6 +114,9 @@ def load_ticket(root, identifier):
     merge = ticket.get("merge")
     if merge is not None and (not isinstance(merge, dict) or not isinstance(merge.get("reference"), str)):
         raise WorkflowError(f"Invalid merge metadata in {path}.")
+    cancelled = ticket.get("cancelled")
+    if cancelled is not None and (not isinstance(cancelled, dict) or not isinstance(cancelled.get("reason"), str)):
+        raise WorkflowError(f"Invalid cancellation in {path}.")
     dependencies = ticket.get("dependencies", [])
     if not isinstance(dependencies, list) or any(
         not isinstance(item, str) or not TICKET_ID.fullmatch(item) for item in dependencies
@@ -159,13 +162,16 @@ def passed_attempt(attempts):
 
 
 def pending_start(ticket, tickets, attempts):
-    """The ticket this one starts from, while that one has neither passed nor merged."""
+    """The ticket this one starts from, while that one has neither passed nor merged, or was cancelled."""
     base = ticket.get("starts_from")
-    return base if base and not tickets.get(base, {}).get("merge") and not passed_attempt(attempts.get(base)) else None
+    source = tickets.get(base, {})
+    if not base or source.get("merge"):
+        return None
+    return base if source.get("cancelled") or not passed_attempt(attempts.get(base)) else None
 
 
 def ticket_state(ticket, attempts, tickets, all_attempts=None):
-    if ticket.get("merge"):
+    if ticket.get("merge") or ticket.get("cancelled"):
         return "Done"
     latest = attempts[-1][0] if attempts else None
     if latest and latest["result"] is None:

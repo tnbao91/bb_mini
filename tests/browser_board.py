@@ -258,6 +258,64 @@ class BrowserTests(unittest.TestCase):
         record = json.loads((self.cli.parent / "handoffs/T-2/H-2.md").read_text().splitlines()[1])
         self.assertEqual((record["start_from"], record["clean_previous"]), ("T-1", True))
 
+    def test_cancel_release_and_reopen_a_ticket(self):
+        self.run_command(self.cli, "new", "T-3", "--title", "Follow up", "--description", "Later", "--acceptance", "Works", "--depends-on", "T-2")
+        page = self.page
+        page.goto(self.serve(self.cli))
+        drawer, dialog = page.locator("#ticket-drawer"), page.locator("#ticket-dialog")
+        expect(page.locator("[data-ticket-action]:visible")).to_have_count(0)  # Only an open ticket offers to change it.
+        page.get_by_role("link", name="Fix the login").click()
+        drawer.get_by_role("button", name="Cancel ticket").click()
+        dialog.get_by_role("button", name="Keep as is").click()
+        expect(dialog).to_be_hidden()
+        drawer.get_by_role("button", name="Cancel ticket").click()
+        dialog.get_by_role("button", name="Cancel ticket").click()  # Without a reason, nothing is sent.
+        expect(dialog).to_be_visible()
+        dialog.get_by_label("Reason").fill("No longer <needed>")
+        dialog.get_by_role("button", name="Cancel ticket").click()
+        expect(dialog).to_be_hidden()
+        expect(page.locator("#drawer-meta")).to_contain_text("Cancelled")
+        page.keyboard.press("Escape")
+        expect(page.locator("[data-lane=done] .ticket-card")).to_contain_text("No longer <needed>")
+
+        page.locator("[data-lane=blocked]").get_by_role("link", name="Follow up").click()
+        drawer.get_by_role("button", name="Stop waiting for T-2").click()
+        dialog.get_by_role("button", name="Stop waiting", exact=True).click()
+        expect(page.locator("#drawer-meta")).to_contain_text("Ready")
+        page.keyboard.press("Escape")
+        page.get_by_role("link", name="Fix the login").click()
+        drawer.get_by_role("button", name="Reopen ticket").click()
+        expect(dialog.get_by_label("Reason")).to_be_hidden()
+        dialog.get_by_role("button", name="Reopen ticket").click()
+        expect(page.locator("#drawer-meta")).to_contain_text("Ready")
+
+    def test_close_a_ticket_and_delete_its_worktree(self):
+        (self.cli.parent.parent / ".git/info/exclude").write_text(".bb/\nbuild\n")
+        script = "import os, subprocess; open('build', 'w').write('x'); cli = os.environ['BB_CLI_PATH']; " \
+                 "subprocess.run([cli, 'check', 'Tests', '--', 'true'], check=True); subprocess.run([cli, 'report', 'PASS', '--summary', 'Tried it', " \
+                 "'--criterion', '1', 'Tests cover it', '--reference', 'none', '--evidence', 'https://example.invalid/e'], check=True)"
+        self.run_command(self.cli, "run", "T-2", "worker", "--", sys.executable, "-c", script)
+        page = self.page
+        page.goto(self.serve(self.cli))
+        drawer, dialog = page.locator("#ticket-drawer"), page.locator("#ticket-dialog")
+        page.get_by_role("link", name="Fix the login").click()
+        drawer.get_by_role("button", name="Close ticket").click()
+        dialog.get_by_role("button", name="Close ticket").click()
+        expect(page.locator("#drawer-meta")).to_contain_text("Done")
+        drawer.get_by_role("button", name="Delete worktree").click()
+        expect(dialog).to_contain_text("Also deletes files ignored by Git: build.")
+        tree = self.cli.parent / ".worktrees/T-2/H-1"
+        self.assertTrue(tree.exists())
+        dialog.get_by_role("button", name="Delete worktree").click()
+        expect(dialog).to_be_hidden()
+        # It is deleted in the background, and recorded last.
+        record = self.cli.parent / "tickets/T-2.md"
+        deadline = monotonic() + 15
+        while '"cleanup": "complete"' not in record.read_text() and monotonic() < deadline:
+            sleep(.1)
+        self.assertIn('"cleanup": "complete"', record.read_text())
+        self.assertFalse(tree.exists())
+
     def test_switch_boards_and_share_the_theme(self):
         other = self.project("other-app")
         self.ticket(other, "T-9", "Elsewhere")

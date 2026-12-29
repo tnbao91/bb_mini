@@ -15,12 +15,13 @@ To launch from the terminal, put one of these commands after `--` in `bb run`:
 | Antigravity | `agy -p "PROMPT" --output-format stream-json --dangerously-skip-permissions` |
 
 ```sh
-./.bb/bb run T-1 worker-1 -- codex exec --json --dangerously-bypass-approvals-and-sandbox \
+./.bb/bb run T-1 codex -- codex exec --json --dangerously-bypass-approvals-and-sandbox \
   'Read the guide, ticket, and handoff at BB_GUIDE_PATH, BB_TICKET_PATH, and BB_HANDOFF_PATH. Work in BB_WORKTREE_PATH, run every check with BB_CLI_PATH check, commit, and submit the verdict with BB_CLI_PATH report.'
 ```
 
 - Set the model and effort with the CLI's own `--model` and `--effort` flags.
-- Put bb_mini options before the ticket ID, as in `bb run --branch my-branch T-1 worker-1 -- COMMAND`.
+- Put bb_mini options before the ticket ID, as in `bb run --branch my-branch T-1 WORKER -- COMMAND`.
+- Name the worker after its model and effort, such as `claude-opus-5-6-low`. The Board does this for you.
 - For an attempt that is already assigned, use `bb monitor T-1 1 -- COMMAND`, where `1` is the attempt number.
 - Pass the prompt as an argument. The monitor closes the worker's standard input.
 - Claude Code's three extra output flags only add detail for the audit. They do not use more tokens.

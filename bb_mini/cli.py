@@ -26,15 +26,16 @@ from bb_mini.checks import (
 )
 from bb_mini.github import verify_github_pr
 from bb_mini.install import init_project, update_project
+from bb_mini.blockers import needed_tickets, record_merges, refuse_loop
 from bb_mini.start import clean_earlier_worktrees, made_no_commits, refresh, resolve_start, undeclared_tickets
 from bb_mini.workers.investigation import allowed_paths
 from bb_mini.worktree import (
-    clean_merged_worktrees, managed_worktree_path, prepare_worktree, project_git, resolve_commit,
+    IgnoredFilesRemain,     clean_merged_worktrees, managed_worktree_path, prepare_worktree, project_git, resolve_commit,
     verify_committed_work, verify_merge, verify_worktree,
 )
 from bb_mini.store import (
     HANDOFF_FILE, ROOT, RESULT_STATES, WorkflowError, atomic_write, attempt_path, load_attempts,
-    load_ticket, monitor_lock, pending_start, ticket_id, ticket_path, ticket_state, timestamp,
+    load_ticket, monitor_lock, pending_start, ticket_id, ticket_path, ticket_paths, ticket_state, timestamp,
     write_lock, write_record,
 )
 
@@ -55,6 +56,7 @@ Tickets and workers
   result TICKET ATTEMPT RESULT [OPTIONS]  Record a verdict manually.
   request-changes TICKET [OPTIONS]        Return a passing handoff for changes.
   done TICKET --merge-ref REF             Record a reviewed merge, or --no-merge without commits.
+  cancel TICKET --reason TEXT             Close a ticket that is no longer needed, or --undo.
   audit TICKET [ATTEMPT] [--json]         Show what a worker CLI did, with evidence.
   prune [TICKET] [OPTIONS]                Remove old raw worker logs of done tickets.
 
@@ -99,6 +101,7 @@ def create_ticket(root, args):
     }
     if args.starts_from:
         ticket["starts_from"] = args.starts_from
+    refuse_loop(root, ticket)
     if args.type:
         ticket["type"] = args.type
     if args.domain:
@@ -123,15 +126,56 @@ def touch_ticket(root, args):
     if args.starts_from == "none":
         ticket.pop("starts_from", None)
     elif args.starts_from:
-        base = args.starts_from
-        while base:  # A ticket cannot wait for itself, directly or through others.
-            if base == args.ticket:
-                raise WorkflowError(f"{args.ticket} cannot start from {args.starts_from}, which depends on it.")
-            base = load_ticket(root, base)[0].get("starts_from")
+        load_ticket(root, args.starts_from)
         ticket["starts_from"] = args.starts_from
+        refuse_loop(root, ticket)
+    for dependency in args.drop_dependency:
+        if dependency not in ticket.get("dependencies", []):
+            raise WorkflowError(f"{args.ticket} does not depend on {dependency}.")
+        ticket["dependencies"].remove(dependency)
     ticket["updated_at"] = timestamp()
     write_record(ticket_path(root, args.ticket), ticket, body)
     print(f"Recorded update for {args.ticket}.")
+
+
+def cancel_ticket(root, args):
+    """Close a ticket that is no longer needed. Its records stay, and tickets that wait for it are not released."""
+    path = ticket_path(root, args.ticket)
+    with monitor_lock(root, args.ticket):
+        with write_lock(root):
+            ticket, body = load_ticket(root, args.ticket)
+            attempts = load_attempts(root, args.ticket)
+            if args.undo:
+                if not ticket.pop("cancelled", None):
+                    raise WorkflowError(f"Ticket {args.ticket} is not cancelled.")
+                body += "\n\n## Reopened"
+            else:
+                if ticket.get("merge"):
+                    raise WorkflowError(f"Ticket {args.ticket} is already done.")
+                if ticket.get("cancelled"):
+                    raise WorkflowError(f"Ticket {args.ticket} is already cancelled.")
+                if attempts and attempts[-1][0]["result"] is None:
+                    raise WorkflowError(f"Attempt {attempts[-1][0]['attempt']} has no result yet. Stop its worker and record one with bb result first.")
+                ticket["cancelled"] = {"reason": args.reason, "recorded_at": timestamp()}
+                body += f"\n\n## Cancelled\n\n{args.reason}"
+            ticket["updated_at"] = timestamp()
+            write_record(path, ticket, body)
+        print(f"{'Reopened' if args.undo else 'Cancelled'} {args.ticket}.", flush=True)
+        if args.clean:
+            clean_earlier_worktrees(root, args.ticket, float("inf"))
+    if args.undo:
+        return
+    for other in ticket_paths(root):
+        try:
+            waiting = load_ticket(root, other.stem)[0]
+        except WorkflowError:
+            continue
+        if waiting.get("merge") or waiting.get("cancelled"):
+            continue
+        for needed, option in ((args.ticket in waiting.get("dependencies", []), f"--drop-dependency {args.ticket}"),
+                               (waiting.get("starts_from") == args.ticket, "--starts-from none")):
+            if needed:
+                print(f"{other.stem} still waits for {args.ticket}. If it does not need that work, run: bb touch {other.stem} {option}")
 
 
 def start_attempt(root, args):
@@ -139,6 +183,8 @@ def start_attempt(root, args):
     attempts = load_attempts(root, args.ticket)
     if ticket.get("merge"):
         raise WorkflowError(f"Ticket {args.ticket} is already done.")
+    if ticket.get("cancelled"):
+        raise WorkflowError(f"Ticket {args.ticket} is cancelled. To reopen it, run: bb cancel {args.ticket} --undo")
     if attempts:
         latest = attempts[-1][0]
         if latest["result"] is None or (latest["result"] == "PASS" and not latest.get("review")):
@@ -373,7 +419,7 @@ def apply_worker_result(root, ticket, attempt, handoff, *, worker_head):
 def request_changes(root, args):
     ticket, _ = load_ticket(root, args.ticket)
     attempts = load_attempts(root, args.ticket)
-    if ticket.get("merge") or not attempts:
+    if ticket.get("merge") or ticket.get("cancelled") or not attempts:
         raise WorkflowError(f"Ticket {args.ticket} is not awaiting review.")
     attempt, body = attempts[-1]
     if attempt["attempt"] != args.attempt or attempt["result"] != "PASS" or attempt.get("review"):
@@ -407,6 +453,8 @@ def mark_done(root, args):
                 print(f"Ticket {args.ticket} is done and cleanup is complete.")
                 return
         else:
+            if ticket.get("cancelled"):
+                raise WorkflowError(f"Ticket {args.ticket} is cancelled. To reopen it, run: bb cancel {args.ticket} --undo")
             tickets = {identifier: load_ticket(root, identifier)[0] for identifier in ticket.get("dependencies", [])}
             if ticket_state(ticket, attempts, tickets) != "In Review":
                 raise WorkflowError(f"Ticket {args.ticket} needs a passing attempt before it can be marked done.")
@@ -455,15 +503,24 @@ def mark_done(root, args):
                 with write_lock(root):
                     cleanup_evidence(root, load_attempts(root, args.ticket))
             except (OSError, WorkflowError) as error:
-                merge.update(cleanup="blocked", cleanup_error=str(error))
+                merge.update(cleanup="blocked", cleanup_error=str(error), only_ignored_files=isinstance(error, IgnoredFilesRemain))
                 with write_lock(root):
                     write_record(path, ticket, body)
                 raise WorkflowError(f"Merge recorded. Cleanup blocked: {error}") from error
             merge["cleanup"] = "complete"
             merge.pop("cleanup_error", None)
+            merge.pop("only_ignored_files", None)
             with write_lock(root):
                 write_record(path, ticket, body)
             print(f"Cleaned worker branches and worktrees for {args.ticket}.")
+
+
+def record_needed_merges(root, args):
+    """Record finished merges that this ticket waits for, so that it can start."""
+    needed = [item for item in needed_tickets(load_ticket(root, args.ticket)[0]) if ticket_path(root, item).exists()]
+    if needed:
+        for identifier, error in record_merges(root, needed).items():
+            print(f"Could not record the merge of {identifier}: {error}" if error else f"Recorded the merge of {identifier}.", file=sys.stderr)
 
 
 def monitor_attempt(root, args, *, assign=False):
@@ -476,6 +533,8 @@ def monitor_attempt(root, args, *, assign=False):
             flush_recording(recorder, state)
         atomic_write(runtime, json.dumps(state, indent=2) + "\n")
 
+    if assign:
+        record_needed_merges(root, args)
     with monitor_lock(root, args.ticket) as lock_fd:
         with write_lock(root):
             if assign:
@@ -713,6 +772,16 @@ def main():
     touch.add_argument("--starts-from", type=lambda value: value if value == "none" else ticket_argument(value), metavar="TICKET",
                        help="Set the ticket whose work this one builds on, or none.")
 
+    touch.add_argument("--drop-dependency", action="append", default=[], metavar="TICKET", help="Stop waiting for this ticket.")
+
+    cancel = commands.add_parser("cancel", help="Close a ticket that is no longer needed and keep its records.")
+    cancel.add_argument("ticket")
+    decision = cancel.add_mutually_exclusive_group(required=True)
+    decision.add_argument("--reason", type=nonempty, help="Why it is no longer needed. Shown on the Board.")
+    decision.add_argument("--undo", action="store_true", help="Reopen a cancelled ticket.")
+    cancel.add_argument("--clean", action="store_true",
+                        help="Delete its worktrees, with files ignored by Git. Uncommitted work and branches with unmerged commits are kept.")
+
     assign = commands.add_parser("assign", help="Record an assignment and create its handoff.")
     assign.add_argument("ticket")
     assign.add_argument("worker", type=nonempty)
@@ -822,11 +891,18 @@ def main():
     try:
         if args.command in actions:
             ticket_id(args.ticket)
+            if args.command == "assign":
+                record_needed_merges(root, args)
             with write_lock(root):
                 actions[args.command](root, args)
         elif args.command == "done":
             ticket_id(args.ticket)
             mark_done(root, args)
+        elif args.command == "cancel":
+            ticket_id(args.ticket)
+            if args.undo and args.clean:
+                raise WorkflowError("Use --clean only when you cancel a ticket.")
+            cancel_ticket(root, args)
         elif args.command == "audit":
             ticket_id(args.ticket)
             show_audit(root, args)

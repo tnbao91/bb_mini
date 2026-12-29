@@ -51,6 +51,10 @@ def ancestor(project, env, older, newer):
     return git(project, env, "merge-base", "--is-ancestor", older, newer, accepted=(0, 1)).returncode == 0
 
 
+class IgnoredFilesRemain(WorkflowError):
+    """Only files that Git ignores keep a merged worktree from being deleted."""
+
+
 def slug(text, limit=30):
     """Lowercase ASCII words joined by hyphens, cut between words."""
     text = unicodedata.normalize("NFKD", text.replace("đ", "d").replace("Đ", "D")).encode("ascii", "ignore").decode()
@@ -194,8 +198,8 @@ def clean_merged_worktrees(root, project, env, attempts, merged, reviewed_head, 
             ignored = git(path, env, "status", "--porcelain", "--ignored").stdout.splitlines()
             if ignored and not discard_ignored:
                 names = ", ".join(line[3:] for line in ignored[:5]) + (", …" if len(ignored) > 5 else "")
-                raise WorkflowError(f"Worktree {path} contains only files ignored by Git ({names}). Preserve any you need, "
-                                    "then repeat the command with --discard-ignored.")
+                raise IgnoredFilesRemain(f"Worktree {path} contains only files ignored by Git ({names}). Preserve any you need, "
+                                         "then repeat the command with --discard-ignored.")
         cleanup.append((attempt, body, ref, path, tip))
 
     for attempt, body, ref, path, tip in cleanup:

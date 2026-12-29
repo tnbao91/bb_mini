@@ -41,6 +41,10 @@ Open a ticket that is **Ready**, **Needs Work**, or **Blocked** by its last atte
 - The worker gets [full permission](worker-monitor.md#worker-permissions), as with the documented commands. For narrower permissions or your own prompt, use `bb run`.
 - If the worker cannot start, the dialog says why. A ticket that waits for another ticket has no **Run** button.
 
+### Cancel or release a ticket
+
+Open a ticket that has no running worker and select **Cancel ticket** to close it with a reason. A cancelled ticket has **Reopen ticket**. If a ticket waits for one that was cancelled or no longer exists, select **Stop waiting**. [What is kept](tickets.md#cancel-a-ticket)
+
 ### Ticket details
 
 Open a ticket to see:

@@ -10,7 +10,7 @@ import sys
 from time import time
 
 from bb_mini.store import (
-    TICKET_ID, WorkflowError, atomic_write, attempt_path, load_attempts, load_ticket, passed_attempt, ticket_path, write_lock,
+    TICKET_ID, WorkflowError, atomic_write, attempt_path, load_attempts, load_ticket, monitor_lock, passed_attempt, ticket_path, write_lock,
     write_record,
 )
 from bb_mini.worktree import ancestor, git, managed_worktree_path, preserve_evidence, project_git, resolve_commit, verify_worktree
@@ -42,7 +42,8 @@ def own_work(project, env, attempt):
 def passed_work(root, project, env, identifier):
     """The passing attempt of an unmerged ticket and its commit, or None for both."""
     attempt = passed_attempt(load_attempts(root, identifier))
-    if not attempt or load_ticket(root, identifier)[0].get("merge"):
+    ticket = load_ticket(root, identifier)[0]
+    if not attempt or ticket.get("merge") or ticket.get("cancelled"):
         return None, None
     commit = find_commit(project, env, attempt.get("worker_head"), attempt.get("branch") and f"refs/heads/{attempt['branch']}")
     return (attempt, commit) if commit else (None, None)
@@ -72,32 +73,30 @@ def refresh(root, project, env, ref, *, max_age=FETCH_AGAIN_SECONDS):
     source = remote_branch(project, env, ref) if ref else None
     if not source:
         return None
-    # The dialog, the assignment and the monitor each ask within seconds, so they share one answer.
-    marker = root / ".monitor-locks" / "fetched.json"
-    try:
-        last = json.loads(marker.read_text(encoding="utf-8"))
-        if last["ref"] == ref and 0 <= time() - last["at"] < max_age:
-            return last["warning"]
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
-    # Without a terminal, Git and SSH fail instead of asking for a password.
-    process = subprocess.Popen(["git", "-C", project, "fetch", "--quiet", "--no-tags", source[1], f"+{source[2]}:{source[0]}"],
-                               env={**env, "GIT_TERMINAL_PROMPT": "0"}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, start_new_session=True)
-    try:
-        fetched = process.wait(timeout=FETCH_SECONDS) == 0
-    except subprocess.TimeoutExpired:
-        fetched = False
-        with suppress(ProcessLookupError):
-            os.killpg(process.pid, signal.SIGKILL)
-        process.wait()
-    name = ref.removeprefix("refs/heads/")
-    warning = None if fetched else f"Could not fetch {name} from {source[1]}, so it may be outdated."
-    ignore = marker.parent / ".gitignore"
-    if not ignore.exists():
-        atomic_write(ignore, "*\n")
-    atomic_write(marker, json.dumps({"ref": ref, "at": time(), "warning": warning}))
-    return warning
+    with monitor_lock(root, "fetch", blocking=True):
+        # The dialog, the assignment and the monitor each ask within seconds, so they share one answer.
+        marker = root / ".monitor-locks" / "fetched.json"
+        try:
+            last = json.loads(marker.read_text(encoding="utf-8"))
+            if last["ref"] == ref and 0 <= time() - last["at"] < max_age:
+                return last["warning"]
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        # Without a terminal, Git and SSH fail instead of asking for a password.
+        process = subprocess.Popen(["git", "-C", project, "fetch", "--quiet", "--no-tags", source[1], f"+{source[2]}:{source[0]}"],
+                                   env={**env, "GIT_TERMINAL_PROMPT": "0"}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            fetched = process.wait(timeout=FETCH_SECONDS) == 0
+        except subprocess.TimeoutExpired:
+            fetched = False
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+        name = ref.removeprefix("refs/heads/")
+        warning = None if fetched else f"Could not fetch {name} from {source[1]}, so it may be outdated."
+        atomic_write(marker, json.dumps({"ref": ref, "at": time(), "warning": warning}))
+        return warning
 
 
 def main_sides(project, env, ref):
@@ -109,12 +108,19 @@ def main_sides(project, env, ref):
     return local, remote, remote if ancestor(project, env, local, remote) else None
 
 
+def is_open(root, identifier):
+    if not ticket_path(root, identifier).exists():
+        return False
+    ticket = load_ticket(root, identifier)[0]
+    return not ticket.get("merge") and not ticket.get("cancelled")
+
+
 def undeclared_tickets(root, ticket, body):
     """Unfinished tickets that the description names without a declared dependency."""
     description = re.search(r"^## Description\n(.*?)(?=^## |\Z)", body, re.MULTILINE | re.DOTALL)
     known = {ticket["id"], ticket.get("starts_from"), *ticket.get("dependencies", [])}
     named = dict.fromkeys(MENTION.findall(description[1] if description else ""))
-    return [name for name in named if name not in known and ticket_path(root, name).exists() and not load_ticket(root, name)[0].get("merge")]
+    return [name for name in named if name not in known and is_open(root, name)]
 
 
 def missing_merges(root, project, env, ticket, commit, *, built_on=None):
@@ -209,7 +215,7 @@ def outdated_start(attempt, tickets, attempts):
         changed = merge.get("attempt") != sequence
     else:
         latest = attempts[base][-1][0] if attempts.get(base) else {}
-        changed = latest.get("attempt") != sequence or bool(latest.get("review"))
+        changed = latest.get("attempt") != sequence or bool(latest.get("review") or tickets[base].get("cancelled"))
     return f"This work was built on {base} H-{sequence}, which has changed since. Check that it still fits." if changed else None
 
 
@@ -219,6 +225,26 @@ def folder_size(paths):
         return int(result.stdout.splitlines()[-1].split()[0]) * 1024
     except (OSError, subprocess.SubprocessError, ValueError, IndexError):
         return None
+
+
+def worktree_cleanup(root, project, env, attempts):
+    """The worktrees that these attempts left, with what deleting them removes; or None."""
+    trees = [managed_worktree_path(root, attempt) for attempt in attempts if attempt.get("worktree")]
+    trees = [path for path in trees if path.is_dir()]
+    if not trees:
+        return None
+    ignored = {line[3:] for path in trees for line in git(path, env, "status", "--porcelain", "--ignored").stdout.splitlines()
+               if line.startswith("!!")}
+    return {"names": [path.name for path in trees], "bytes": folder_size(trees), "ignored": sorted(ignored),
+            "private": any(PRIVATE_FILE.search(name.rstrip("/").rsplit("/", 1)[-1]) for name in ignored)}
+
+
+def cancel_options(root, identifier):
+    """What the Cancel dialog offers to delete."""
+    attempts = [attempt for attempt, _ in load_attempts(root, identifier)]
+    if not any(attempt.get("worktree") for attempt in attempts):
+        return {"cleanup": None}
+    return {"cleanup": worktree_cleanup(root, *project_git(root), attempts)}
 
 
 def start_options(root, identifier):
@@ -257,14 +283,7 @@ def start_options(root, identifier):
         commit, record = locate_start(root, project, env, ticket, earlier, value)
         missing[value] = missing_merges(root, project, env, ticket, commit, built_on=(record.get("built_on") or {}).get("ticket"))
     base = ticket.get("starts_from")
-    trees = [managed_worktree_path(root, attempt) for attempt in earlier if attempt.get("worktree")]
-    trees = [path for path in trees if path.is_dir()]
-    cleanup = None
-    if trees:
-        ignored = {line[3:] for path in trees for line in git(path, env, "status", "--porcelain", "--ignored").stdout.splitlines()
-                   if line.startswith("!!")}
-        cleanup = {"names": [path.name for path in trees], "bytes": folder_size(trees), "ignored": sorted(ignored),
-                   "private": any(PRIVATE_FILE.search(name.rstrip("/").rsplit("/", 1)[-1]) for name in ignored)}
+    cleanup = worktree_cleanup(root, project, env, earlier)
     return {"options": [{"value": value, "label": options[value], "missing": missing[value]} for value in sorted(options, key=lambda value: value != default)],
             "default": default, "needs": base if base in options else None, "warning": warning,
             "undeclared": undeclared_tickets(root, ticket, body), "cleanup": cleanup}

@@ -107,6 +107,7 @@ summary { padding-block: 10px; font-weight: 650; }
 .done, .monitor-ended {
   --status-color: var(--done-ink); --status-soft: var(--done-soft); --status-dot: var(--done-dot);
 }
+.badge.cancelled { --status-color: var(--muted); --status-soft: var(--ready-soft); }
 .badge {
   display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px;
   border-radius: 6px; background: var(--status-soft, var(--ready-soft));

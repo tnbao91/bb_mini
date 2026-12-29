@@ -18,8 +18,9 @@ from urllib.request import Request, urlopen
 from bb_mini import models as sync_models
 from bb_mini import install as workflow_install
 from bb_mini import __version__
+from bb_mini.blockers import merge_refusals, record_merges
 from bb_mini.board.registry import ask_board, board_id, registry_dir
-from bb_mini.board.server import BoardServer, open_board_server
+from bb_mini.board.server import BoardServer, open_board_server, render_board
 from bb_mini.start import main_branch, main_sides, refresh, start_options
 from bb_mini.store import WorkflowError, monitor_lock
 from bb_mini.workers.launch import worker_choices, worker_command
@@ -390,7 +391,7 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
                 self.assertIn("Ticket T-1", html)
                 self.assertNotIn("Edit ticket", html)
                 self.assertNotIn("Create ticket", html)
-                self.assertNotIn("name='token'", html)  # Without models, there is nothing to run.
+                self.assertNotIn("id='run-form'", html)  # Without models, there is nothing to run.
                 self.assertIn("No models to choose from", html)
                 self.assertEqual(response.headers["X-Frame-Options"], "DENY")
                 self.assertIn("frame-ancestors 'none'", response.headers["Content-Security-Policy"])
@@ -446,7 +447,7 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
                         run(fields)
                     self.assertIn("no longer ready", second.exception.read().decode())
                     record = json.loads((self.workflow / "handoffs/T-1/H-1.md").read_text().splitlines()[1])
-                    self.assertEqual([record[key] for key in ("provider", "model", "effort")], ["claude-code", "claude-x", "high"])
+                    self.assertEqual([record[key] for key in ("provider", "model", "effort", "worker")], ["claude-code", "claude-x", "high", "claude-x-high"])
                     launch = self.workflow / ".telemetry/streams/T-1/H-1/launch.json"
                     deadline = monotonic() + 15
                     while not launch.exists() and monotonic() < deadline:
@@ -508,7 +509,7 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
         self.assertIn("Waiting for T-1 to pass", refused.stderr)
         self.run_cli(self.cli, "board")
         self.assertIn("to pass. This ticket builds on its work.", (self.workflow / "board.html").read_text())
-        self.assertIn("depends on it", self.run_cli(self.cli, "touch", "T-1", "--starts-from", "T-2", status=1).stderr)
+        self.assertIn("which waits for T-1", self.run_cli(self.cli, "touch", "T-1", "--starts-from", "T-2", status=1).stderr)
 
         self.work("T-1", "one")
         options = start_options(self.workflow.resolve(), "T-2")
@@ -673,6 +674,191 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
         self.run_cli(self.cli, "touch", "T-2", "--starts-from", "T-1")
         with self.assertRaisesRegex(WorkflowError, "no passing"):
             start_options(self.workflow.resolve(), "T-2")
+
+    def board(self):
+        self.run_cli(self.cli, "board")
+        return (self.workflow / "board.html").read_text()
+
+    def new_waiting(self, identifier, *options):
+        self.run_cli(self.cli, "new", identifier, "--title", identifier, "--description", "Wait", "--acceptance", "Works", *options)
+
+    def test_cancelled_ticket_leaves_the_board_and_its_followers_can_move_on(self):
+        self.new_ticket("T-1")
+        self.new_waiting("T-2", "--depends-on", "T-1")
+        self.new_waiting("T-3", "--starts-from", "T-1")
+        self.work("T-1", "one", verdict="BLOCKED")
+        self.assertIn("bb cancel T-1 --reason", self.board())
+        cancelled = self.run_cli(self.cli, "cancel", "T-1", "--reason", "Not <needed>", "--clean")
+        self.assertIn("bb touch T-2 --drop-dependency T-1", cancelled.stdout)
+        self.assertIn("bb touch T-3 --starts-from none", cancelled.stdout)
+        self.assertFalse((self.workflow / ".worktrees/T-1/H-1").exists())
+        self.assertEqual(self.attempt("T-1", 1)["kept_branch"], "feature/ticket-t-1-T-1-H-1")  # Its commit is nowhere else.
+        board = self.board()
+        self.assertIn("Cancelled</span> Not &lt;needed&gt;", board)
+        self.assertIn("0 of 2 done", board)
+        self.assertEqual(board.count("was cancelled. If this ticket does not need that work"), 2)
+        for command in (("run", "T-1", "worker", "--", "true"), ("done", "T-1", "--no-merge"), ("cancel", "T-1", "--reason", "Again")):
+            self.assertIn("cancelled", self.run_cli(self.cli, *command, status=1).stderr)
+        self.run_cli(self.cli, "run", "T-2", "worker", "--", "true", status=1)  # Never released on its own.
+
+        self.run_cli(self.cli, "touch", "T-2", "--drop-dependency", "T-1")
+        self.run_cli(self.cli, "touch", "T-3", "--starts-from", "none")
+        self.assertEqual(self.board().count("Ready to start."), 2)
+        self.assertIn("does not depend on", self.run_cli(self.cli, "touch", "T-2", "--drop-dependency", "T-1", status=1).stderr)
+        self.run_cli(self.cli, "cancel", "T-1", "--undo")
+        self.work("T-1", "two")
+        self.assertTrue((self.workflow / ".worktrees/T-1/H-2/one").exists())  # Continues the kept commit.
+
+    def test_board_changes_tickets_only_with_its_token(self):
+        self.new_ticket("T-1")
+        self.new_waiting("T-2", "--depends-on", "T-1", "--starts-from", "T-1")
+        self.work("T-1", None, verdict="BLOCKED")
+        with subprocess.Popen([self.cli, "serve", "--port", "0"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as board:
+            try:
+                url = board.stdout.readline().strip().split()[-1]
+                with urlopen(url, timeout=5) as response:
+                    token = re.search(r"name='token' value='([^']+)'", response.read().decode())[1]
+
+                def change(action, **fields):
+                    data = urlencode({"token": token, "ticket": "T-1", **fields}).encode()
+                    try:
+                        with urlopen(Request(f"{url}/tickets/{action}", data=data), timeout=30) as response:
+                            return response.status
+                    except HTTPError as error:
+                        with error:
+                            return error.code
+                self.assertEqual(change("cancel", token="wrong", reason="No"), 403)
+                self.assertEqual(change("cancel", reason=" "), 409)
+                self.assertEqual(change("cancel", reason="x" * 501), 409)
+                self.assertEqual(change("release", ticket="T-2", needed="T-9"), 409)
+                self.assertEqual(change("reopen"), 409)
+                self.assertNotIn("cancelled", self.ticket_data("T-1"))
+                with urlopen(f"{url}/cancel-options?ticket=T-1", timeout=10) as response:
+                    self.assertEqual(json.load(response)["cleanup"]["names"], ["H-1"])
+                self.assertEqual(change("cancel", reason="--undo\nkhông cần nữa", clean="1"), 202)
+                self.assertEqual(self.ticket_data("T-1")["cancelled"]["reason"], "--undo không cần nữa")
+                deadline = monotonic() + 15
+                while "worktree_removed" not in self.attempt("T-1", 1) and monotonic() < deadline:
+                    sleep(.1)
+                self.assertFalse((self.workflow / ".worktrees/T-1/H-1").exists())
+                self.assertEqual(change("release", ticket="T-2", needed="T-1"), 202)
+                self.assertEqual(self.ticket_data("T-2")["dependencies"], [])
+                self.assertNotIn("starts_from", self.ticket_data("T-2"))
+                self.assertEqual(change("reopen"), 202)
+                self.assertNotIn("cancelled", self.ticket_data("T-1"))
+            finally:
+                board.terminate()
+                board.wait(timeout=10)
+
+    def test_cancel_needs_a_finished_worker(self):
+        self.new_ticket("T-1")
+        self.run_cli(self.cli, "assign", "T-1", "worker")
+        self.assertIn("has no result yet", self.run_cli(self.cli, "cancel", "T-1", "--reason", "Stop", status=1).stderr)
+
+    def test_loops_and_missing_tickets(self):
+        self.new_ticket("T-1")
+        self.new_waiting("T-2", "--depends-on", "T-1")
+        self.new_waiting("T-3", "--starts-from", "T-2")
+        for base in ("T-2", "T-3"):
+            self.assertIn("which waits for T-1", self.run_cli(self.cli, "touch", "T-1", "--starts-from", base, status=1).stderr)
+        self.assertNotIn("starts_from", self.ticket_data("T-1"))
+        (self.workflow / "tickets/T-1.md").unlink()
+        self.assertIn("T-1 no longer exists. If this ticket does not need that work", self.board())
+        self.assertIn("which waits for T-1", self.run_cli(
+            self.cli, "new", "T-1", "--title", "Back", "--description", "D", "--acceptance", "A", "--depends-on", "T-3", status=1).stderr)
+        self.run_cli(self.cli, "touch", "T-2", "--drop-dependency", "T-1")
+        self.assertIn("Ready to start.", self.board())
+
+    def test_board_notices_a_merge_that_was_not_recorded(self):
+        def git(*arguments):
+            self.run_cli("git", "-C", self.project, "-c", "user.name=F", "-c", "user.email=f@example.invalid", *arguments)
+
+        for number, merge in enumerate((["merge", "-q", "--ff-only"], ["merge", "-q", "--no-ff", "-m", "Merge"], ["merge", "-q", "--squash"]), 1):
+            with self.subTest(merge=merge):
+                name = f"T-{number}"
+                self.new_ticket(name)
+                self.work(name, f"file-{number}")
+                self.new_waiting(f"UI-{number}", "--depends-on", name)
+                self.assertNotIn("already in the target branch", self.board())
+                if number > 1:
+                    git("commit", "--allow-empty", "-qm", "Before")
+                git(*merge, self.attempt(name, 1)["branch"])
+                if "--squash" in merge:
+                    git("commit", "-qm", "Squashed")
+                expected = self.commit_of("HEAD")
+                git("commit", "--allow-empty", "-qm", "Later")
+                board = self.board()
+                self.assertIn(f"done {name} --merge-ref {expected[:12]}", board)
+                self.assertIn(f"{name} is merged but not recorded", board)
+                self.run_cli(self.cli, "done", name, "--merge-ref", expected[:12])
+                self.assertNotIn("already in the target branch", self.board())
+
+    def test_run_records_the_merge_it_waits_for(self):
+        for name, option in (("T-1", "--depends-on"), ("T-2", "--starts-from")):
+            with self.subTest(option=option):
+                self.new_ticket(name)
+                self.work(name, f"file-{name}")
+                follower = f"UI-{name[-1]}"
+                self.new_waiting(follower, option, name)
+                self.run_cli("git", "-C", self.project, "merge", "-q", "--ff-only", self.attempt(name, 1)["branch"])
+                self.work(follower, None, verdict="BLOCKED")
+                self.assertEqual(self.ticket_data(name)["merge"]["cleanup"], "complete")
+                self.assertEqual(self.attempt(follower, 1)["start_from"], "main")
+
+    def test_board_records_merges_and_closes_tickets(self):
+        (self.project / ".gitignore").write_text("build\n")
+        self.run_cli("git", "-C", self.project, "add", ".gitignore")
+        self.commit(self.project, "Ignore")
+        self.new_ticket("T-1")
+        self.work("T-1", "one", ignored="build")
+        self.new_ticket("T-2")
+        self.work("T-2", None)
+        self.run_cli("git", "-C", self.project, "merge", "-q", "--ff-only", "feature/ticket-t-1-T-1-H-1")
+
+        def wait_for(check):
+            deadline = monotonic() + 20
+            while not check() and monotonic() < deadline:
+                sleep(.1)
+            self.assertTrue(check())
+        with subprocess.Popen([self.cli, "serve", "--port", "0"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as board:
+            try:
+                url = board.stdout.readline().strip().split()[-1]
+                wait_for(lambda: (self.ticket_data("T-1")["merge"] or {}).get("cleanup") == "blocked")
+                self.assertTrue((self.workflow / ".worktrees/T-1/H-1/build").exists())  # Ignored files are never deleted unasked.
+                self.assertIsNone(self.ticket_data("T-2")["merge"])  # Without a merge there is no approval.
+                with urlopen(url, timeout=10) as response:
+                    html = response.read().decode()
+                self.assertIn("data-ticket-action='clean' data-ticket-id='T-1'", html)
+                self.assertIn("data-ticket-action='close' data-ticket-id='T-2'", html)
+                token = re.search(r"name='token' value='([^']+)'", html)[1]
+
+                def change(action, **fields):
+                    return urlopen(Request(f"{url}/tickets/{action}", data=urlencode({"token": token, **fields}).encode()), timeout=30).close()
+                with self.assertRaises(HTTPError) as outdated:
+                    change("close", ticket="T-2", needed="2")
+                self.assertEqual(outdated.exception.code, 409)
+                outdated.exception.close()
+                change("close", ticket="T-2", needed="1")
+                self.assertTrue(self.ticket_data("T-2")["merge"]["no_changes"])
+                change("clean", ticket="T-1")
+                wait_for(lambda: self.ticket_data("T-1")["merge"]["cleanup"] == "complete")
+                self.assertFalse((self.workflow / ".worktrees/T-1/H-1").exists())
+            finally:
+                board.terminate()
+                board.wait(timeout=10)
+
+    def test_refused_merge_is_explained(self):
+        self.new_ticket("T-1")
+        self.work("T-1", "one")
+        self.run_cli("git", "-C", self.project, "merge", "-q", "--ff-only", "feature/ticket-t-1-T-1-H-1")
+        self.run_cli("git", "-C", self.project, "remote", "add", "origin", "https://github.com/example/project.git")
+        root = self.workflow.resolve()
+        self.assertIn("full GitHub pull request URL", record_merges(root)["T-1"])
+        self.assertIsNone(self.ticket_data("T-1")["merge"])
+        self.assertIn("full GitHub pull request URL", render_board(root, live=True, control_token="x"))
+        self.run_cli("git", "-C", self.project, "remote", "remove", "origin")
+        self.assertEqual(record_merges(root), {"T-1": None})
+        self.assertEqual(merge_refusals(root), {})
 
     def test_main_branch_follows_the_remote(self):
         project, env = project_git(self.workflow.resolve())
@@ -1248,7 +1434,7 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
         html = board.read_text()
         self.assertIn("<p class='card-note'>Handle &lt;empty&gt; input</p>", html)
         self.assertIn("<strong>Your feedback</strong> Handle &lt;empty&gt; input", html)
-        self.assertIn("bb run T-1 WORKER", html)
+        self.assertIn("bb run T-1 MODEL-EFFORT", html)
         self.assertNotIn("bb done T-1", html)
 
     def test_malformed_records_do_not_block_other_tickets(self):

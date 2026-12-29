@@ -3,6 +3,7 @@ LICENSE
 README.md
 bb
 bb_mini/__init__.py
+bb_mini/blockers.py
 bb_mini/board/__init__.py
 bb_mini/board/assets/board.css
 bb_mini/board/assets/board_design.css

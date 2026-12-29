@@ -42,7 +42,7 @@ To edit a ticket, change its Markdown, then run `./.bb/bb touch T-1` to record t
 To assign without launching:
 
 ```sh
-./.bb/bb assign T-1 worker-1 --provider codex --model MODEL_ID --effort high --note "Start with the loader."
+./.bb/bb assign T-1 MODEL_ID-high --provider codex --model MODEL_ID --effort high --note "Start with the loader."
 ```
 
 This creates `.bb/handoffs/T-1/H-1.md`. A ticket has one active attempt at a time. Model and effort here are a record only; the worker command's own flags set them.
@@ -100,6 +100,33 @@ After the ticket is closed, `done` removes the attempt's worktree, branch, and s
 - Local changes, unmerged commits, or unreported evidence files stop the cleanup. Save what you need and run the same command again.
 - If only files ignored by Git remain, add `--discard-ignored` to delete them. Check for files such as `.env` first.
 - Handoffs that were never monitored are not verified. Their evidence is kept.
+
+### Merges recorded for you
+
+You rarely need to run `done` yourself. While the Board is open, it fetches the target branch every five minutes and records merges it finds, with the same checks. `bb run` and `bb assign` do this for the tickets that the new one waits for. Waiting tickets become **Ready**; they never start on their own.
+
+- If a check refuses the merge, for example because CI failed, the ticket shows the reason.
+- If a worktree still has files ignored by Git, the merge is recorded and the worktree stays. Open the ticket and select **Delete worktree**.
+- A ticket without commits has no merge to find. Review it, then select **Close ticket**.
+
+## Cancel a ticket
+
+Close a ticket that is no longer needed. On the Board, open it and select **Cancel ticket**, or run:
+
+```sh
+./.bb/bb cancel T-1 --reason "Replaced by T-4"
+```
+
+It moves to **Done** with the label **Cancelled**, and does not count as done in the progress or in Performance. Its handoffs, logs, and cost stay. Add `--clean` to delete its worktrees, including files ignored by Git; uncommitted work and branches with unmerged commits are kept. `./.bb/bb cancel T-1 --undo`, or **Reopen ticket** on the Board, reopens it.
+
+Tickets that wait for a cancelled ticket stay **Blocked**, because they may need its work. If they do not, open each one and select **Stop waiting**, or run:
+
+```sh
+./.bb/bb touch T-2 --drop-dependency T-1
+./.bb/bb touch T-3 --starts-from none
+```
+
+bb_mini refuses dependencies that would make tickets wait for each other.
 
 ## File format
 

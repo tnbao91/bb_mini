@@ -498,6 +498,93 @@
       const preferred = efforts.includes(effort.value) ? effort.value : saved.model === model.value ? saved.effort : selected?.default;
       fillSelect(effort, efforts.map((level) => [level, level]), preferred, selected && !efforts.length ? "Not adjustable" : "Choose an effort");
     }
+    function describeCleanup(old) {
+      const shown = old.ignored.slice(0, 8).join(", ") + (old.ignored.length > 8 ? `, and ${old.ignored.length - 8} more` : "");
+      return (old.bytes ? `Frees ${fileSize(old.bytes)}. ` : "") + (old.private ? "Check first: some files look private. " : "")
+        + (shown ? `Also deletes files ignored by Git: ${shown}. ` : "") + "Records are kept.";
+    }
+    function showCleanup(box, old, checked) {
+      box.hidden = !old;
+      box.querySelector("input").checked = Boolean(old) && checked;
+      if (!old) return;
+      box.querySelector("span").textContent = `Delete the old ${old.names.length === 1 ? "worktree" : "worktrees"} of ${old.names.join(", ")}`
+        + (old.bytes ? ` (${fileSize(old.bytes)})` : "");
+      const shown = old.ignored.slice(0, 8).join(", ") + (old.ignored.length > 8 ? `, and ${old.ignored.length - 8} more` : "");
+      box.querySelector("p").textContent = (old.private ? "Check first: some files look private. " : "")
+        + (shown ? `Also deletes files ignored by Git: ${shown}. ` : "") + "Records and unmerged commits are kept.";
+    }
+
+    const ticketDialog = byId("ticket-dialog");
+    const ticketForm = byId("ticket-form");
+    const TICKET_ACTIONS = {
+      cancel: ["Cancel", "Cancel ticket", "It moves to Done as Cancelled. Its records are kept, and you can reopen it."],
+      reopen: ["Reopen", "Reopen ticket", "It can run again, and continues from its last attempt."],
+      close: ["Close", "Close ticket", "You accept the result. The worker made no commits, so nothing is merged."],
+      clean: ["Delete the worktree of", "Delete worktree", ""],
+      release: ["Stop waiting on", "Stop waiting", "This ticket can then start without that work."],
+    };
+    document.addEventListener("click", async (event) => {
+      const button = event.target.closest("[data-ticket-action]");
+      if (!button) return;
+      const { ticketAction: action, ticketId: ticket, needed } = button.dataset;
+      const [verb, label, message] = TICKET_ACTIONS[action];
+      const submit = ticketForm.querySelector("[type=submit]");
+      ticketForm.reset();
+      ticketForm.action = `/tickets/${action}`;
+      ticketForm.elements.ticket.value = ticket;
+      ticketForm.elements.needed.value = needed;
+      ticketForm.elements.reason.required = action === "cancel";
+      ticketForm.elements.reason.closest("label").hidden = action !== "cancel";
+      ticketForm.querySelector(".notice").hidden = true;
+      byId("ticket-dialog-title").textContent = action === "release" ? `Stop waiting for ${needed}?` : `${verb} ${ticket}?`;
+      byId("ticket-dialog-message").textContent = message;
+      submit.textContent = label;
+      submit.className = ["cancel", "clean"].includes(action) ? "destructive" : "primary";
+      const cleanup = ticketForm.querySelector(".cleanup");
+      showCleanup(cleanup, null, false);
+      ticketDialog.showModal();
+      (action === "cancel" ? ticketForm.elements.reason : submit).focus();
+      if (action !== "cancel" && action !== "clean") return;
+      try {
+        const response = await fetch(`/cancel-options?ticket=${encodeURIComponent(ticket)}`, { cache: "no-store" });
+        if (response.ok) {
+          const options = await response.json();
+          if (ticketForm.elements.ticket.value === ticket && ticketForm.action.endsWith(`/${action}`)) {
+            if (action === "cancel") showCleanup(cleanup, options.cleanup, false);
+            else if (options.cleanup) byId("ticket-dialog-message").textContent = describeCleanup(options.cleanup);
+          }
+        }
+      } catch {
+        // Deleting worktrees is optional, so the ticket can still be cancelled.
+      }
+    });
+    ticketDialog.querySelector("[data-ticket-close]").addEventListener("click", () => ticketDialog.close());
+    ticketForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const submit = ticketForm.querySelector("[type=submit]");
+      const problem = ticketForm.querySelector(".notice");
+      if (submit.disabled) return;
+      submit.disabled = true;
+      problem.hidden = true;
+      try {
+        const response = await fetch(ticketForm.action, { method: "POST", body: new URLSearchParams(new FormData(ticketForm)) });
+        if (!response.ok) {
+          throw new Error(response.status === 409 ? await response.text()
+            : response.status === 403 ? "The Board was restarted. Reload this page and try again."
+            : "Could not change the ticket. Check the Board's terminal and try again.");
+        }
+        ticketDialog.close();
+      } catch (error) {
+        problem.textContent = error instanceof TypeError ? "Could not reach the Board. Check that it is still running." : error.message;
+        problem.hidden = false;
+      } finally {
+        submit.disabled = false;
+        // As after Run, focus on the old button would keep the outdated ticket on the page.
+        if (!ticketDialog.open) document.activeElement?.blur();
+        refreshBoard();
+      }
+    });
+
     let runStart = null;
     const fileSize = (bytes) => bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`;
     function noteStart() {
@@ -533,16 +620,7 @@
         runStart = JSON.parse(text);
         fillSelect(start, runStart.options.map((item) => [item.value, item.label]), runStart.default || "", runStart.default ? "" : "Choose a starting point");
         noteStart();
-        const old = runStart.cleanup;
-        if (old) {
-          cleanup.hidden = false;
-          clean.checked = !old.private;
-          cleanup.querySelector("span").textContent = `Delete the old ${old.names.length === 1 ? "worktree" : "worktrees"} of ${old.names.join(", ")}`
-            + (old.bytes ? ` (${fileSize(old.bytes)})` : "");
-          const shown = old.ignored.slice(0, 8).join(", ") + (old.ignored.length > 8 ? `, and ${old.ignored.length - 8} more` : "");
-          cleanup.querySelector("p").textContent = (old.private ? "Check first: some files look private. " : "")
-            + (shown ? `Also deletes files ignored by Git: ${shown}. ` : "") + "Records and unmerged commits are kept.";
-        }
+        showCleanup(cleanup, runStart.cleanup, !runStart.cleanup?.private);
         if (runForm.checkValidity() && !submit.disabled) submit.focus();
       } catch (error) {
         if (runForm.elements.ticket.value !== ticket) return;

@@ -6,9 +6,9 @@ import shutil
 from bb_mini.store import WorkflowError, load_ticket, monitor_lock, ticket_paths
 
 
-def merged_before(ticket, cutoff):
+def closed_before(ticket, cutoff):
     try:
-        recorded = datetime.fromisoformat(ticket["merge"]["recorded_at"].replace("Z", "+00:00"))
+        recorded = datetime.fromisoformat((ticket.get("merge") or ticket["cancelled"])["recorded_at"].replace("Z", "+00:00"))
         return recorded.tzinfo is not None and recorded <= cutoff
     except (AttributeError, KeyError, TypeError, ValueError):
         return False
@@ -35,11 +35,11 @@ def prune_logs(root, *, ticket=None, days=30, traces=False, apply=False):
             if ticket:
                 raise
             continue
-        if not record.get("merge"):
+        if not record.get("merge") and not record.get("cancelled"):
             if ticket:
                 raise WorkflowError(f"Ticket {identifier} is not done. Its logs were kept.")
             continue
-        if not merged_before(record, cutoff):
+        if not closed_before(record, cutoff):
             continue
         paths = [telemetry / kind / identifier for kind in kinds]
         paths = [path for path in paths if path.is_dir() and not path.is_symlink()]

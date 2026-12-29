@@ -245,14 +245,17 @@ body.drawer-open { overflow: hidden; }
 .primary, .run-button { color: var(--accent-on); background: var(--accent); border-color: var(--accent); }
 :is(.primary, .run-button):not(:disabled):hover { color: var(--accent-on); filter: brightness(.9); }
 .next-step .run-button { margin: 6px 0 10px; padding-inline: 22px; }
-#run-form { display: grid; gap: 12px; margin-top: 14px; }
-#run-form label { display: grid; gap: 4px; color: var(--muted); font-size: 13px; }
-#run-form .run-check { display: flex; align-items: baseline; gap: 8px; color: var(--ink); font-size: 14px; }
-#run-form .run-check input { flex: none; width: 16px; min-height: 0; height: 16px; margin: 0; align-self: center; accent-color: var(--accent); }
+:is(#run-form, #ticket-form) { display: grid; gap: 12px; margin-top: 14px; }
+:is(#run-form, #ticket-form) label:not([hidden]) { display: grid; gap: 4px; color: var(--muted); font-size: 13px; }
+:is(#run-form, #ticket-form) label.run-check { display: flex; align-items: baseline; gap: 8px; color: var(--ink); font-size: 14px; }
+:is(#run-form, #ticket-form) .run-check input { flex: none; width: 16px; min-height: 0; height: 16px; margin: 0; align-self: center; accent-color: var(--accent); }
 #run-form .callout { margin: 0; font-size: 13px; }
-#run-cleanup .panel-note { margin: 4px 0 0 24px; overflow-wrap: anywhere; }
+.cleanup .panel-note { margin: 4px 0 0 24px; overflow-wrap: anywhere; }
+#ticket-form textarea { color: var(--ink); font-size: 15px; }
+#ticket-form .notice { margin: 0; }
+.next-step .ticket-cancel { margin: 12px 0 0; }
 #run-form select { color: var(--ink); font-size: 15px; }
-#run-form .confirm-actions { margin-top: 6px; }
+:is(#run-form, #ticket-form) .confirm-actions { margin-top: 6px; }
 
 @media (max-width: 1270px) { .board { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 960px) {
