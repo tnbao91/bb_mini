@@ -26,9 +26,28 @@ The list contains only Boards that run bb_mini 1.2.0 or later. Each Board writes
 
 ## Tickets
 
-The Board groups the tickets by state. A colored line on a card tells you why the ticket needs attention. **Ready** shows the tickets in the sequence of their IDs. The other groups show the last updated ticket first. **Done** shows five tickets until you select **Show all**.
+The Board groups the tickets by state. A colored line on a card tells you why the ticket needs attention. [The first ticket in a group](#what-to-do-first) is usually the best one to do next. **Done** shows five tickets until you select **Show all**.
 
 You can search by ID, title, type of work, or worker. Select **Board** or **List** to change the layout.
+
+### What to do first
+
+You can run all tickets in **Ready** now. A ticket that must wait is in **Blocked**, and its card shows the ticket that it waits for.
+
+In **Ready**, **In Review**, and **Needs Work**, the first ticket is the one that the most other tickets need, directly or through others. If this number is equal, **Ready** shows the lower ID first, and the other two show the last updated ticket first. **In Progress**, **Blocked**, and **Done** always show the last updated ticket first.
+
+The cards show these links until the ticket is done:
+
+| On the card | Meaning |
+| --- | --- |
+| **Waiting for T-2 to merge** | The ticket depends on T-2, which is not done |
+| **Waiting for T-3 to pass** | The ticket starts from T-3, which has no `PASS` |
+| **Needed by T-4, T-6** | T-4 and T-6 need the work of this ticket |
+| **Starts from T-3** | The worker gets the code of T-3, which is not merged. Merge T-3 first |
+
+Open a ticket to see all its links in **Starts from**, **Depends on**, and **Needed by**, with the state of each ticket. Select an ID to go to that ticket. If the description names a ticket that is not declared, a message tells you. [How to declare a link](tickets.md#wait-for-another-ticket)
+
+![A ticket in Ready that two other tickets need, with a link to each of them](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/links.png)
 
 ### Buttons in a ticket
 

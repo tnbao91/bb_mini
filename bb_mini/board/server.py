@@ -34,8 +34,8 @@ from bb_mini.store import (
 )
 from bb_mini import __version__
 from bb_mini.board import ASSETS
-from bb_mini.blockers import merge_refusals, record_merges, unrecorded_merges
-from bb_mini.start import cancel_options, made_no_commits, outdated_start, start_options
+from bb_mini.blockers import merge_refusals, record_merges, unrecorded_merges, waiting_tickets
+from bb_mini.start import cancel_options, made_no_commits, outdated_start, start_options, undeclared_tickets
 from bb_mini.checks import check_line, check_passed, read_checks
 from bb_mini.board.registry import board_id, other_boards, register, unregister
 from bb_mini.performance import load_policy
@@ -554,7 +554,35 @@ def ticket_worker(root, identifier, latest, control_token):
         return None
 
 
-def render_ticket(root, ticket, body, attempts, tickets, runs, all_attempts, merged, *, live=False, activity=True, control_token=None):
+def related_tickets(root, ticket, body, state, tickets, all_attempts, needed_by):
+    """The tickets that this one needs, and those that need it, each with a link and its state."""
+    def links(identifiers):
+        items = []
+        for identifier in identifiers:
+            other = tickets.get(identifier)
+            now = ("Deleted" if not other else "Cancelled" if other.get("cancelled") else
+                   ticket_state(other, all_attempts.get(identifier, []), tickets, all_attempts))
+            name = f"<a href='#ticket-{html_text(identifier)}'>{html_text(identifier)}</a>" if other else html_text(identifier)
+            items.append(f"<li>{name} · {now}</li>")
+        return f"<ul>{''.join(items)}</ul>"
+    rows = "".join(f"<dt>{label}</dt><dd>{links(identifiers)}</dd>" for label, identifiers in (
+        ("Starts from", [ticket["starts_from"]] if ticket.get("starts_from") else []),
+        ("Depends on", ticket.get("dependencies", [])), ("Needed by", needed_by)) if identifiers)
+    named = []
+    if state in ("Ready", "Needs Work", "Blocked"):
+        with suppress(OSError, WorkflowError):  # A different ticket that cannot be read must not hide this one.
+            named = undeclared_tickets(root, ticket, body)
+    hint = (f"<p class='callout needs-work'>The description names {html_text(', '.join(named))}, but the ticket does not declare it. "
+            "If this ticket needs that work, tell your AI agent to declare it.</p>" if named else "")
+    return (f"<dl class='ticket-links'>{rows}</dl>" if rows else "") + hint
+
+
+def short_list(identifiers, limit=3):
+    more = len(identifiers) - limit
+    return ", ".join(identifiers[:limit]) + (f" +{more}" if more > 0 else "")
+
+
+def render_ticket(root, ticket, body, attempts, tickets, runs, all_attempts, merged, *, needed_by=(), live=False, activity=True, control_token=None):
     identifier = html_text(ticket["id"])
     created, updated, completed = ticket_times(ticket, attempts)
     state = ticket_state(ticket, attempts, tickets, all_attempts)
@@ -569,12 +597,18 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, all_attempts, mer
     review = latest.get("review")
     notes = {
         "In Progress": notices[0][0] if notices else "",
-        "Blocked": " · ".join(waiting_note(item, tickets, merged, f"Waiting for {item}") for item in waiting) if waiting else
+        "Blocked": " · ".join(waiting_note(item, tickets, merged, f"Waiting for {item} to merge") for item in waiting) if waiting else
                    waiting_note(waiting_start, tickets, merged, f"Waiting for {waiting_start} to pass") if waiting_start else latest.get("blocker"),
         "In Review": "Merged, but not recorded." if ticket["id"] in merged else "",
         "Needs Work": review.get("notes") if isinstance(review, dict) else latest.get("summary"),
     }
     note = f"<p class='card-note'>{html_text(notes[state])}</p>" if notes.get(state) else ""
+    # Its work goes into the target branch after that of the ticket it starts from. A note already names a ticket that must pass first.
+    base = ticket.get("starts_from")
+    links = [f"Starts from {base}"] if base and state != "Done" and not waiting_start and not tickets.get(base, {}).get("merge") else []
+    if needed_by and state != "Done":
+        links.append(f"Needed by {short_list(needed_by)}")
+    links_html = f"<p class='card-links'>{html_text(' · '.join(links))}</p>" if links else ""
     cancelled = ticket.get("cancelled")
     if cancelled:
         note = f"<p class='card-note'><span class='badge cancelled'>Cancelled</span> {html_text(cancelled['reason'])}</p>"
@@ -618,11 +652,11 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, all_attempts, mer
     return state, updated, (
         f"<article class='ticket-card {tone}' data-ticket='{identifier}' data-state='{tone}' data-search='{html_text(search)}'>"
         f"<div class='card-main'><p class='card-top'><span class='ticket-id'>{identifier}</span>{time_html(updated, relative=True) if updated else ''}</p>"
-        f"<h3><a href='#ticket-{identifier}'>{title}</a></h3>{note}"
+        f"<h3><a href='#ticket-{identifier}'>{title}</a></h3>{note}{links_html}"
         f"<p class='card-foot'><span>{tags_html}</span><span>{worker}</span></p><span class='badge card-state{' cancelled' if cancelled else ''}' hidden>{'Cancelled' if cancelled else state}</span></div>"
         f"<details class='ticket-record' id='ticket-{identifier}'>"
         f"<summary>Ticket details</summary><div class='ticket-content'><div class='ticket-main'>{main}</div>"
-        f"<aside class='ticket-about'><h3>Ticket</h3>{description}<dl class='ticket-dates'>"
+        f"<aside class='ticket-about'><h3>Ticket</h3>{related_tickets(root, ticket, body, state, tickets, all_attempts, needed_by)}{description}<dl class='ticket-dates'>"
         f"{f'<dt>Kind</dt><dd>{tags_html}</dd>' if tags else ''}{dates}</dl></aside></div></details></article>"
     )
 
@@ -701,22 +735,24 @@ def render_board(root, *, live=False, activity=True, control_token=None):
         telemetry_unavailable = True
     groups = {state: [] for state in STATES}
     merged = unrecorded_merges(root, tickets, attempts)
+    needed_by, followers = waiting_tickets(tickets)
     for identifier, handoffs in attempts.items():
         ticket, body = records[identifier]
         try:
-            state, updated, card = render_ticket(root, ticket, body, handoffs, tickets, runs, attempts, merged, live=live, activity=activity,
-                                                 control_token=control_token)
+            state, updated, card = render_ticket(root, ticket, body, handoffs, tickets, runs, attempts, merged, needed_by=needed_by[identifier],
+                                                 live=live, activity=activity, control_token=control_token)
         except (OSError, WorkflowError, KeyError, TypeError, ValueError):
             skipped.append(identifier)
             continue
-        groups[state].append((updated.timestamp() if updated else 0, card))
+        # Where the user acts next, the ticket that holds back the most others is first. Equal Ready tickets stay in the sequence of their IDs.
+        groups[state].append((followers[identifier] if state in ("Ready", "In Review", "Needs Work") else 0,
+                              updated.timestamp() if updated and state != "Ready" else 0, card))
 
     columns = []
     for state, cards in groups.items():
         slug = STATE_STYLES[state]
-        if state != "Ready":  # Ready tickets keep their order, so the next one stays on top.
-            cards.sort(key=lambda item: item[0], reverse=True)
-        content = "".join(card for _, card in cards)
+        cards.sort(key=lambda item: item[:2], reverse=True)
+        content = "".join(card for *_, card in cards)
         more = "<button type='button' class='text-button' data-more hidden></button>" if state == "Done" else ""
         columns.append(
             f"<section class='column {slug}' data-lane='{slug}'>"

@@ -88,6 +88,8 @@ The thick line is the usual path. You make the decisions: when to run, what to m
 
 ## The Board
 
+**The first ticket** in **Ready**, **In Review**, and **Needs Work** is the one that the most other tickets need. The cards show which tickets need each other. [What to do first](docs/board.md#what-to-do-first)
+
 **Open a ticket** to see the next step and the proof of the work. A worker cannot report `PASS` until its checks pass on the final code. It must also give proof for each acceptance criterion. You can see pictures and videos in the ticket. [How this works](docs/worker-monitor.md#checks-and-proof)
 
 ![A ticket in review with buttons to merge or request changes, the proof of each criterion, the checks, a picture, and a video](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/ticket.png)

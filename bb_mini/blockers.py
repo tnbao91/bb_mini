@@ -18,6 +18,24 @@ def needed_tickets(ticket):
     return list(dict.fromkeys([*ticket.get("dependencies", []), *filter(None, [ticket.get("starts_from")])]))
 
 
+def waiting_tickets(tickets):
+    """For each ticket, the open tickets that need it directly, and the number that wait for it directly or through others."""
+    direct = {identifier: [] for identifier in tickets}
+    for identifier, ticket in tickets.items():
+        if not ticket.get("merge") and not ticket.get("cancelled"):
+            for needed in needed_tickets(ticket):
+                direct.setdefault(needed, []).append(identifier)
+    totals = {}
+    for identifier in tickets:
+        seen, following = set(), list(direct[identifier])
+        while following:
+            if (other := following.pop()) not in seen:
+                seen.add(other)
+                following.extend(direct[other])
+        totals[identifier] = len(seen - {identifier})
+    return direct, totals
+
+
 def refuse_loop(root, ticket):
     """Refuse a ticket that would wait for itself, directly or through others."""
     for needed in needed_tickets(ticket):

@@ -684,6 +684,46 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
     def new_waiting(self, identifier, *options):
         self.run_cli(self.cli, "new", identifier, "--title", identifier, "--description", "Wait", "--acceptance", "Works", *options)
 
+    def test_board_shows_the_links_between_tickets_and_what_to_run_first(self):
+        def ready():
+            return re.findall(r"<article class='ticket-card ready' data-ticket='([^']+)'", self.board())
+
+        def ticket(identifier):
+            return self.board().split(f"data-ticket='{identifier}'")[1].split("</article>")[0]
+
+        for identifier in ("T-1", "T-2", "T-3"):
+            self.new_ticket(identifier)
+        self.new_waiting("T-4", "--starts-from", "T-3")
+        self.new_waiting("T-5", "--depends-on", "T-4")
+        self.new_waiting("T-6", "--depends-on", "T-2")
+        self.run_cli(self.cli, "new", "T-7", "--title", "Loose", "--description", "Use the code of T-1.", "--acceptance", "Works")
+        # T-3 comes first, because T-5 waits for it through T-4. Equal tickets keep the sequence of their IDs.
+        self.assertEqual(ready(), ["T-3", "T-2", "T-1", "T-7"])
+        self.assertIn("<p class='card-links'>Needed by T-4</p>", ticket("T-3"))
+        self.assertIn("<dt>Needed by</dt><dd><ul><li><a href='#ticket-T-4'>T-4</a> · Blocked</li></ul></dd>", ticket("T-3"))
+        self.assertIn("<dt>Starts from</dt><dd><ul><li><a href='#ticket-T-3'>T-3</a> · Ready</li></ul></dd>", ticket("T-4"))
+        self.assertIn("<dt>Depends on</dt><dd><ul><li><a href='#ticket-T-4'>T-4</a> · Blocked</li></ul></dd>", ticket("T-5"))
+        self.assertNotIn("card-links", ticket("T-1"))
+        self.assertNotIn("ticket-links", ticket("T-1"))
+        self.assertIn("The description names T-1, but the ticket does not declare it.", ticket("T-7"))
+
+        self.work("T-3", "one")
+        self.assertIn("<p class='card-links'>Starts from T-3 · Needed by T-5</p>", ticket("T-4"))
+        self.assertIn("</a> · In Review</li>", ticket("T-4"))
+        self.assertEqual(ready(), ["T-2", "T-4", "T-1", "T-7"])
+        self.assertIn("<p class='card-note'>Waiting for T-4 to merge</p>", ticket("T-5"))
+        # T-2 passes later than T-3, but two tickets wait for T-3. The work on T-4 must be merged after T-3.
+        self.work("T-2", "two")
+        self.assertEqual(re.findall(r"<article class='ticket-card in-review' data-ticket='([^']+)'", self.board()), ["T-3", "T-2"])
+        self.work("T-4", "three")
+        self.assertIn("<p class='card-links'>Starts from T-3 · Needed by T-5</p>", ticket("T-4"))
+        self.run_cli(self.cli, "cancel", "T-6", "--reason", "Not necessary")
+        self.assertNotIn("Needed by", ticket("T-2"))  # A cancelled ticket needs nothing.
+        for number in (8, 9, 10, 11):
+            self.new_waiting(f"T-{number}", "--depends-on", "T-1")
+        self.assertIn("<p class='card-links'>Needed by T-8, T-9, T-10 +1</p>", ticket("T-1"))
+        self.assertEqual(ready()[0], "T-1")
+
     def test_cancelled_ticket_leaves_the_board_and_its_followers_can_move_on(self):
         self.new_ticket("T-1")
         self.new_waiting("T-2", "--depends-on", "T-1")
