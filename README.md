@@ -47,9 +47,9 @@ The example commands for all three CLIs give the worker full permission, which i
 
 ## The Board
 
-**Open a ticket** to see the next step and the proof of the work. A worker cannot report `PASS` until its checks passed on the final code and every acceptance criterion names its proof. [How this works](docs/worker-monitor.md#checks-and-proof)
+**Open a ticket** to see the next step and the proof of the work. A worker cannot report `PASS` until its checks passed on the final code and every acceptance criterion names its proof. Pictures and videos open right in the ticket. [How this works](docs/worker-monitor.md#checks-and-proof)
 
-![A ticket in review with the proof of each acceptance criterion and the recorded checks](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/ticket.png)
+![A ticket in review with the proof of each acceptance criterion, the recorded checks, a picture, and a video](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/ticket.png)
 
 **Worker activity** shows what the worker did: every command and file change in order, how long each took, and what failed. Open a number for the recorded event, or **Code changes** for the diff.
 
@@ -72,6 +72,12 @@ The example commands for all three CLIs give the worker full permission, which i
 | Dark (default) | Light |
 | --- | --- |
 | ![The Tickets tab in dark theme](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/board.png) | ![The Tickets tab in light theme](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/board-light.png) |
+
+**Small screens:** the Board also fits a phone-sized window.
+
+| Tickets | Evidence | Workers | Performance |
+| --- | --- | --- | --- |
+| ![The ticket list on a small screen](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/phone-tickets.png) | ![Checks, a picture, and a video in a ticket on a small screen](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/phone-ticket.png) | ![A worker question with choices on a small screen](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/phone-workers.png) | ![Model results on a small screen](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/phone-performance.png) |
 
 The screenshots show sample data.
 
