@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from bb_mini.workers.monitor import (
     TERMINAL_HEALTH, health_notices, monitor_active, process_start_marker, read_runtime, request_monitor_stop, stop_requested,
 )
+from bb_mini.workers.launch import launch_worker, worker_choices
 from bb_mini.workers.questions import answer_worker, question_alive, read_questions
 from bb_mini.workers.trace import recover_trace, redact, trace_dir
 from bb_mini.evidence import PREFIX, local_evidence, open_evidence
@@ -317,7 +318,11 @@ def command_html(command):
             f"<button type='button' data-copy='{html_text(command)}'>Copy</button></div>")
 
 
-def next_step(root, identifier, state, latest, waiting, notices):
+def run_button(identifier):
+    return f"<button type='button' class='run-button' data-run='{html_text(identifier)}' aria-label='Run {html_text(identifier)}'>Run</button>"
+
+
+def next_step(root, identifier, state, latest, waiting, notices, *, live=False):
     """What the user can do now, with the command for it."""
     cli = "./.bb/bb" if root.name == ".bb" else "./bb"
     start = command_html(f"{cli} run {identifier} WORKER -- COMMAND")
@@ -340,6 +345,8 @@ def next_step(root, identifier, state, latest, waiting, notices):
                 + "<p>Or send it back with your feedback:</p>"
                 + command_html(f"{cli} request-changes {identifier} --attempt {latest['attempt']} --notes \"FEEDBACK\""))
     if state == "Ready":
+        if live:
+            return f"<p>Ready to start. Choose a model and run a worker:</p>{run_button(identifier)}<p>Or use the command:</p>{start}"
         return "<p>Ready to start. Ask your AI agent to work on it, or run a worker:</p>" + start
     return ("<p>Resolve the blocker, then start another attempt:</p>" if state == "Blocked" else "<p>Start another attempt:</p>") + start
 
@@ -471,7 +478,7 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False, ac
     title = html_text(ticket["title"])
     dates = "".join(f"<dt>{label}</dt><dd>{time_html(value)}</dd>" for label, value in
                     (("Created", created), ("Updated", updated), ("Completed", completed)) if value or label != "Completed")
-    step = next_step(root, ticket["id"], state, latest, waiting, notices)
+    step = next_step(root, ticket["id"], state, latest, waiting, notices, live=live)
     totals = render_ticket_totals([runs[key] for attempt, _ in attempts if (key := (ticket["id"], attempt["attempt"])) in runs], attempts)
     # The drawer already shows the title, which bb writes as the first heading.
     description = markdown_html(re.sub(r"\A\s*# [^\n]*\n", "", body))
@@ -482,12 +489,30 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False, ac
         f"<article class='ticket-card {tone}' data-ticket='{identifier}' data-state='{tone}' data-search='{html_text(search)}'>"
         f"<div class='card-main'><p class='card-top'><span class='ticket-id'>{identifier}</span>{time_html(updated, relative=True) if updated else ''}</p>"
         f"<h3><a href='#ticket-{identifier}'>{title}</a></h3>{note}"
-        f"<p class='card-foot'><span>{tags_html}</span><span>{worker}</span></p><span class='badge card-state' hidden>{state}</span></div>"
+        f"<p class='card-foot'><span>{tags_html}</span><span>{worker}</span></p>{run_button(ticket['id']) if live and state == 'Ready' else ''}"
+        f"<span class='badge card-state' hidden>{state}</span></div>"
         f"<details class='ticket-record' id='ticket-{identifier}'>"
         f"<summary>Ticket details</summary><div class='ticket-content'><div class='ticket-main'>{main}</div>"
         f"<aside class='ticket-about'><h3>Ticket</h3>{description}<dl class='ticket-dates'>"
         f"{f'<dt>Kind</dt><dd>{tags_html}</dd>' if tags else ''}{dates}</dl></aside></div></details></article>"
     )
+
+
+def run_form(root, control_token):
+    """The fields of the run dialog, or how to get models when there are none to choose."""
+    choices = worker_choices(load_catalog(root))
+    close = "<button type='button' data-run-cancel>Cancel</button>"
+    if not choices or not control_token:
+        cli = "./.bb/bb" if root.name == ".bb" else "./bb"
+        return ("<p>No models to choose from. Install Codex, Claude Code, or Antigravity, sync its models, then reload the Board:</p>"
+                f"{command_html(f'{cli} models')}<div class='confirm-actions'>{close}</div>")
+    return (f"<form id='run-form' action='/workers/run' method='post' data-choices='{html_text(json.dumps(choices))}'>"
+            f"<input type='hidden' name='token' value='{html_text(control_token)}'><input type='hidden' name='ticket'>"
+            "<label>CLI <select name='provider' required></select></label><label>Model <select name='model' required></select></label>"
+            "<label>Effort <select name='effort' required></select></label>"
+            "<p class='panel-note'>The worker gets full permission, which is not limited to this project. It uses your CLI account.</p>"
+            "<p id='run-error' class='notice' role='alert' hidden></p>"
+            f"<div class='confirm-actions'>{close}<button type='submit' class='primary'>Run worker</button></div></form>")
 
 
 def load_catalog(root):
@@ -566,6 +591,8 @@ def render_board(root, *, live=False, activity=True, control_token=None):
         "PROGRESS": progress,
         "MODE": mode,
         "LIVE": "true" if live else "false",
+        "RUN_DIALOG": ("<dialog id='run-dialog' class='confirm-dialog' aria-labelledby='run-title'><h2 id='run-title'>Run</h2>"
+                       f"{run_form(root, control_token)}</dialog>" if live else ""),
         "MODE_LABEL": "Live" if live else "Snapshot",
         "MODE_CLASS": "live" if live else "snapshot",
         "HIGHLIGHT_SCRIPT": highlight_script(),
@@ -823,7 +850,7 @@ def serve_board(root, port=None):
             if not self.local_host():
                 self.send_error(403)
                 return
-            if self.path not in ("/worker-monitors/stop", "/worker-monitors/recover", "/worker-monitors/answer"):
+            if self.path not in ("/worker-monitors/stop", "/worker-monitors/recover", "/worker-monitors/answer", "/workers/run"):
                 self.send_error(404)
                 return
             try:
@@ -831,12 +858,17 @@ def serve_board(root, port=None):
                 limit = 65536 if self.path == "/worker-monitors/answer" else 4096
                 if not 0 < length <= limit or self.headers.get_content_type() != "application/x-www-form-urlencoded":
                     raise ValueError
-                fields = parse_qs(self.rfile.read(length).decode("ascii"), max_num_fields=512 if self.path == "/worker-monitors/answer" else 4)
+                fields = parse_qs(self.rfile.read(length).decode("ascii"), max_num_fields=512 if self.path == "/worker-monitors/answer" else 5)
                 token = fields["token"][0].encode("ascii")
                 if not compare_digest(token, control_token.encode("ascii")):
                     self.send_error(403)
                     return
                 identifier = ticket_id(fields["ticket"][0])
+                if self.path == "/workers/run":
+                    sequence = launch_worker(root, identifier, load_catalog(root), fields["provider"][0], fields["model"][0],
+                                             fields.get("effort", [""])[0])
+                    self.send_content(f"Started {identifier} H-{sequence}.", 202, "text/plain")
+                    return
                 sequence = int(fields["attempt"][0])
                 if self.path == "/worker-monitors/recover":
                     recover_trace(root, identifier, sequence)
@@ -861,7 +893,7 @@ def serve_board(root, port=None):
             except WorkflowError as error:
                 self.send_content(str(error), 409, "text/plain")
                 return
-            except (KeyError, ValueError, OSError):
+            except (KeyError, ValueError, OSError, subprocess.SubprocessError):
                 self.send_error(400, "Invalid worker control request")
                 return
             try:

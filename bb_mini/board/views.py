@@ -142,11 +142,16 @@ def syntax_text(value, kind):
     return "".join(parts)
 
 
+def local_time(value, *, date=False):
+    """A time that the page shows in the browser's time zone. UTC stays when scripts are off."""
+    at = datetime.fromtimestamp(value, tz=timezone.utc)
+    return f"<time data-local{'=date' if date else ''} datetime='{at.isoformat()}'>{at:{'%Y-%m-%d ' if date else ''}%H:%M:%S} UTC</time>"
+
+
 def observed_time(value):
+    """A recorded time as HTML."""
     try:
-        if type(value) not in (int, float):
-            return "unknown"
-        return datetime.fromtimestamp(value, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        return local_time(value, date=True) if type(value) in (int, float) else "unknown"
     except (OSError, OverflowError, ValueError):
         return "unknown"
 
@@ -250,10 +255,8 @@ def evidence_link(value):
 def event_list(events):
     items = []
     for event in events:
-        at = datetime.fromtimestamp(event["at"], tz=timezone.utc)
-        when = f"<time datetime='{at.isoformat()}' title='{at.isoformat()}'>{at:%H:%M:%S} UTC</time>"
         detail = f" · {text(event['detail'])}" if event["detail"] else ""
-        items.append(f"<li>{when} · {text(event['kind'])}{detail}</li>")
+        items.append(f"<li>{local_time(event['at'])} · {text(event['kind'])}{detail}</li>")
     return "<ol class='worker-events'>" + "".join(items) + "</ol>"
 
 
@@ -288,10 +291,10 @@ def trace_event_list(events, prefix="trace", offset=0):
         duration = nested.get("duration_seconds")
         if type(duration) in (int, float) and 0 <= duration < 10**9:
             outcome += f" · {duration:.2f}s"
-        when = datetime.fromtimestamp(entry.get("received_at", 0), tz=timezone.utc).strftime("%H:%M:%S UTC")
+        when = local_time(entry.get("received_at", 0))
         payload = json.dumps(event, ensure_ascii=False, indent=2) if event else (
             "Event exceeded capture limit. Preview:\n" + str(entry.get("preview", "")))
-        label = f"{when} · {kind} {subtype} {action}{outcome}"
+        label = f"{when} · {text(f'{kind} {subtype} {action}{outcome}')}"
         key = f"{prefix}-event-{offset + index}"
         source = entry.get("stdout_range")
         provenance = (f"<p>Source stdout.log · bytes {source[0]}–{source[1]} (exclusive end)</p>"
@@ -305,7 +308,7 @@ def trace_event_list(events, prefix="trace", offset=0):
             f"{code_text(source, language)}</pre></details>"
             for index, (language, source) in enumerate(event_code_blocks(event))
         )
-        items.append(f"<li data-event-type='{text(kind)}'><details id='{text(key)}' data-detail='{text(key)}'><summary>{text(label)}</summary>"
+        items.append(f"<li data-event-type='{text(kind)}'><details id='{text(key)}' data-detail='{text(key)}'><summary>{label}</summary>"
                      f"{provenance}{command_view}{snippets}<pre tabindex='0' aria-label='Event JSON'>{syntax_text(payload, 'json') if event else text(payload)}</pre></details></li>")
     return "<ol class='worker-events trace-events'>" + "".join(items) + "</ol>"
 
@@ -328,7 +331,7 @@ def trace_evidence(trace, *, limit=None, prefix="trace", full_url=None, monitor=
     events = trace["events"]
     shown = events[-limit:] if limit else events
     note = f"Showing latest {len(shown)} of {len(events)} captured events." if limit and len(events) > limit else ""
-    notices = "".join(f"<p>{text(item)}</p>" for item in [*notes, note] if item)
+    notices = "".join(f"<p>{item}</p>" for item in [*notes, note] if item)
     body = trace_event_list(shown, prefix, len(events) - len(shown)) if shown else "<p>No detailed events captured.</p>"
     types = sorted({str(entry.get('event', {}).get('type') or entry.get('event', {}).get('event')
                         or entry.get('event_type') or 'unknown') for entry in shown})
@@ -358,11 +361,11 @@ def trace_evidence(trace, *, limit=None, prefix="trace", full_url=None, monitor=
         recovered_rows = "".join(f"<li><details data-detail='{text(prefix)}-recovered-{index + (common if aligned else 0)}'><summary>Recovered event {index + 1 + (common if aligned else 0)}</summary>"
                                  f"<pre>{syntax_text(json.dumps(item, ensure_ascii=False, indent=2), 'json')}</pre></details></li>"
                                  for index, item in enumerate(visible))
-        follow_text = (f"Replacement monitor: {text(follow.get('phase'))}; heartbeat: {text(observed_time(follow.get('heartbeat_at')))}. "
+        follow_text = (f"Replacement monitor: {text(follow.get('phase'))}; heartbeat: {observed_time(follow.get('heartbeat_at'))}. "
                        if isinstance(follow, dict) else "")
         recovery_html = (f"<details data-detail='{text(prefix)}-recovery'><summary>Recovered stdout · {len(recovered)} events</summary>"
                          f"<p>Original monitor PID: {text(recovery.get('monitor_pid') or 'unknown')}; "
-                         f"last heartbeat: {text(observed_time(recovery.get('last_heartbeat_at')))}; first recovery: {text(observed_time(recovery.get('detected_at')))}; last replay: {text(observed_time(recovery.get('updated_at')))}. "
+                         f"last heartbeat: {observed_time(recovery.get('last_heartbeat_at'))}; first recovery: {observed_time(recovery.get('detected_at'))}; last replay: {observed_time(recovery.get('updated_at'))}. "
                          f"Bytes: {text(recovery.get('recovered_to'))}/{text(recovery.get('source_size'))}; "
                          f"unparsed lines: {text(recovery.get('unparsed_lines'))}; truncated events: {text(recovery.get('truncated_events'))}. "
                          f"Last saved stdout read offset (not a durable parsing checkpoint): {text(recovery.get('previous_stdout_offset'))}; "

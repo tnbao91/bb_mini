@@ -14,7 +14,7 @@ To stop the Board, press Ctrl+C, or run this from any terminal in the project. W
 ./.bb/bb serve --stop
 ```
 
-The Board shows the work and answers workers. You create tickets, start workers, and record merges with the CLI or an AI session.
+The Board shows the work, starts workers on **Ready** tickets, and answers them. You create tickets and record merges with the CLI or an AI session.
 
 The Board has three tabs: **Tickets**, **Workers**, and **Performance**. The number beside **Workers**, repeated in the browser tab title, counts the workers that need you.
 
@@ -29,6 +29,17 @@ Only running Boards from bb_mini 1.2.0 or later are listed. To find each other, 
 Tickets are grouped by status. A colored line on a card says why it needs attention, such as review feedback, a blocker, an unfinished dependency, or a worker question. **Ready** follows ticket order; the other groups show the most recently updated ticket first. **Done** shows the latest five until you select **Show all**.
 
 Search by ID, title, kind of work, or worker. Switch between **Board** and **List** at any time; narrow screens start in **List**.
+
+### Run a ticket
+
+Select **Run** on a **Ready** ticket, choose the CLI, model, and effort, then select **Run worker**. The ticket moves to **In Progress** and the worker appears under **Workers**. It keeps running if you stop the Board.
+
+- The list shows the installed CLIs and the models from the last [model sync](model-sync.md). After a sync, reload the page.
+- The first time, you choose the model yourself. The browser then remembers your last choice.
+- The worker gets [full permission](worker-monitor.md#worker-permissions), as with the documented commands. For narrower permissions or your own prompt, use `bb run`.
+- If the worker cannot start, the dialog says why. To start another attempt on a **Needs Work** or **Blocked** ticket, use `bb run`.
+
+### Ticket details
 
 Open a ticket to see:
 
@@ -103,7 +114,7 @@ To change the limits, add any of these to `.bb/performance-policy.json`. The val
 
 The Board refreshes every 60 seconds, and **Workers** every five seconds while it is open. The refresh button updates it at once. Open details and a half-written answer are kept.
 
-Times use your browser's time zone. Direct edits to a ticket file count as an update only after `bb touch T-1`.
+Times, including those in worker activity, use your browser's time zone. With scripts off they stay in UTC. Direct edits to a ticket file count as an update only after `bb touch T-1`.
 
 If a ticket cannot be read, the Board lists its ID above the columns. Fix its Markdown to bring it back.
 

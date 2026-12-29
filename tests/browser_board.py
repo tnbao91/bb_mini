@@ -3,6 +3,8 @@
 uvx --python 3.12 --with playwright python -B -m unittest tests.browser_board
 """
 
+from datetime import datetime, timedelta
+import json
 import os
 from pathlib import Path
 import re
@@ -152,6 +154,59 @@ class BrowserTests(unittest.TestCase):
         stop.click()
         page.locator("[data-confirm-accept]").click()
         worker.wait(timeout=20)
+
+    def test_run_a_ready_ticket_and_show_local_times(self):
+        (self.cli.parent / "provider_models.json").write_text(json.dumps({"providers": {
+            "codex": {"models": [{"id": "gpt-x", "effort_levels": ["low", "high"], "default_effort": "low"}]},
+            "claude-code": {"models": [{"id": "claude-x", "effort_levels": ["low", "high"]}]}}}), encoding="utf-8")
+        tools = self.home / "tools"
+        tools.mkdir()
+        (tools / "claude").write_text("#!/bin/sh\necho '{\"type\":\"system\"}'\n", encoding="utf-8")
+        (tools / "claude").chmod(0o755)
+        path = os.environ["PATH"]
+        os.environ["PATH"] = f"{tools}{os.pathsep}{path}"
+        self.addCleanup(os.environ.__setitem__, "PATH", path)
+        context = self.browser.new_context(viewport={"width": 1360, "height": 900}, timezone_id="Asia/Ho_Chi_Minh", locale="en-GB")
+        self.addCleanup(context.close)
+        page = context.new_page()
+        page.on("pageerror", lambda error: self.problems.append(str(error)))
+        page.goto(self.serve(self.cli))
+        ready = page.locator("[data-lane=ready] .card-main [data-run]")
+        expect(ready).to_have_count(2)
+        dialog = page.locator("#run-dialog")
+        page.get_by_role("button", name="Run T-1").click()
+        expect(page.locator("#ticket-drawer")).to_be_hidden()  # The button does not also open the card.
+        expect(dialog).to_contain_text("Run T-1")
+        # Nothing is chosen for the user the first time.
+        self.assertFalse(page.evaluate("document.getElementById('run-form').checkValidity()"))
+        dialog.get_by_label("CLI").select_option("Codex")
+        dialog.get_by_label("Model").select_option("gpt-x")
+        expect(dialog.get_by_label("Effort")).to_have_value("low")
+        dialog.get_by_label("CLI").select_option("Claude Code")
+        expect(dialog.get_by_label("Model")).to_have_value("")
+        dialog.get_by_label("Model").select_option("claude-x")
+        dialog.get_by_label("Effort").select_option("high")
+        dialog.get_by_role("button", name="Run worker").click()
+        expect(dialog).to_be_hidden(timeout=25_000)
+        expect(ready).to_have_count(1)
+        expect(page.locator("[data-lane=in-progress] .ticket-id").first).to_have_text("T-1")
+        # From the ticket details, the last choice is ready to use.
+        page.get_by_role("link", name="Fix the login").click()
+        page.locator("#ticket-drawer [data-run]").click()
+        expect(dialog.get_by_label("Model")).to_have_value("claude-x")
+        expect(dialog.get_by_label("Effort")).to_have_value("high")
+        page.keyboard.press("Escape")
+        page.keyboard.press("Escape")
+        expect(page.locator("#ticket-drawer")).to_be_hidden()
+
+        page.locator("[data-lane=in-progress] h3 a").click()
+        page.locator("#ticket-drawer").get_by_text("Worker activity", exact=True).click()
+        page.locator("#ticket-drawer").get_by_text("Raw events", exact=True).click()
+        moment = page.locator("#ticket-drawer .trace-events time").first
+        expect(moment).to_be_visible()
+        utc = datetime.fromisoformat(moment.get_attribute("datetime"))
+        self.assertEqual(moment.text_content(), f"{utc + timedelta(hours=7):%H:%M:%S}")
+        self.assertNotIn(" UTC", page.locator("#ticket-drawer").inner_text())
 
     def test_switch_boards_and_share_the_theme(self):
         other = self.project("other-app")

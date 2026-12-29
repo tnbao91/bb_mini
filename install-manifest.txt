@@ -28,6 +28,7 @@ bb_mini/store.py
 bb_mini/workers/__init__.py
 bb_mini/workers/audit.py
 bb_mini/workers/investigation.py
+bb_mini/workers/launch.py
 bb_mini/workers/monitor.py
 bb_mini/workers/questions.py
 bb_mini/workers/telemetry.py

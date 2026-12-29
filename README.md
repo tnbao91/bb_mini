@@ -33,7 +33,7 @@ curl -fsSL https://raw.githubusercontent.com/tnbao91/bb_mini/main/install.sh | s
 #    Stop it with Ctrl+C, or with ./.bb/bb serve --stop from any terminal
 ./.bb/bb serve
 
-# 3. Run a worker
+# 3. Run a worker, or select Run on the ticket in the Board
 ./.bb/bb run T-1 worker-1 -- codex exec --json --dangerously-bypass-approvals-and-sandbox \
   'Read the guide, ticket, and handoff at BB_GUIDE_PATH, BB_TICKET_PATH, and BB_HANDOFF_PATH. Work in BB_WORKTREE_PATH, run every check with BB_CLI_PATH check, commit, and submit the verdict with BB_CLI_PATH report.'
 
@@ -50,6 +50,10 @@ The example commands for all three CLIs give the worker full permission, which i
 **Open a ticket** to see the next step and the proof of the work. A worker cannot report `PASS` until its checks passed on the final code and every acceptance criterion names its proof. Pictures and videos open right in the ticket. [How this works](docs/worker-monitor.md#checks-and-proof)
 
 ![A ticket in review with the proof of each acceptance criterion, the recorded checks, a picture, and a video](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/ticket.png)
+
+**Run** starts a worker on a ticket that is ready. Choose the CLI, model, and effort; your browser remembers them. [How this works](docs/board.md#run-a-ticket)
+
+![The Run dialog with a CLI, model, and effort selected](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/run.png)
 
 **Worker activity** shows what the worker did: every command and file change in order, how long each took, and what failed. Open a number for the recorded event, or **Code changes** for the diff.
 

@@ -1,4 +1,16 @@
 // Shared by the live board, exported snapshots and the standalone timeline.
+const localClock = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' });
+const localDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
+const localZone = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'long' });
+function showLocalTimes(scope = document) {
+  for (const item of scope.querySelectorAll('time[data-local]')) {
+    const value = new Date(item.dateTime);
+    if (Number.isNaN(value.valueOf())) continue;
+    item.textContent = (item.dataset.local === 'date' ? localDate : localClock).format(value);
+    item.title = localZone.format(value);
+  }
+}
+
 function filterTrace(control) {
   const panel = control.closest('.trace-content');
   if (!panel) return;
@@ -30,6 +42,7 @@ function revealWorkerEvidence(target) {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+  showLocalTimes();
   for (const input of document.querySelectorAll('.trace-content input[type="search"]')) filterTrace(input);
   const target = document.getElementById(location.hash.slice(1));
   if (target?.matches('.monitor-summary')) target.open = true;

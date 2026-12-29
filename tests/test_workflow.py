@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -19,7 +20,8 @@ from bb_mini import install as workflow_install
 from bb_mini import __version__
 from bb_mini.board.registry import ask_board, board_id, registry_dir
 from bb_mini.board.server import BoardServer, open_board_server
-from bb_mini.store import WorkflowError
+from bb_mini.store import WorkflowError, monitor_lock
+from bb_mini.workers.launch import worker_choices, worker_command
 from tests.support import stub_provider_clis
 
 
@@ -374,6 +376,7 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
 
     def test_live_board_displays_cli_tickets_and_rejects_ticket_writes(self):
         self.new_ticket("T-1")
+        (self.workflow / "provider_models.json").write_text("{}", encoding="utf-8")
         ticket = self.workflow / "tickets" / "T-1.md"
         original = ticket.read_bytes()
         with subprocess.Popen([self.cli, "serve", "--port", "0"], stdout=subprocess.PIPE,
@@ -385,7 +388,8 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
                 self.assertIn("Ticket T-1", html)
                 self.assertNotIn("Edit ticket", html)
                 self.assertNotIn("Create ticket", html)
-                self.assertNotIn("name='token'", html)
+                self.assertNotIn("name='token'", html)  # Without models, there is nothing to run.
+                self.assertIn("No models to choose from", html)
                 self.assertEqual(response.headers["X-Frame-Options"], "DENY")
                 self.assertIn("frame-ancestors 'none'", response.headers["Content-Security-Policy"])
                 for route in ("create", "edit"):
@@ -399,6 +403,81 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
             finally:
                 board.terminate()
                 board.wait(timeout=10)
+
+    def test_board_runs_a_ready_ticket_once_with_the_chosen_model(self):
+        self.new_ticket("T-1")
+        self.new_ticket("T-2")
+        self.run_cli(self.cli, "new", "T-3", "--title", "Later", "--description", "Wait", "--acceptance", "Done", "--depends-on", "T-1")
+        (self.workflow / "provider_models.json").write_text(json.dumps({"providers": {
+            "claude-code": {"models": [{"id": "claude-x", "effort_levels": ["low", "high"]}]}}}), encoding="utf-8")
+        with tempfile.TemporaryDirectory() as directory:
+            fake = Path(directory) / "claude"
+            fake.write_text("#!/bin/sh\nexec sleep 60\n", encoding="utf-8")
+            fake.chmod(0o755)
+            env = {**os.environ, "PATH": f"{directory}{os.pathsep}{os.environ['PATH']}"}
+            with subprocess.Popen([self.cli, "serve", "--port", "0"], stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, text=True, env=env) as board:
+                try:
+                    url = board.stdout.readline().strip().split()[-1]
+                    with urlopen(url, timeout=5) as response:
+                        html = response.read().decode()
+                    self.assertIn("data-run='T-1'", html)
+                    self.assertNotIn("data-run='T-3'", html)
+                    token = re.search(r"name='token' value='([^']+)'", html)[1]
+                    fields = {"token": token, "ticket": "T-1", "provider": "claude-code", "model": "claude-x", "effort": "high"}
+
+                    def run(values):
+                        return urlopen(Request(url + "/workers/run", data=urlencode(values).encode()), timeout=30)
+                    for change, status in (({"token": "wrong"}, 403), ({"model": "--settings"}, 409), ({"effort": "max"}, 409),
+                                           ({"effort": ""}, 409), ({"provider": "codex"}, 409), ({"ticket": "T-3"}, 409), ({"ticket": "T-9"}, 409)):
+                        with self.subTest(change=change), self.assertRaises(HTTPError) as refused:
+                            run({**fields, **change})
+                        self.assertEqual(refused.exception.code, status)
+                    self.assertEqual(list((self.workflow / "handoffs").glob("*/*")), [])
+                    with run(fields) as response:
+                        self.assertEqual(response.status, 202)
+                    with self.assertRaises(HTTPError) as second:
+                        run(fields)
+                    self.assertIn("no longer ready", second.exception.read().decode())
+                    record = json.loads((self.workflow / "handoffs/T-1/H-1.md").read_text().splitlines()[1])
+                    self.assertEqual([record[key] for key in ("provider", "model", "effort")], ["claude-code", "claude-x", "high"])
+                    launch = self.workflow / ".telemetry/streams/T-1/H-1/launch.json"
+                    deadline = monotonic() + 15
+                    while not launch.exists() and monotonic() < deadline:
+                        sleep(.1)
+                    argv = json.loads(launch.read_text())["argv"]
+                    self.assertEqual(argv[-5:-1], ["--model", "claude-x", "--effort", "high"])
+                    self.assertIn("stream-json", argv)
+                    # A worktree that cannot be created is reported in the response.
+                    self.run_cli("git", "-C", self.project, "branch", "bb/T-2/H-1")
+                    with self.assertRaises(HTTPError) as blocked:
+                        run({**fields, "ticket": "T-2"})
+                    self.assertIn("bb/T-2/H-1 already exists", blocked.exception.read().decode())
+                finally:
+                    board.terminate()
+                    board.wait(timeout=10)
+                    runtime = self.workflow / "handoffs/T-1/H-1.runtime.json"
+                    if runtime.exists():
+                        state = json.loads(runtime.read_text())
+                        self.assertEqual(state["phase"], "running")  # Stopping the Board leaves the worker alone.
+                        os.kill(state["monitor_pid"], signal.SIGTERM)
+                        deadline = monotonic() + 15
+                        while json.loads(runtime.read_text())["phase"] == "running" and monotonic() < deadline:
+                            sleep(.1)
+                        with monitor_lock(self.workflow, "T-1", blocking=True):
+                            pass
+
+    def test_worker_commands_follow_each_cli(self):
+        catalog = {"providers": {
+            "codex": {"models": [{"id": "gpt-x", "effort_levels": ["low"], "default_effort": "low"}, "broken"]},
+            "antigravity": {"models": [{"id": "gemini-x", "effort_levels": ["high"], "effort_model_ids": {"high": "gemini-x-high"}},
+                                       {"id": "gemini-y", "effort_levels": []}]},
+            "claude-code": {"models": None}}}
+        self.assertEqual([item["provider"] for item in worker_choices(catalog)], ["codex", "antigravity"])
+        self.assertEqual(worker_choices({"providers": []}), [])
+        self.assertEqual(worker_command(catalog, "codex", "gpt-x", "low")[4:8], ["--model", "gpt-x", "--effort", "low"])
+        self.assertEqual(worker_command(catalog, "antigravity", "gemini-x", "high")[-2:], ["--model", "gemini-x-high"])
+        self.assertEqual(worker_command(catalog, "antigravity", "gemini-y", "")[-2:], ["--model", "gemini-y"])
 
     def test_install_and_update_leave_another_workflow_alone(self):
         self.new_ticket("T-1")

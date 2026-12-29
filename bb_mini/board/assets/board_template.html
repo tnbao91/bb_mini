@@ -73,6 +73,7 @@
   <h2 id="confirm-title"></h2><p id="confirm-message"></p>
   <div class="confirm-actions"><button type="button" data-confirm-cancel>Cancel</button><button type="button" class="destructive" data-confirm-accept>Confirm</button></div>
 </dialog>
+{{RUN_DIALOG}}
 {{HIGHLIGHT_SCRIPT}}
 <script>
 {{PERFORMANCE_SCRIPT}}
@@ -96,6 +97,7 @@
   let activeTicket = "";
   let returnFocus = null;
   let refreshing = false;
+  let refreshAgain = false;
   let monitorRequest = false;
   let monitorPending = false;
   let monitorHtml = "";
@@ -196,6 +198,7 @@
       for (const item of template.content.querySelectorAll("[id]")) item.removeAttribute("id");
       note.className = "panel-note";
       note.textContent = "Loaded when opened. Close and reopen to update.";
+      showLocalTimes(template.content);
       detail.replaceChildren(summary, note, template.content);
       for (const input of detail.querySelectorAll(".trace-content input[type=search]")) filterTrace(input);
       bbHighlight();
@@ -324,7 +327,10 @@
   }
 
   async function refreshBoard() {
-    if (refreshing) return;
+    if (refreshing) {
+      refreshAgain = true;
+      return;
+    }
     refreshing = true;
     try {
       const next = new DOMParser().parseFromString(await fetchFragment(location.href), "text/html");
@@ -367,6 +373,10 @@
       byId("refresh-status").textContent = "Could not refresh the Board. The previous data is still displayed.";
     } finally {
       refreshing = false;
+      if (refreshAgain) {
+        refreshAgain = false;
+        refreshBoard();
+      }
     }
   }
 
@@ -456,6 +466,88 @@
       } finally {
         monitorRequest = false;
         for (const button of buttons) button.disabled = false;
+        refreshMonitors(true);
+      }
+    });
+    const runDialog = byId("run-dialog");
+    const runForm = byId("run-form");
+    const RUN_KEY = "bb-mini-run";
+    const runChoices = JSON.parse(runForm?.dataset.choices || "[]");
+    let lastRun = {};
+    try {
+      lastRun = JSON.parse(localStorage.getItem(RUN_KEY)) || {};
+    } catch {
+      // Without browser storage, the dialog starts without a remembered choice.
+    }
+    function fillSelect(select, options, chosen, prompt) {
+      const known = options.some(([value]) => value === chosen);
+      select.replaceChildren(...(known ? [] : [new Option(prompt, "")]), ...options.map(([value, label]) => new Option(label, value)));
+      select.value = known ? chosen : "";
+      select.disabled = options.length === 0;
+    }
+    // The last choice is remembered. Without one, the user picks: bb_mini never chooses a model.
+    function fillRunForm() {
+      const { provider, model, effort } = runForm.elements;
+      const models = runChoices.find((item) => item.provider === provider.value)?.models || [];
+      const saved = lastRun.provider === provider.value ? lastRun : {};
+      if (!models.some((item) => item.id === model.value)) {
+        fillSelect(model, models.map((item) => [item.id, item.id]), saved.model, "Choose a model");
+      }
+      const selected = models.find((item) => item.id === model.value);
+      const efforts = selected?.efforts || [];
+      const preferred = efforts.includes(effort.value) ? effort.value : saved.model === model.value ? saved.effort : selected?.default;
+      fillSelect(effort, efforts.map((level) => [level, level]), preferred, selected && !efforts.length ? "Not adjustable" : "Choose an effort");
+    }
+    document.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-run]");
+      if (!button) return;
+      byId("run-title").textContent = `Run ${button.dataset.run}`;
+      if (runForm) {
+        runForm.elements.ticket.value = button.dataset.run;
+        byId("run-error").hidden = true;
+        const only = runChoices.length === 1 ? runChoices[0].provider : "";
+        fillSelect(runForm.elements.provider, runChoices.map((item) => [item.provider, item.label]), lastRun.provider || only, "Choose a CLI");
+        runForm.elements.model.replaceChildren();
+        runForm.elements.effort.replaceChildren();
+        fillRunForm();
+      }
+      runDialog.showModal();
+      if (runForm) runForm.querySelector(runForm.checkValidity() ? "[type=submit]" : "select:invalid").focus();
+    });
+    runDialog.querySelector("[data-run-cancel]").addEventListener("click", () => runDialog.close());
+    runForm?.addEventListener("change", fillRunForm);
+    runForm?.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const submit = runForm.querySelector("[type=submit]");
+      if (submit.disabled) return;
+      const body = new URLSearchParams(new FormData(runForm));
+      const problem = byId("run-error");
+      problem.hidden = true;
+      submit.disabled = true;
+      submit.textContent = "Starting…";
+      try {
+        const response = await fetch(runForm.action, { method: "POST", body });
+        if (!response.ok) {
+          throw new Error(response.status === 409 ? await response.text()
+            : response.status === 403 ? "The Board was restarted. Reload this page and try again."
+            : "Could not start the worker. Check the Board's terminal and try again.");
+        }
+        lastRun = { provider: body.get("provider"), model: body.get("model"), effort: body.get("effort") || "" };
+        try {
+          localStorage.setItem(RUN_KEY, JSON.stringify(lastRun));
+        } catch {
+          // The choice is kept for this page only.
+        }
+        if (runForm.elements.ticket.value === body.get("ticket")) runDialog.close();
+      } catch (error) {
+        problem.textContent = error instanceof TypeError ? "Could not reach the Board. Check that it is still running." : error.message;
+        problem.hidden = false;
+      } finally {
+        submit.disabled = false;
+        submit.textContent = "Run worker";
+        // The dialog returns focus to the Run button, which would keep the outdated card on the page.
+        if (!runDialog.open) document.activeElement?.blur();
+        refreshBoard();
         refreshMonitors(true);
       }
     });
