@@ -31,6 +31,7 @@ from bb_mini.store import (
 )
 from bb_mini import __version__
 from bb_mini.board import ASSETS
+from bb_mini.checks import check_line, check_passed, read_checks
 from bb_mini.board.registry import board_id, other_boards, register, unregister
 from bb_mini.performance import load_policy
 from bb_mini.workers.telemetry import database_path, load_telemetry, read_connection
@@ -89,13 +90,50 @@ def html_text(value):
     return escape(str(value))
 
 
+def render_checks(root, identifier, attempt, checks, *, live=False):
+    """What bb_mini saw when it ran the worker's checks, then the worker's own notes."""
+    evidence = attempt.get("evidence") or []
+    rows = []
+    for check in checks:
+        code, passed = check.get("exit_code"), check_passed(check)
+        if code is None:
+            tone, label = ("in-progress", "Running") if attempt.get("result") is None else ("needs-work", "Did not finish")
+        elif check.get("before_fix"):
+            tone, label = ("done", "Failed first, as expected") if passed else ("needs-work", "Passed before the fix")
+        else:
+            tone, label = ("done", "Passed") if passed else ("needs-work", f"Failed · exit {code}")
+        facts = [f"{check['seconds']:g} s" if isinstance(check.get("seconds"), (int, float)) else "",
+                 f"run {check['runs']} times" if type(check.get("runs")) is int and check["runs"] > 1 else ""]
+        entry = PREFIX + str(check.get("log"))
+        if live and entry in evidence and not attempt.get("evidence_cleaned_at"):
+            url = "/worker-evidence?" + urlencode({"ticket": identifier, "attempt": attempt["attempt"], "index": evidence.index(entry)})
+            facts.append(f"<a href='{html_text(url)}' target='_blank' rel='noreferrer'>Output</a>")
+        rows.append(f"<li><span class='badge {tone}'>{html_text(label)}</span><div><strong>{html_text(check['name'])}</strong>"
+                    f"<code>{html_text(check.get('command') or '')}</code></div><span class='panel-note'>{' · '.join(filter(None, facts))}</span></li>")
+    recorded = {check_line(check) for check in checks}
+    notes = [note for note in attempt.get("checks") or [] if note not in recorded]
+    if not rows and not notes:
+        return ""
+    return ("<h4>Checks</h4>" + (f"<ul class='check-runs'>{''.join(rows)}</ul>" if rows else "")
+            + (f"<ul class='checks'>{''.join(f'<li>{html_text(note)}</li>' for note in notes)}</ul>" if notes else ""))
+
+
+def render_criteria(attempt):
+    items = attempt.get("criteria") or []
+    if not any(item.get("proof") for item in items):
+        return ""
+    return "<h4>Acceptance criteria</h4><dl class='exchange'>" + "".join(
+        f"<dt>{html_text(item['criterion'])}</dt><dd>{html_text(item.get('proof') or 'No proof given.')}</dd>" for item in items) + "</dl>"
+
+
 def render_evidence(root, identifier, attempt, *, live=False):
     entries = attempt.get("evidence") or []
-    if not entries:
+    logs = {PREFIX + str(check.get("log")) for check in attempt.get("verified_checks") or []}  # Linked from the checks.
+    if not set(map(str, entries)) - logs:
         return ""
     items = []
     for index, entry in enumerate(entries):
-        if not isinstance(entry, str):
+        if not isinstance(entry, str) or entry in logs:
             continue
         if not entry.startswith(PREFIX):
             items.append(f"<li>{evidence_link(entry)}</li>")
@@ -354,8 +392,13 @@ def render_attempt(root, ticket, attempt, handoff_body, run, *, live, activity, 
             parts.append(f"<details data-detail='{key}-staged'><summary>Worker report staged · not applied</summary>"
                          f"<p><strong>{html_text(staged.get('result', ''))}</strong> {guidance}</p>"
                          f"<pre>{syntax_text(json.dumps(redact(staged), ensure_ascii=False, indent=2), 'json')}</pre></details>")
-    if attempt.get("checks"):
-        parts.append("<h4>Checks</h4><ul class='checks'>" + "".join(f"<li>{html_text(check)}</li>" for check in attempt["checks"]) + "</ul>")
+    parts.append(render_criteria(attempt))
+    try:
+        checks = attempt.get("verified_checks") or (read_checks(handoff) if attempt.get("result") is None else [])
+    except (OSError, WorkflowError):
+        checks = []
+        parts.append("<p class='panel-note'>Worker checks could not be read.</p>")
+    parts.append(render_checks(root, ticket["id"], attempt, checks, live=live))
     if attempt.get("reference"):
         parts.append(f"<h4>Change</h4><p>{evidence_link(attempt['reference'])}</p>")
     parts.append(render_evidence(root, ticket["id"], attempt, live=live))

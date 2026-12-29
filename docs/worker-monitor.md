@@ -14,7 +14,7 @@ Put one of these commands after `--` in `bb run`:
 
 ```sh
 ./.bb/bb run T-1 worker-1 -- codex exec --json --dangerously-bypass-approvals-and-sandbox \
-  'Read the guide, ticket, and handoff at BB_GUIDE_PATH, BB_TICKET_PATH, and BB_HANDOFF_PATH. Work in BB_WORKTREE_PATH, run the checks, commit verified changes, and submit the verdict with BB_CLI_PATH report.'
+  'Read the guide, ticket, and handoff at BB_GUIDE_PATH, BB_TICKET_PATH, and BB_HANDOFF_PATH. Work in BB_WORKTREE_PATH, run every check with BB_CLI_PATH check, commit, and submit the verdict with BB_CLI_PATH report.'
 ```
 
 - Set the model and effort with the CLI's own `--model` and `--effort` flags.
@@ -30,7 +30,7 @@ The worker receives these variables:
 | `BB_GUIDE_PATH`, `BB_TICKET_PATH`, `BB_HANDOFF_PATH` | Files to read |
 | `BB_WORKTREE_PATH`, `BB_WORKER_BRANCH` | Where to work |
 | `BB_EVIDENCE_DIR` | Where to save review evidence |
-| `BB_CLI_PATH` | The `bb` command, for `report` and `ask` |
+| `BB_CLI_PATH` | The `bb` command, for `check`, `report`, and `ask` |
 
 Before it exits, the worker submits its verdict with `bb report`. The monitor verifies the worktree and applies the report after the process ends. If there is no verdict, review the output and [record the result](tickets.md#record-a-result) yourself.
 
@@ -53,6 +53,26 @@ With narrower permissions, two provider rules can stop a worker:
 
 - Codex `--sandbox workspace-write` can refuse `git add` and `git commit`, because the worktree's index is in the main repository's `.git`.
 - Claude Code can refuse an allowed command that contains a variable such as `"$BB_TICKET_PATH"`. Give it literal paths.
+
+## Checks and proof
+
+A worker runs its tests through `bb check`, so the result comes from bb_mini and not from the worker's own words:
+
+```sh
+"$BB_CLI_PATH" check "Unit tests" -- npm test
+```
+
+bb_mini saves the command, output, exit code, time, and the exact code that was tested. A later run under the same name replaces the earlier one, and the Board shows how often it ran. For a bug, `--before-fix` records that a new test fails before the fix.
+
+`bb report PASS` is refused, with a list of what is missing, when:
+
+- no check was run, or the last run of a check failed or did not finish
+- the committed code differs from the code that was tested
+- an acceptance criterion has no `--criterion NUMBER "PROOF"` that names a passing check or an evidence file
+
+Work that cannot be tested can pass with `--no-check-reason`, which shows a warning to the reviewer. `bb result`, which you run yourself, has none of these limits.
+
+This proves that the checks ran and passed, not that they are good enough. A worker with full permission could also change its own records. Read the checks before you merge.
 
 ## Questions for the user
 

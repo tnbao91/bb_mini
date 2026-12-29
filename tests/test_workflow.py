@@ -144,6 +144,93 @@ class WorkflowTests(unittest.TestCase):
                     board.wait(timeout=5)
                     board.stdout.close()
 
+    def test_pass_needs_current_checks_and_proof_of_every_criterion(self):
+        self.run_cli(self.cli, "new", "T-1", "--title", "Fix", "--description", "Fix it", "--acceptance", "It works", "--acceptance", "It is fast")
+        script = r"""
+import json, os, subprocess
+from pathlib import Path
+cli, evidence = os.environ['BB_CLI_PATH'], Path(os.environ['BB_EVIDENCE_DIR'])
+steps = []
+def bb(*arguments, cwd=None):
+    result = subprocess.run([cli, *arguments], capture_output=True, text=True, cwd=cwd)
+    steps.append([result.returncode, result.stdout, result.stderr])
+def commit(text):
+    Path('feature').write_text(text)
+    subprocess.run(['git', 'add', '-A'], check=True)
+    subprocess.run(['git', '-c', 'user.name=F', '-c', 'user.email=f@example.invalid', 'commit', '-qm', text], check=True)
+def report(*more):
+    bb('report', 'PASS', '--summary', 'Done', '--reference', 'commit', *more)
+proof = ['--criterion', '1', 'Unit tests cover it', '--criterion', '2', 'timing.txt shows it', '--evidence', str(evidence / 'timing.txt')]
+(evidence / 'timing.txt').write_text('1 ms')
+grep = ['--', 'grep', '-q', 'fixed', 'feature']
+Path('feature').write_text('broken')
+report()                                                  # 0: uncommitted
+commit('broken')
+report()                                                  # 1: everything missing
+bb('check', '--before-fix', 'Regression', *grep)          # 2: fails, as it should
+bb('check', 'Unit tests', *grep)                          # 3: fails
+report(*proof)                                            # 4: failed check
+Path('feature').write_text('fixed')
+bb('check', 'Unit tests', *grep)                          # 5: passes before the commit
+commit('fixed')
+report('--criterion', '1', 'Trust me', '--criterion', '2', 'timing.txt', '--evidence', str(evidence / 'timing.txt'))  # 6: vague proof
+commit('fixed, then edited')
+report(*proof)                                            # 7: the code changed after the check
+bb('check', 'Unit tests', '--', 'sh', '-c', 'echo password=hunter2; grep -q fixed feature')  # 8
+bb('check', 'Outside', '--', 'true', cwd='/')             # 9: wrong checkout
+bb('check', 'Missing', '--', 'no-such-command-here')      # 10
+report(*proof)                                            # 11: a check that cannot run
+bb('check', 'Missing', '--', 'true')                      # 12
+report(*proof)                                            # 13: accepted
+Path(os.environ['STEPS']).write_text(json.dumps(steps))
+"""
+        steps_path = self.project / "steps.json"
+        with patch.dict(os.environ, {"STEPS": str(steps_path)}):
+            self.run_cli(self.cli, "run", "T-1", "worker", "--", sys.executable, "-c", script)
+        steps = json.loads(steps_path.read_text())
+        expected = {
+            0: (1, "uncommitted changes"), 1: (1, "No check was run"), 2: (0, "failed before the fix, as it should"),
+            3: (1, "failed with exit code 1"), 4: (1, "Unit tests: failed with exit code 1"), 5: (0, "Unit tests: passed"),
+            6: (1, "The proof of criterion 1 must name"), 7: (1, "the code changed after this check"), 8: (0, "passed"),
+            9: (1, "Run checks inside"), 10: (127, "no-such-command-here"), 11: (1, "Missing: failed with exit code 127"),
+            12: (0, "passed"), 13: (0, "Submitted PASS"),
+        }
+        for index, (code, message) in expected.items():
+            with self.subTest(step=index):
+                self.assertEqual(steps[index][0], code, steps[index])
+                self.assertIn(message, steps[index][1] + steps[index][2])
+        self.assertIn('Criterion 2 has no proof: "It is fast"', steps[1][2])
+        self.assertNotIn("criterion 2", steps[6][2])
+        record = json.loads((self.workflow / "handoffs/T-1/H-1.md").read_text().splitlines()[1])
+        self.assertEqual(record["result"], "PASS")
+        self.assertEqual([(check["name"], check["runs"]) for check in record["verified_checks"]], [("Regression", 1), ("Unit tests", 3), ("Missing", 2)])
+        self.assertEqual(record["criteria"][1], {"criterion": "It is fast", "proof": "timing.txt shows it"})
+        log = (self.workflow / ".evidence/T-1/H-1/check-2.log").read_text()
+        self.assertIn("password=[redacted]", log)
+        self.assertIn("[exit 0 after", log)
+        self.assertNotIn("hunter2", (self.workflow / "handoffs/T-1/H-1.md").read_text())
+        self.run_cli(self.cli, "board")
+        board = (self.workflow / "board.html").read_text()
+        self.assertIn("Failed first, as expected", board)
+        self.assertIn("run 3 times", board)
+        self.assertIn("<dt>It is fast</dt><dd>timing.txt shows it</dd>", board)
+        # Submitted check logs must not get in the way of the cleanup after a merge.
+        self.run_cli("git", "-C", self.project, "merge", "-q", "--ff-only", "bb/T-1/H-1")
+        self.run_cli(self.cli, "done", "T-1", "--merge-ref", "HEAD")
+        self.assertFalse((self.workflow / ".evidence/T-1/H-1").exists())
+
+    def test_untestable_work_passes_with_a_reason_and_a_warning(self):
+        self.new_ticket("T-1")
+        script = ("import os, subprocess\n"
+                  "from pathlib import Path\n"
+                  "note = Path(os.environ['BB_EVIDENCE_DIR'], 'before-after.txt'); note.write_text('old, new')\n"
+                  "subprocess.run([os.environ['BB_CLI_PATH'], 'report', 'PASS', '--summary', 'Reworded', '--reference', 'commit', "
+                  "'--no-check-reason', 'Only a comment changed', '--criterion', '1', 'before-after.txt', '--evidence', str(note)], check=True)\n")
+        run = self.run_cli(self.cli, "run", "T-1", "worker", "--", sys.executable, "-c", script)
+        self.assertIn("No check was run: Only a comment changed", run.stderr)
+        self.run_cli(self.cli, "board")
+        self.assertIn("No check was run: Only a comment changed", (self.workflow / "board.html").read_text())
+
     def test_worker_question_waits_for_board_answer_and_keeps_attempt(self):
         self.new_ticket("T-1")
         script = ("import os, subprocess, sys; "
@@ -493,8 +580,9 @@ class WorkflowTests(unittest.TestCase):
             "subprocess.run(['git', 'add', 'feature'], check=True)\n"
             "subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', "
             "'commit', '-qm', 'Worker change'], check=True)\n"
+            "subprocess.run([os.environ['BB_CLI_PATH'], 'check', 'Unit tests', '--', 'true'], check=True)\n"
             "subprocess.run([os.environ['BB_CLI_PATH'], 'report', 'PASS', '--summary', 'Checked', "
-            "'--check', 'Verified', '--reference', sys.argv[1], '--evidence', 'https://example.invalid/evidence'], check=True)\n", pr,
+            "'--criterion', '1', 'Unit tests cover it', '--reference', sys.argv[1], '--evidence', 'https://example.invalid/evidence'], check=True)\n", pr,
         ]
         self.run_cli(self.cli, "run", "T-1", "worker", "--", *command)
         self.run_cli("git", "-C", self.project, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
@@ -582,8 +670,9 @@ class WorkflowTests(unittest.TestCase):
         command = [
             sys.executable, "-c",
             "import os, subprocess\n"
+            "subprocess.run([os.environ['BB_CLI_PATH'], 'check', 'Unit tests', '--', 'true'], check=True)\n"
             "subprocess.run([os.environ['BB_CLI_PATH'], 'report', 'PASS', '--summary', 'Checked', "
-            "'--check', 'Verified', '--reference', 'fixture', '--evidence', 'https://example.invalid/evidence'], check=True)\n"
+            "'--criterion', '1', 'Unit tests cover it', '--reference', 'fixture', '--evidence', 'https://example.invalid/evidence'], check=True)\n"
             "subprocess.run(['git', 'checkout', '-qb', 'fixture/changed-branch'], check=True)\n",
         ]
         result = self.run_cli(self.cli, "run", "T-1", "worker", "--", *command, status=1)
@@ -603,9 +692,10 @@ class WorkflowTests(unittest.TestCase):
         worker = (
             "import os, subprocess\n"
             "from pathlib import Path\n"
-            "Path('feature').write_text('uncommitted')\n"
+            "subprocess.run([os.environ['BB_CLI_PATH'], 'check', 'Unit tests', '--', 'true'], check=True)\n"
             "subprocess.run([os.environ['BB_CLI_PATH'], 'report', 'PASS', '--summary', 'Checked', "
-            "'--check', 'Verified', '--reference', 'HEAD', '--evidence', 'https://example.invalid/evidence'], check=True)\n"
+            "'--criterion', '1', 'Unit tests cover it', '--reference', 'HEAD', '--evidence', 'https://example.invalid/evidence'], check=True)\n"
+            "Path('feature').write_text('uncommitted')\n"
         )
         run = self.run_cli(self.cli, "run", "T-1", "worker", "--", sys.executable, "-c", worker, status=1)
         self.assertIn("contains uncommitted changes", run.stderr)
@@ -640,8 +730,9 @@ class WorkflowTests(unittest.TestCase):
             "subprocess.run(['git', 'add', 'feature'], check=True)\n"
             "subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', "
             "'commit', '-qm', 'Worker change'], check=True)\n"
+            "subprocess.run([os.environ['BB_CLI_PATH'], 'check', 'Unit tests', '--', 'true'], check=True)\n"
             "subprocess.run([os.environ['BB_CLI_PATH'], 'report', 'PASS', '--summary', 'Checked', "
-            "'--check', 'Verified', '--reference', 'fixture', '--evidence', 'https://example.invalid/evidence'], check=True)\n",
+            "'--criterion', '1', 'Unit tests cover it', '--reference', 'fixture', '--evidence', 'https://example.invalid/evidence'], check=True)\n",
         ]
         self.run_cli(self.cli, "run", "T-1", "worker", "--", *command)
         worktree = self.workflow / ".worktrees/T-1/H-1"
@@ -671,8 +762,9 @@ class WorkflowTests(unittest.TestCase):
             "'commit', '-qm', 'Worker change'], check=True)\n"
             "Path('build').mkdir()\n"
             "Path('build/output').write_text('generated')\n"
+            "subprocess.run([os.environ['BB_CLI_PATH'], 'check', 'Unit tests', '--', 'true'], check=True)\n"
             "subprocess.run([os.environ['BB_CLI_PATH'], 'report', 'PASS', '--summary', 'Checked', "
-            "'--check', 'Verified', '--reference', 'fixture', '--evidence', 'https://example.invalid/evidence'], check=True)\n"
+            "'--criterion', '1', 'Unit tests cover it', '--reference', 'fixture', '--evidence', 'https://example.invalid/evidence'], check=True)\n"
         )
         run = self.run_cli(self.cli, "run", "T-1", "worker", "--", sys.executable, "-c", worker)
         self.assertNotIn("Review warning", run.stderr)
@@ -693,8 +785,9 @@ class WorkflowTests(unittest.TestCase):
         self.new_ticket("T-1")
         worker = (
             "import os, subprocess, sys\n"
+            "subprocess.run([os.environ['BB_CLI_PATH'], 'check', 'Unit tests', '--', 'true'], check=True)\n"
             "subprocess.run([os.environ['BB_CLI_PATH'], 'report', 'PASS', '--summary', 'Checked', "
-            "'--check', 'Verified', '--reference', 'fixture', '--evidence', 'https://example.invalid/evidence'], check=True)\n"
+            "'--criterion', '1', 'Unit tests cover it', '--reference', 'fixture', '--evidence', 'https://example.invalid/evidence'], check=True)\n"
             "sys.exit(3)\n"
         )
         run = self.run_cli(self.cli, "run", "T-1", "worker", "--", sys.executable, "-c", worker, status=3)

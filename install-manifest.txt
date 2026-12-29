@@ -15,6 +15,7 @@ bb_mini/board/assets/vendor/highlight.min.js
 bb_mini/board/registry.py
 bb_mini/board/server.py
 bb_mini/board/views.py
+bb_mini/checks.py
 bb_mini/cli.py
 bb_mini/evidence.py
 bb_mini/github.py

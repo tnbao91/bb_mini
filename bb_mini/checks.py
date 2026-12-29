@@ -1,0 +1,196 @@
+"""Run a worker's checks and decide whether a passing verdict is backed by them."""
+
+import json
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+from time import monotonic, time
+from uuid import uuid4
+
+from bb_mini.evidence import PREFIX, evidence_dir
+from bb_mini.store import WorkflowError, atomic_write, load_attempts, write_lock
+from bb_mini.workers.monitor import monitor_active, read_runtime
+from bb_mini.workers.questions import worker_context
+from bb_mini.workers.trace import redact_text
+from bb_mini.worktree import git, managed_worktree_path, project_git
+
+LOG_HEAD, LOG_TAIL = 1_000_000, 4_000_000
+
+
+def checks_path(handoff):
+    return handoff.with_suffix(".checks.runtime.json")
+
+
+def read_checks(handoff):
+    """The latest run of each named check, in the order the names first appeared."""
+    try:
+        value = json.loads(checks_path(handoff).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    except ValueError as error:
+        raise WorkflowError("Invalid worker checks record.") from error
+    if not isinstance(value, list) or not all(isinstance(item, dict) and isinstance(item.get("name"), str) for item in value):
+        raise WorkflowError("Invalid worker checks record.")
+    return value
+
+
+def content_tree(worktree, env):
+    """The Git tree of the checkout as it is now, committed or not, so a check stays valid when that content is committed."""
+    index = Path(git(worktree, env, "rev-parse", "--path-format=absolute", "--git-path", "index").stdout.strip())
+    with tempfile.TemporaryDirectory() as directory:
+        copy = Path(directory) / "index"
+        if index.exists():
+            shutil.copy2(index, copy)  # Git compares the index time with file times to notice quick edits.
+        scratch = {**env, "GIT_INDEX_FILE": str(copy)}
+        git(worktree, scratch, "add", "--all")
+        return git(worktree, scratch, "write-tree").stdout.strip()
+
+
+def acceptance_criteria(body):
+    section = re.search(r"^## Acceptance Criteria[ \t]*\n(.*?)(?=^#{1,2} |\Z)", body, re.MULTILINE | re.DOTALL)
+    return [" ".join(item.split()) for item in re.findall(r"^[-*][ \t]+(.+(?:\n[ \t]+\S.*)*)", section[1], re.MULTILINE)] if section else []
+
+
+def trim_log(path):
+    size = path.stat().st_size
+    if size <= LOG_HEAD + LOG_TAIL:
+        return
+    with path.open("rb") as log:
+        head = log.read(LOG_HEAD)
+        log.seek(size - LOG_TAIL)
+        tail = log.read()
+    path.write_bytes(head + f"\n[bb_mini left out {size - LOG_HEAD - LOG_TAIL} bytes here]\n".encode() + tail)
+
+
+def run_check(name, command, *, before_fix=False):
+    """Run a command in the worker's checkout and record what happened. Return the exit code for the worker."""
+    if not 3 <= len(name) <= 120 or not name.isprintable():
+        raise WorkflowError("Name the check in one line of 3 to 120 characters.")
+    if not command:
+        raise WorkflowError('Add the command after --, as in: bb check "Unit tests" -- npm test')
+    root, identifier, sequence, handoff = worker_context()
+    attempt = next((item for item, _ in load_attempts(root, identifier) if item["attempt"] == sequence), None)
+    if attempt is None or attempt["result"] is not None or not attempt.get("worktree") or not monitor_active(read_runtime(handoff)):
+        raise WorkflowError("The worker attempt or monitor is no longer active.")
+    _, env = project_git(root)
+    worktree = managed_worktree_path(root, attempt)
+    if not Path.cwd().resolve().is_relative_to(worktree.resolve()):
+        raise WorkflowError(f"Run checks inside the worker's checkout: {worktree}")
+    entry = {"id": uuid4().hex, "name": name, "command": redact_text(" ".join(command)), "before_fix": before_fix,
+             "tree": content_tree(worktree, env), "started_at": time(), "exit_code": None, "seconds": None}
+    with write_lock(root):
+        checks = read_checks(handoff)
+        position = next((index for index, item in enumerate(checks) if (item["name"], bool(item.get("before_fix"))) == (name, before_fix)), len(checks))
+        previous = checks[position] if position < len(checks) else {}
+        entry.update(log=previous.get("log") or f"check-{position + 1}.log", runs=previous.get("runs", 0) + 1)
+        checks[position:position + 1] = [entry]
+        save_checks(handoff, checks)
+    log_path = evidence_dir(root, identifier, sequence, create=True) / entry["log"]
+    started = monotonic()
+
+    def interrupt(_signal, _frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, interrupt)
+    with log_path.open("w", encoding="utf-8", errors="replace") as log:
+        log.write(f"$ {entry['command']}\n")
+        try:
+            process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                       text=True, errors="replace", bufsize=1)
+        except OSError as error:
+            code = 127
+            log.write(f"{error}\n")
+            print(error, file=sys.stderr)
+        else:
+            with process:
+                try:
+                    for line in process.stdout:
+                        log.write(redact_text(line))
+                        sys.stdout.write(line)
+                        sys.stdout.flush()
+                    code = process.wait()
+                except KeyboardInterrupt:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                    code = 130
+        seconds = monotonic() - started
+        log.write(f"[exit {code} after {seconds:.1f} seconds]\n")
+    trim_log(log_path)
+    with write_lock(root):
+        checks = read_checks(handoff)
+        for item in checks:
+            if item.get("id") == entry["id"]:
+                item.update(exit_code=code, seconds=round(seconds, 1))
+        save_checks(handoff, checks)
+    if before_fix:
+        print(f"[bb] {name}: {'failed before the fix, as it should' if code else 'passed, so it does not show the bug'}", flush=True)
+        return 0 if code else 1
+    print(f"[bb] {name}: {'passed' if code == 0 else f'failed with exit code {code}'}", flush=True)
+    return code if 0 <= code < 256 else 1
+
+
+def save_checks(handoff, checks):
+    atomic_write(checks_path(handoff), json.dumps(checks, ensure_ascii=False) + "\n", mode=0o600)
+
+
+def check_passed(check):
+    code = check.get("exit_code")
+    return type(code) is int and (code != 0 if check.get("before_fix") else code == 0)
+
+
+def check_line(check):
+    code = check.get("exit_code")
+    if code is None:
+        outcome = "did not finish"
+    elif check.get("before_fix"):
+        outcome = "failed before the fix, as expected" if code else "passed before the fix, so it does not show the bug"
+    else:
+        outcome = "passed" if code == 0 else f"failed with exit code {code}"
+    seconds = check.get("seconds")
+    return f"{check['name']}: {outcome}{f' in {seconds:g} s' if seconds is not None else ''}"
+
+
+def parse_proofs(pairs, criteria):
+    proofs = {}
+    for number, text in pairs:
+        if not number.isdecimal() or not 1 <= int(number) <= max(len(criteria), 1):
+            raise WorkflowError(f"Unknown criterion {number}. The ticket has {len(criteria)}.")
+        if not text.strip():
+            raise WorkflowError(f"Say what proves criterion {number}.")
+        proofs[int(number)] = text.strip()
+    return proofs
+
+
+def passing_problems(checks, criteria, proofs, evidence, tree, *, unchecked):
+    """Everything that keeps a passing verdict from being accepted, so the worker can fix it in one round."""
+    problems = []
+    current = [check for check in checks if not check.get("before_fix")]
+    if not current and not unchecked:
+        problems.append('No check was run. Run the tests with: bb check "Unit tests" -- COMMAND. '
+                        "If nothing can be tested, explain why with --no-check-reason.")
+    for check in checks:
+        if not check_passed(check):
+            problems.append(f"{check_line(check)}. Fix the cause and run this check again under the same name.")
+        elif not check.get("before_fix") and check.get("tree") != tree:
+            problems.append(f"{check['name']}: the code changed after this check. Run it again.")
+    names = [check["name"] for check in checks if check_passed(check)]
+    names += [Path(entry.removeprefix(PREFIX)).name if entry.startswith(PREFIX) else entry for entry in evidence]
+    for number, criterion in enumerate(criteria, 1):
+        proof = proofs.get(number)
+        if proof is None:
+            problems.append(f'Criterion {number} has no proof: "{criterion}". Add --criterion {number} "CHECK OR EVIDENCE NAME: what it shows".')
+        elif not any(name.casefold() in proof.casefold() for name in names):
+            problems.append(f"The proof of criterion {number} must name a passing check or a submitted evidence file"
+                            + (f": {', '.join(names)}." if names else "."))
+    return problems
+
+
+def head_tree(worktree, env):
+    return git(worktree, env, "rev-parse", "--verify", "HEAD^{tree}").stdout.strip()

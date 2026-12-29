@@ -20,6 +20,9 @@ from bb_mini.workers.telemetry import PROVIDERS, flush_recording, load_telemetry
 from bb_mini.workers.trace import follow_recovery, recover_trace, snapshot
 from bb_mini.evidence import cleanup_evidence, evidence_dir, normalize_evidence
 from bb_mini.board.server import render_board, serve_board, stop_board
+from bb_mini.checks import (
+    acceptance_criteria, check_line, head_tree, parse_proofs, passing_problems, read_checks, run_check,
+)
 from bb_mini.github import verify_github_pr
 from bb_mini.install import init_project, update_project
 from bb_mini.workers.investigation import allowed_paths
@@ -44,6 +47,7 @@ Tickets and workers
   run [OPTIONS] TICKET WORKER -- COMMAND  Assign and launch with monitoring.
   monitor TICKET ATTEMPT -- COMMAND       Launch a previously assigned worker.
   ask QUESTION [--option TEXT ...]        Ask the user from a monitored worker.
+  check NAME -- COMMAND                   Run and record a check from a monitored worker.
   report RESULT [OPTIONS]                 Submit the current worker's verdict.
   evidence-dir TICKET ATTEMPT             Locate temporary evidence for an attempt.
   result TICKET ATTEMPT RESULT [OPTIONS]  Record a verdict manually.
@@ -170,7 +174,7 @@ def active_attempt(root, identifier, sequence):
     return attempt, body
 
 
-RESULT_FIELDS = ("result", "summary", "check", "reference", "blocker", "branch", "evidence", "next_step")
+RESULT_FIELDS = ("result", "summary", "check", "reference", "blocker", "branch", "evidence", "next_step", "criterion", "no_check_reason")
 
 
 def pass_warnings(root, attempt, head):
@@ -201,6 +205,19 @@ def validate_result(args):
         raise WorkflowError("Use a blocker description with the BLOCKED result.")
 
 
+def verify_worker_pass(root, attempt, handoff, args):
+    """Refuse a worker's PASS unless recorded checks of the committed code and named proofs back it."""
+    project, env = project_git(root)
+    checkout = managed_worktree_path(root, attempt)
+    verify_committed_work(project, checkout, attempt["branch"], env)
+    criteria = attempt.get("acceptance_at_launch") or []
+    problems = [] if args.reference else ["Add --reference with the pull request URL or commit."]
+    problems += passing_problems(read_checks(handoff), criteria, parse_proofs(args.criterion, criteria), args.evidence,
+                                 head_tree(checkout, env), unchecked=bool(args.no_check_reason))
+    if problems:
+        raise WorkflowError("PASS is not proven yet:\n- " + "\n- ".join(problems))
+
+
 def finish_attempt(root, args, *, reported_by_worker=False):
     attempt, body = active_attempt(root, args.ticket, args.attempt)
     validate_result(args)
@@ -217,6 +234,13 @@ def finish_attempt(root, args, *, reported_by_worker=False):
         attempt["result_source"] = "worker"
         attempt["worker_head"] = args.worker_head
         body += "\n\nSubmitted by the monitored worker."
+        checks = read_checks(attempt_path(root, args.ticket, args.attempt))
+        attempt["verified_checks"] = [{key: check.get(key) for key in ("name", "command", "before_fix", "exit_code", "seconds", "runs", "log")}
+                                      for check in checks]
+        criteria = attempt.get("acceptance_at_launch") or []
+        proofs = parse_proofs(args.criterion, criteria)
+        attempt["criteria"] = [{"criterion": criterion, "proof": proofs.get(number)} for number, criterion in enumerate(criteria, 1)]
+        body += list_section("Acceptance Criteria", [f"{item['criterion']} Proof: {item['proof']}" for item in attempt["criteria"] if item["proof"]])
     body += list_section("Checks Run", args.check)
     body += list_section("Branch", [attempt["branch"]] if attempt["branch"] else [])
     body += list_section("PR or Commit", [args.reference] if args.reference else [])
@@ -232,7 +256,11 @@ def finish_attempt(root, args, *, reported_by_worker=False):
             if reported_by_worker and head != args.worker_head:
                 raise WorkflowError("Worker HEAD changed before the passing report could be recorded.")
             attempt["worker_head"] = head
+            if reported_by_worker:
+                verify_worker_pass(root, attempt, path, args)
         warnings = pass_warnings(root, attempt, attempt.get("worker_head")) if args.result == "PASS" else []
+        if args.result == "PASS" and getattr(args, "no_check_reason", None):
+            warnings.append(f"No check was run: {args.no_check_reason}")
         if warnings:
             attempt["warnings"] = warnings
             body += list_section("Review Warnings", warnings)
@@ -259,7 +287,6 @@ def report_worker_result(args):
     root = handoff.parents[2]
     if handoff != attempt_path(root, identifier, attempt):
         raise WorkflowError("Invalid worker handoff context.")
-    validate_result(args)
     with write_lock(root):
         active, _ = active_attempt(root, identifier, attempt)
         if active.get("worktree") and args.branch and args.branch != active["branch"]:
@@ -270,7 +297,15 @@ def report_worker_result(args):
             raise WorkflowError(f"Invalid monitor record for {identifier} attempt {attempt}.") from error
         if not runtime or runtime.get("phase") not in ("starting", "running"):
             raise WorkflowError(f"The monitor for {identifier} attempt {attempt} is no longer running.")
-        args.evidence = normalize_evidence(root, identifier, attempt, args.evidence)
+        checks = read_checks(handoff)
+        logs = [str(evidence_dir(root, identifier, attempt) / check["log"]) for check in checks]
+        args.evidence = list(dict.fromkeys(normalize_evidence(root, identifier, attempt, [*args.evidence, *logs])))
+        if args.result == "PASS":
+            verify_worker_pass(root, active, handoff, args)
+        args.check = [check_line(check) for check in checks] + args.check
+        if args.no_check_reason:
+            args.check.append(f"Not tested: {args.no_check_reason}")
+        validate_result(args)
         payload = {key: getattr(args, key) for key in RESULT_FIELDS}
         atomic_write(worker_result_path(handoff), json.dumps(payload) + "\n", mode=0o600)
     print(f"Submitted {args.result} for {identifier} H-{attempt}. The monitor records it after exit.")
@@ -288,7 +323,11 @@ def apply_worker_result(root, ticket, attempt, handoff, *, worker_head):
         isinstance(payload["summary"], str) and payload["summary"].strip()
     ):
         raise WorkflowError("Invalid worker verdict or summary.")
-    for key in ("reference", "blocker", "branch", "next_step"):
+    if not isinstance(payload["criterion"], list) or not all(
+        isinstance(pair, list) and len(pair) == 2 and all(isinstance(text, str) for text in pair) for pair in payload["criterion"]
+    ):
+        raise WorkflowError("Invalid worker result field criterion.")
+    for key in ("reference", "blocker", "branch", "next_step", "no_check_reason"):
         if payload[key] is not None and not (isinstance(payload[key], str) and payload[key].strip()):
             raise WorkflowError(f"Invalid worker result field {key}.")
     for key in ("check", "evidence"):
@@ -417,7 +456,7 @@ def monitor_attempt(root, args, *, assign=False):
             trace_base = resolve_commit(worktree, worker_env, "HEAD")
             _, ticket_body = load_ticket(root, args.ticket)
             latest.update(base_commit=trace_base, branch=branch, worktree=worktree.relative_to(root).as_posix(), base_ref=base_ref,
-                          allowed_files_at_launch=allowed_paths(ticket_body))
+                          allowed_files_at_launch=allowed_paths(ticket_body), acceptance_at_launch=acceptance_criteria(ticket_body))
             write_record(handoff, latest, body)
             save(state)
         recorder = start_recording(root, latest, args.argv, state, workspace=worktree)
@@ -642,6 +681,14 @@ def main():
     report = commands.add_parser("report", help="Submit the current monitored worker's result for review.")
     report.add_argument("result", choices=RESULT_STATES)
     result_options(report)
+    report.add_argument("--criterion", nargs=2, action="append", default=[], metavar=("NUMBER", "PROOF"),
+                        help="What proves this acceptance criterion. Name a passing check or an evidence file.")
+    report.add_argument("--no-check-reason", type=nonempty, help="Why nothing could be tested. The reviewer sees it as a warning.")
+
+    check = commands.add_parser("check", help="Run a command in the worker's checkout and record its output and result as evidence.")
+    check.add_argument("name", type=nonempty, help="Short name, such as 'Unit tests'. Reuse it to run the check again.")
+    check.add_argument("--before-fix", action="store_true", help="Record that a new test fails before the bug is fixed.")
+    check.add_argument("argv", nargs=argparse.REMAINDER, metavar="-- COMMAND")
 
     review = commands.add_parser("request-changes", help="Record review feedback and reopen the ticket for work.")
     review.add_argument("ticket")
@@ -717,6 +764,11 @@ def main():
             update_project(args.project)
         elif args.command == "ask":
             print(ask_worker(args.question, args.option), flush=True)
+        elif args.command == "check":
+            command, before_fix = list(args.argv), args.before_fix
+            if command[:1] == ["--before-fix"]:  # argparse leaves an option after the name in the command.
+                command, before_fix = command[1:], True
+            return run_check(args.name, command[1:] if command[:1] == ["--"] else command, before_fix=before_fix)
         elif args.command == "report":
             report_worker_result(args)
         elif args.command in ("monitor", "run"):

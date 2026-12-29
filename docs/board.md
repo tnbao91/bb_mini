@@ -33,7 +33,7 @@ Search by ID, title, kind of work, or worker. Switch between **Board** and **Lis
 Open a ticket to see:
 
 - **Next step**: what to do now, with the `bb` command to copy. Replace the words in capitals, such as `COMMIT`, before you run it.
-- **Attempts**: every handoff, newest first and open. Each shows its verdict, summary, your feedback, checks, change, evidence, and the run's model, time, context, tokens, and cost. The totals of all attempts appear when there are two or more, and include failed and blocked ones.
+- **Attempts**: every handoff, newest first and open. Each shows its verdict, summary, your feedback, the proof of each acceptance criterion, the checks bb_mini recorded with their output, change, evidence, and the run's model, time, context, tokens, and cost. The totals of all attempts appear when there are two or more, and include failed and blocked ones.
 - **Ticket**: the description, acceptance criteria, and other sections of the Markdown record.
 
 **Worker report staged · not applied** shows a submitted verdict that has yet to be recorded in the handoff. If the monitor rejected it, the details show the recorded reason and how to recover.

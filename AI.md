@@ -7,20 +7,34 @@ Your session coordinates tickets and launches workers. Each worker implements an
 ## If you are the monitored worker
 
 1. Read the files at `BB_GUIDE_PATH`, `BB_TICKET_PATH`, and `BB_HANDOFF_PATH`.
-2. Work in `BB_WORKTREE_PATH` on `BB_WORKER_BRANCH`, and run the ticket's checks.
-3. Save real test output, screenshots, or recordings in `BB_EVIDENCE_DIR`.
+2. Work in `BB_WORKTREE_PATH` on `BB_WORKER_BRANCH`.
+3. Test the change as described below. Save screenshots or recordings in `BB_EVIDENCE_DIR`.
 4. If you need a user decision, run `"$BB_CLI_PATH" ask "Question"` and wait for the printed answer. Do not guess. When the choices are clear, add 2 to 6 of them, recommended first: `--option "Label: what it means"`.
 5. Commit the verified changes, then submit your verdict before you exit:
 
 ```sh
-"$BB_CLI_PATH" report PASS --summary "Implemented validation" \
-  --check "Verification command and passing result" --reference "PR URL or commit SHA" \
-  --evidence "$BB_EVIDENCE_DIR/verification.log"
+"$BB_CLI_PATH" report PASS --summary "Implemented validation" --reference "PR URL or commit SHA" \
+  --criterion 1 "Unit tests: test_invalid_save keeps the active game" \
+  --criterion 2 "error.png shows the message" --evidence "$BB_EVIDENCE_DIR/error.png"
 ```
 
-- `PASS` requires a check, evidence (a file or HTTP(S) URL), and a reference. For a GitHub.com project, use the full pull request URL as the reference. If you cannot produce evidence, report the limitation, not `PASS`.
-- `FAIL` requires the failed check, the reason, and evidence.
+- `PASS` is refused, with the reasons, unless every check passed on the code you committed and each acceptance criterion, numbered in ticket order, names the check or evidence file that proves it. For a GitHub.com project, use the full pull request URL as the reference.
+- `FAIL` requires the reason and evidence. Report it when you cannot make a check pass; never weaken or skip a test to get `PASS`.
 - `BLOCKED` requires `--blocker`, and the next step when known.
+
+### Test the change
+
+Run every check through bb_mini, which records the command, output, and result:
+
+```sh
+"$BB_CLI_PATH" check "Unit tests" -- COMMAND
+```
+
+- Run the ticket's **Verification Plan**, the project's existing tests and linters, and new tests for what you changed, including invalid input and failures.
+- For a bug, write the test first and record that it fails: `check --before-fix "Regression test" -- COMMAND`. Then fix the bug and run it again without `--before-fix`.
+- For a visible change, use the real interface and save a screenshot.
+- After a failure or any later edit, run the check again under the same name.
+- If nothing can be tested, such as a wording change, report with `--no-check-reason "Why"` and give other evidence. The reviewer sees a warning.
 
 ## Launch a worker
 
@@ -35,7 +49,7 @@ Your session coordinates tickets and launches workers. Each worker implements an
 
    For an attempt that is already assigned, run `./.bb/bb monitor T-1 ATTEMPT -- COMMAND`.
 5. **Stay attached** until the worker exits. If structured output or monitoring cannot start, report the problem instead of starting the worker another way.
-6. **Verify the result** on the Board or in a snapshot: the verdict, its evidence, the process result, and the usage. If the worker submitted no verdict, review the evidence and use [`bb result`](docs/tickets.md#record-a-result).
+6. **Verify the result** on the Board or in a snapshot: the verdict, whether the checks and proofs really cover each criterion, the process result, and the usage. If the worker submitted no verdict, review the evidence and use [`bb result`](docs/tickets.md#record-a-result).
 7. **Report** the ticket, attempt, verdict, evidence, and any missing telemetry. Say which values are unavailable or only requested. Do not run a worker again only to recover telemetry.
 
 ### Worker commands
@@ -50,7 +64,7 @@ Add the CLI's own `--model` and `--effort` flags; bb_mini's options only record 
 
 These commands give full permission, which is not limited to the project. Use narrower permissions when the user asks for them. [Worker permissions](docs/worker-monitor.md#worker-permissions)
 
-Tell the worker to read the three `BB_*_PATH` files, work in `BB_WORKTREE_PATH`, run the checks, commit, and submit its verdict with `BB_CLI_PATH report`.
+Tell the worker to read the three `BB_*_PATH` files, work in `BB_WORKTREE_PATH`, test with `BB_CLI_PATH check`, commit, and submit its verdict with `BB_CLI_PATH report`.
 
 ### Choose the model and effort
 

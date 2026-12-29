@@ -35,7 +35,7 @@ curl -fsSL https://raw.githubusercontent.com/tnbao91/bb_mini/main/install.sh | s
 
 # 3. Run a worker
 ./.bb/bb run T-1 worker-1 -- codex exec --json --dangerously-bypass-approvals-and-sandbox \
-  'Read the guide, ticket, and handoff at BB_GUIDE_PATH, BB_TICKET_PATH, and BB_HANDOFF_PATH. Work in BB_WORKTREE_PATH, run the checks, commit verified changes, and submit the verdict with BB_CLI_PATH report.'
+  'Read the guide, ticket, and handoff at BB_GUIDE_PATH, BB_TICKET_PATH, and BB_HANDOFF_PATH. Work in BB_WORKTREE_PATH, run every check with BB_CLI_PATH check, commit, and submit the verdict with BB_CLI_PATH report.'
 
 # 4. Review the evidence, merge with Git, then record the merge
 ./.bb/bb done T-1 --merge-ref MERGE_COMMIT_SHA
@@ -47,9 +47,13 @@ The example commands for all three CLIs give the worker full permission, which i
 
 ## The Board
 
-**Open a ticket** to see the next step, the worker's checks, and its evidence.
+**Open a ticket** to see the next step and the proof of the work. A worker cannot report `PASS` until its checks passed on the final code and every acceptance criterion names its proof. [How this works](docs/worker-monitor.md#checks-and-proof)
 
-![A ticket in review with its next step, checks, and evidence](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/ticket.png)
+![A ticket in review with the proof of each acceptance criterion and the recorded checks](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/ticket.png)
+
+**Worker activity** shows what the worker did: every command and file change in order, how long each took, and what failed. Open a number for the recorded event, or **Code changes** for the diff.
+
+![The steps of a worker, with their times and links to the recorded events](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/activity.png)
 
 **Workers** shows who needs you. Answer a question or stop a worker from here.
 

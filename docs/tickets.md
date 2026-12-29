@@ -30,7 +30,7 @@ A ticket describes the work. Each attempt at it is a handoff, numbered `H-1`, `H
 - `--type`, `--domain`, and `--difficulty` group similar work in [Performance](board.md#performance). Domains are `frontend`, `backend`, `full-stack`, `infrastructure`, `data`, and `general`. Difficulties are `easy`, `medium`, and `hard`.
 - An ID is uppercase letters or digits, starting with a letter, then a hyphen and a number: `T-1`, `UI-2`.
 
-Allowed files and checks guide the worker; bb_mini does not enforce them. The Board flags changes outside the allowed files.
+The worker must prove each acceptance criterion before it can report `PASS`, so write criteria that can be tested. [How this works](worker-monitor.md#checks-and-proof) Allowed files and checks guide the worker; bb_mini does not enforce them. The Board flags changes outside the allowed files.
 
 To edit a ticket, change its Markdown, then run `./.bb/bb touch T-1` to record the time.
 

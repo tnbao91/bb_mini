@@ -709,8 +709,9 @@ class TelemetryTests(unittest.TestCase):
             "handoff = Path(os.environ['BB_HANDOFF_PATH'])\n"
             "invalid = subprocess.run([cli, 'report', 'PASS', '--summary', 'No evidence'])\n"
             "assert invalid.returncode != 0\n"
+            "subprocess.run([cli, 'check', 'Test suite', '--', 'true'], check=True)\n"
             "subprocess.run([cli, 'report', 'PASS', '--summary', 'Verified by worker', "
-            "'--check', 'Test suite passed', '--reference', 'abc123', '--evidence', 'https://example.invalid/evidence'], check=True)\n"
+            "'--criterion', '1', 'Test suite covers it', '--check', 'Tried it by hand', '--reference', 'abc123', '--evidence', 'https://example.invalid/evidence'], check=True)\n"
             "assert json.loads(handoff.read_text().splitlines()[1])['result'] is None\n"
             "print(json.dumps({'type': 'turn.completed', "
             "'usage': {'input_tokens': 8, 'cached_input_tokens': 0, 'output_tokens': 2}}))\n",
@@ -722,7 +723,8 @@ class TelemetryTests(unittest.TestCase):
         data = json.loads(handoff.read_text().splitlines()[1])
         self.assertEqual(data["result"], "PASS")
         self.assertEqual(data["result_source"], "worker")
-        self.assertEqual(data["checks"], ["Test suite passed"])
+        self.assertRegex(data["checks"][0], r"^Test suite: passed in [0-9.]+ s$")
+        self.assertEqual(data["checks"][1:], ["Tried it by hand"])
         self.assertEqual(data["reference"], "abc123")
         self.assertEqual(self.runs()["T-5"][1]["output_tokens"], 2)
         html = render_board(self.root)
