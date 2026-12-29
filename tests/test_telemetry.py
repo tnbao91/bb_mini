@@ -12,16 +12,92 @@ import tempfile
 import time
 import unittest
 from html.parser import HTMLParser
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from bb_mini.board.server import render_board, render_monitors, render_timeline, ticket_times
-from bb_mini.board.views import code_text, syntax_text, ticket_label, trace_evidence, trace_event_list
+from bb_mini.board.server import render_attempt_activity, render_board, render_monitors, render_timeline, ticket_times
+from bb_mini.board.views import code_text, markdown_html, syntax_text, trace_event_list, trace_evidence
 from bb_mini.workers.monitor import process_start_marker
-from bb_mini.store import load_attempts
+from bb_mini.store import load_attempts, ticket_label
+from bb_mini.workers.telemetry import SCHEMA, claude_usage, launch_options, normalized_usage
+from bb_mini.workers.monitor import worker_event
+from bb_mini.workers.trace import redact
+from tests.support import stub_provider_clis
 
 
 CLI = Path(__file__).resolve().parents[1] / "bb"
+setUpModule = stub_provider_clis
+
+
+class ProviderFormatTests(unittest.TestCase):
+    """Shapes recorded from codex-cli 0.180.0, Claude Code 2.1.358 and agy 1.6.5."""
+
+    def test_input_tokens_include_cache_for_every_cli(self):
+        codex = normalized_usage({"input_tokens": 33872, "cached_input_tokens": 27131, "cache_write_input_tokens": 0,
+                                  "output_tokens": 53, "reasoning_output_tokens": 0}, "codex")
+        self.assertEqual(codex, {"input_tokens": 33872, "cache_read_tokens": 27131, "cache_write_tokens": 0, "output_tokens": 53})
+        agy = normalized_usage({"input_tokens": 19268, "output_tokens": 433, "thinking_tokens": 283,
+                                "cache_read_tokens": 31363, "total_tokens": 19701}, "agy")
+        self.assertEqual(agy, {"input_tokens": 50631, "cache_read_tokens": 31363, "output_tokens": 433})
+
+    def test_claude_usage_counts_subagent_models(self):
+        model = {"inputTokens": 4, "outputTokens": 224, "cacheReadInputTokens": 34965, "cacheCreationInputTokens": 20040}
+        event = {"total_cost_usd": 0.5, "modelUsage": {"claude-haiku-5-5": model, "claude-opus-5-6": model},
+                 "usage": {"input_tokens": 4, "cache_creation_input_tokens": 20040, "cache_read_input_tokens": 34965, "output_tokens": 224}}
+        self.assertEqual(claude_usage(event), {"input_tokens": 110018, "cache_read_tokens": 69930, "cache_write_tokens": 40080,
+                                               "output_tokens": 448, "reported_cost_usd": 0.5})
+
+    def test_rate_limits_are_recognized(self):
+        for event in (
+            {"type": "assistant", "error": "rate_limit", "message": {"content": []}},
+            {"type": "result", "subtype": "success", "is_error": True, "api_error_status": 429, "result": "Limit"},
+            {"type": "turn.failed", "error": {"message": "You've hit your usage limit. Try again later."}},
+            {"type": "turn.failed", "error": {"message": "You\u2019ve hit your usage limit. Upgrade to Pro"}},
+            {"type": "error", "message": "Your workspace is out of credits. Add credits to continue."},
+            {"type": "error", "message": "You\u2019re out of credits."},
+            {"type": "error", "message": "Quota exceeded. Check your plan and billing details."},
+            {"type": "error", "message": "exceeded retry limit, last status: 429 Too Many Requests"},
+            *({"event": "result", "result": {"conversation_id": "", "status": "ERROR", "error": message}} for message in (
+                "RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).", "Individual quota reached",
+                "agent executor error: generating and executing: Error 429, Message: Resource has been exhausted")),
+        ):
+            with self.subTest(event=event):
+                self.assertEqual(worker_event(event, False), "rate_limited")
+        for event in (
+            {"type": "result", "subtype": "success", "is_error": True, "api_error_status": 404},
+            {"type": "error", "message": "exceeded retry limit, last status: 503 Service Unavailable"},
+            {"event": "result", "result": {"conversation_id": "", "status": "ERROR", "error": "invalid model selection (request 4290)"}},
+            {"type": "turn.failed", "error": {"message": "The 'x' model is not supported when using Codex with a ChatGPT account."}},
+        ):
+            with self.subTest(event=event):
+                self.assertIsNone(worker_event(event, False))
+
+    def test_launch_flags_pin_model_and_effort(self):
+        both = {"model": True, "effort": True}
+        for cli, options, expected in (
+            ("codex", ["--model", "gpt-6-luna", "--effort", "low"], ("gpt-6-luna", "low", both)),
+            ("codex", ["-c", 'model="gpt-6-luna"', "-c", "model_reasoning_effort=high"], ("gpt-6-luna", "high", both)),
+            ("claude", ["--model=haiku", "--effort", "bogus"], ("haiku", None, {"model": True, "effort": False})),
+            ("agy", ["--model", "gemini-4-neon-low"], ("gemini-4-neon", "low", both)),
+            ("agy", ["--model", "gemini-4-neon", "--effort", "low"], ("gemini-4-neon", "low", both)),
+        ):
+            with self.subTest(cli=cli, options=options):
+                self.assertEqual(launch_options([cli, *options], cli, {}), expected)
+
+    def test_common_secret_formats_are_redacted(self):
+        for value in ("Authorization: Bearer SECRET.def-123", "curl -H 'Authorization: Basic SECRETdXNlcg=='",
+                      '{"token": "SECRET"}', '{\\"password\\":\\"SECRET\\"}', "AWS_SECRET_ACCESS_KEY=SECRET", "accessToken: 'SECRET x'",
+                      "mysql --password SECRET db", "postgres://user:SECRET@host/db", "github_pat_SECRET0123456789",
+                      "key AKIASECRETSECRET1234", "-----BEGIN RSA PRIVATE KEY-----\nSECRET\n-----END RSA PRIVATE KEY-----"):
+            with self.subTest(value=value):
+                self.assertNotIn("SECRET", redact(value).replace("AWS_SECRET_ACCESS_KEY", ""))
+                self.assertIn("[redacted]", redact(value))
+        nested = redact({"client_secret": "x", "dbPassword": "x", "accessToken": "x", "input_tokens": 5, "apiKeySource": "none"})
+        self.assertEqual(nested, {"client_secret": "[redacted]", "dbPassword": "[redacted]", "accessToken": "[redacted]",
+                                  "input_tokens": 5, "apiKeySource": "none"})
+        for value in ("input_tokens: 5", "if token == other", "git commit -m 'Rotate token handling'", "https://example.com/a:b"):
+            self.assertEqual(redact(value), value)
 
 
 class SyntaxRenderingTests(unittest.TestCase):
@@ -46,12 +122,20 @@ class SyntaxRenderingTests(unittest.TestCase):
         self.assertIn("class='language-bash'", rendered_event)
         self.assertNotIn('<unsafe>', rendered_event)
 
+    def test_ticket_markdown_is_rendered_and_escaped(self):
+        html = markdown_html("## Goal\n\nUse `a<b>` and [docs](https://example.com/?a=1&b=2)\nnext **line**\n\n- [ ] one <i>\n- [x] two\n\n"
+                             "1. first\n\n[bad](javascript:alert(1)) <script>\n\n```python\nprint('<x>')\n")
+        for expected in ("<h4>Goal</h4>", "<code>a&lt;b&gt;</code>", "<a href='https://example.com/?a=1&amp;b=2' rel='noreferrer'>docs</a><br>",
+                         "<ul><li>☐ one &lt;i&gt;</li><li>☑ two</li></ul>", "<ol><li>first</li></ol>", "class='language-python'>print(&#x27;&lt;x&gt;"):
+            self.assertIn(expected, html)
+        self.assertNotIn("href='javascript", html)
+        self.assertNotIn("<script>", html)
+
     def test_trace_viewer_keeps_full_payload_and_exposes_type_filters(self):
         event = {"received_at": 1, "event": {"type": "tool.completed", "item": {
             "type": "command_execution", "command": "printf '<unsafe>'"}}}
         trace = {"events": [event], "status": {"terminal_seen": True}, "git": None}
         rendered = trace_evidence(trace, limit=40, full_url="/worker-events?run=4")
-        self.assertIn("data-open-trace", rendered)
         self.assertIn("data-event-kind", rendered)
         self.assertIn("data-event-type='tool.completed'", rendered)
         self.assertIn("Open full activity log", rendered)
@@ -149,7 +233,7 @@ class TelemetryTests(unittest.TestCase):
     def assign(self, ticket):
         self.run_cli("new", ticket, "--title", ticket, "--description", "Example",
                      "--acceptance", "Checks pass", "--type", "Bug", "--difficulty", "Easy")
-        self.run_cli("start", ticket, "--worker", "worker", "--effort", "medium")
+        self.run_cli("assign", ticket, "worker", "--effort", "medium")
 
     def test_ticket_creation_accepts_new_difficulty_and_board_reads_old_values(self):
         self.run_cli("new", "T-1", "--title", "Example", "--description", "Test",
@@ -159,7 +243,7 @@ class TelemetryTests(unittest.TestCase):
         self.assertEqual(json.loads(record.splitlines()[1])["difficulty"], "medium")
         path.write_text(record.replace('"difficulty": "medium"', '"difficulty": "normal"'), encoding="utf-8")
         board = render_board(self.root)
-        self.assertIn("<span class='badge'>medium</span>", board)
+        self.assertIn("<dt>Kind</dt><dd>medium</dd>", board)
         self.assertEqual(json.loads(path.read_text().splitlines()[1])["difficulty"], "normal")
         result = subprocess.run(self.command("new", "T-2", "--title", "Example", "--description", "Test",
                                 "--acceptance", "Pass", "--difficulty", "small"), capture_output=True, text=True)
@@ -177,9 +261,9 @@ class TelemetryTests(unittest.TestCase):
         self.assertIn("updated_at", record)
         self.assertIn("## Edited Description", path.read_text(encoding="utf-8"))
         board = render_board(self.root)
-        self.assertIn("Last recorded update:", board)
-        self.assertIn("Completed: Not recorded", board)
-        self.assertIn("data-updated=", board)
+        self.assertRegex(board, r"<dt>Updated</dt><dd><time class='ticket-time' datetime='20")
+        self.assertNotIn("<dt>Completed</dt>", board)
+        self.assertIn("<h4>Edited Description</h4>", board)
 
     def test_live_board_keeps_all_trace_events_without_a_telemetry_run(self):
         self.assign("T-1")
@@ -189,7 +273,13 @@ class TelemetryTests(unittest.TestCase):
                    "event": {"type": "sample", "number": index}} for index in range(41)]
         (directory / "events.jsonl").write_text("".join(json.dumps(event) + "\n" for event in events))
         (directory / "status.json").write_text(json.dumps({"terminal_seen": True}))
-        html = render_board(self.root, live=True)
+        board = render_board(self.root, live=True)
+        self.assertIn("data-fragment='/worker-activity?ticket=T-1&amp;attempt=1'", board)
+        self.assertNotIn("offline-event-0", board)
+        self.assertIsNone(render_attempt_activity(self.root, "T-1", 2))
+        self.assertNotIn("offline-event-0", render_board(self.root, activity=False))
+        self.assertIn("data-detail='T-1-1-offline-event-40'", render_board(self.root))
+        html = render_attempt_activity(self.root, "T-1", 1)
         self.assertIn("data-detail='T-1-1-offline-event-0'", html)
         self.assertIn("data-detail='T-1-1-offline-event-40'", html)
         self.assertNotIn("Showing latest 40 of 41 captured events", html)
@@ -243,8 +333,8 @@ class TelemetryTests(unittest.TestCase):
             self.run_cli("monitor", "T-2", "1", "--", claude)
             _, stderr = first.communicate(timeout=10)
             self.assertEqual(first.returncode, 0, stderr)
-        self.run_cli("finish", "T-1", "--attempt", "1", "--result", "FAIL", "--summary", "Check failed", "--evidence", "https://example.invalid/evidence")
-        self.run_cli("finish", "T-2", "--attempt", "1", "--result", "PASS", "--summary", "Verified",
+        self.run_cli("result", "T-1", "1", "FAIL", "--summary", "Check failed", "--evidence", "https://example.invalid/evidence")
+        self.run_cli("result", "T-2", "1", "PASS", "--summary", "Verified",
                      "--check", "Test passed", "--reference", "commit", "--evidence", "https://example.invalid/evidence")
         self.run_cli("done", "T-2", "--merge-ref", "HEAD")
         rows = self.runs()
@@ -262,11 +352,15 @@ class TelemetryTests(unittest.TestCase):
         })
         html = render_board(self.root, live=True)
         timeline = render_timeline(self.root, codex_run["id"], 1)
-        for expected in ("Compare worker performance", "bug / easy", "npm test · exit 1", "update workflow.py",
-                         "example-model (requested)", "1 fail", "1/1 (100%)", "CLI cost per merged ticket"):
+        for expected in ("example-model (launch flag)", "medium (requested)", ">FAIL</span>", "<dd>$0.012</dd>"):
             self.assertIn(expected, html)
-        self.assertIn("Open full activity log", html)
-        self.assertEqual(html.count("<summary>Worker activity</summary>"), 2)
+        self.assertNotIn("npm test", html)
+        activity = "".join(render_attempt_activity(self.root, ticket, 1) for ticket in ("T-1", "T-2"))
+        for expected in ("npm test · exit 1", "update workflow.py"):
+            self.assertIn(expected, activity)
+        self.assertIn("Open full activity log", activity)
+        self.assertEqual(activity.count("<summary>Raw events</summary>"), 2)
+        self.assertEqual(html.count("data-fragment='"), 2)
         self.assertNotIn("<summary>Worker timeline</summary>", html)
         self.assertNotIn("<summary>Detailed worker trace</summary>", html)
         self.assertIn("<h1>Worker activity</h1>", timeline)
@@ -274,7 +368,7 @@ class TelemetryTests(unittest.TestCase):
         self.assertIn("npm test · exit 1", timeline)
         self.assertIn("npm test --verbose", timeline)
         self.assertIn("[redacted]", timeline)
-        self.assertNotIn("SECRET_", html + timeline)
+        self.assertNotIn("SECRET_", html + activity + timeline)
 
     def test_antigravity_uses_latest_cumulative_result_and_marks_blocked(self):
         self.assign("T-3")
@@ -289,15 +383,15 @@ class TelemetryTests(unittest.TestCase):
                                           "usage": {"input_tokens": 150, "cache_read_tokens": 50, "output_tokens": 3}}},
         ])
         self.run_cli("monitor", "T-3", "1", "--", worker)
-        self.run_cli("finish", "T-3", "--attempt", "1", "--result", "BLOCKED", "--summary", "Quota",
+        self.run_cli("result", "T-3", "1", "BLOCKED", "--summary", "Quota",
                      "--blocker", "Rate limited")
         run, usage = self.runs()["T-3"]
         self.assertEqual(run["usage_partial"], 1)
         self.assertEqual(run["phase"], "rate_limited")
-        self.assertEqual(usage["input_tokens"], 150)
+        self.assertEqual(usage["input_tokens"], 200)
         self.assertEqual(usage["cache_read_tokens"], 50)
         html = render_board(self.root)
-        self.assertIn("1 blocked", html)
+        self.assertIn(">BLOCKED</span>", html)
         self.assertIn("git status", html)
         self.assertIn("partial", html)
 
@@ -365,7 +459,7 @@ class TelemetryTests(unittest.TestCase):
         self.assertTrue(json.loads((trace / "status.json").read_text())["truncated"])
         board = render_board(self.root)
         self.assertIn("Trace was truncated", board)
-        self.assertIn("terminal event was not observed", board)
+        self.assertIn("did not report a normal end", board)
 
     def test_recovered_events_are_deduplicated_when_the_prefix_matches(self):
         first, second = {"type": "first"}, {"type": "second"}
@@ -422,8 +516,8 @@ class TelemetryTests(unittest.TestCase):
                 runtime_path.write_text(json.dumps(runtime))
                 self.run_cli("recover-trace", "T-8", "1")
                 monitors = render_monitors(self.root, {"T-8": load_attempts(self.root, "T-8")}, "test-token")
-                self.assertIn("Monitor offline · Worker status unknown", monitors)
-                self.assertIn("Recover available trace", monitors)
+                self.assertIn("Its status is unknown", monitors)
+                self.assertIn("Recover output", monitors)
                 recovery = json.loads((self.root / ".telemetry/traces/T-8/H-1/recovery.json").read_text())
                 self.assertEqual(recovery["worker_status"], "unknown")
                 self.assertEqual(recovery["unparsed_lines"], 1)
@@ -446,7 +540,7 @@ class TelemetryTests(unittest.TestCase):
                         time.sleep(0.05)
                     self.assertTrue(follow_file.exists())
                     monitors = render_monitors(self.root, {"T-8": load_attempts(self.root, "T-8")}, "test-token")
-                    self.assertIn("Recovery monitor active · Worker status unknown", monitors)
+                    self.assertIn("A recovery monitor is following its output", monitors)
                     second.touch()
                     deadline = time.monotonic() + 8
                     while time.monotonic() < deadline:
@@ -486,9 +580,14 @@ class TelemetryTests(unittest.TestCase):
             }).encode())
             with urlopen(request, timeout=5) as response:
                 self.assertEqual(response.status, 202)
+            activity = urlopen(url + "/worker-activity?ticket=T-9&attempt=1", timeout=5).read().decode()
+            self.assertIn("saved-event", activity)
+            self.assertIn("Recovered stdout", activity)
+            for query, status in (("ticket=T-9&attempt=2", 404), ("ticket=../T-9&attempt=1", 400), ("ticket=T-9", 400)):
+                with self.assertRaises(HTTPError) as error:
+                    urlopen(f"{url}/worker-activity?{query}", timeout=5)
+                self.assertEqual(error.exception.code, status)
             board = urlopen(url, timeout=5).read().decode()
-            self.assertIn("saved-event", board)
-            self.assertIn("Recovered stdout", board)
             self.assertIn("Worker report staged · not applied", board)
             self.assertIn("Staged result", board)
 
@@ -546,6 +645,33 @@ class TelemetryTests(unittest.TestCase):
                         except ProcessLookupError:
                             pass
 
+    def test_antigravity_quota_error_on_stderr_is_reported(self):
+        self.assign("T-1")
+        error = {"short_error": "RESOURCE_EXHAUSTED (code 429): ...", "status": "RESOURCE_EXHAUSTED", "error_code": 429,
+                 "code_kind": "http", "retryable": True, "error_id": "fixture-9"}
+        worker = self.root / "agy"
+        worker.write_text(f"#!/bin/sh\necho 'AGY_ERROR: {json.dumps(error)}' >&2\nexit 3\n")
+        worker.chmod(0o755)
+        result = subprocess.run(self.command("monitor", "T-1", "1", "--", worker, "-p", "fixture"),
+                                text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 3, result.stderr)
+        runtime = json.loads((self.root / "handoffs/T-1/H-1.runtime.json").read_text())
+        self.assertEqual((runtime["phase"], runtime["exit_code"]), ("rate_limited", 3))
+
+    def test_older_telemetry_database_gains_new_columns(self):
+        self.assign("T-1")
+        path = self.root / ".telemetry/workers.sqlite3"
+        path.parent.mkdir()
+        old = "".join(line for line in SCHEMA.splitlines(keepends=True) if "_pinned" not in line and "audit" not in line)
+        with sqlite3.connect(path) as connection:
+            connection.executescript(old)
+            connection.execute("INSERT INTO runs(ticket_id,attempt,started,phase) VALUES('T-9',1,1,'exited')")
+        render_board(self.root)
+        self.run_cli("monitor", "T-1", "1", "--", self.fixture_cli("codex", []), "--model", "example-model")
+        with sqlite3.connect(path) as connection:
+            rows = connection.execute("SELECT ticket_id, model_pinned, effort_pinned FROM runs ORDER BY id").fetchall()
+        self.assertEqual(rows, [("T-9", 0, 0), ("T-1", 1, 0)])
+
     def test_run_assigns_monitors_and_tracks_retry_without_manual_attempt_number(self):
         self.run_cli("new", "T-4", "--title", "Test", "--description", "Example",
                      "--acceptance", "Check passes")
@@ -564,7 +690,7 @@ class TelemetryTests(unittest.TestCase):
         self.assertEqual(duplicate.returncode, 1)
         self.assertFalse((handoffs / "H-2.md").exists())
 
-        self.run_cli("finish", "T-4", "--attempt", "1", "--result", "FAIL", "--summary", "Retry", "--evidence", "https://example.invalid/evidence")
+        self.run_cli("result", "T-4", "1", "FAIL", "--summary", "Retry", "--evidence", "https://example.invalid/evidence")
         self.run_cli("run", "--effort", "high", "T-4", "worker", "--", worker)
         self.assertTrue((handoffs / "H-2.runtime.json").is_file())
         with sqlite3.connect(self.root / ".telemetry/workers.sqlite3") as connection:

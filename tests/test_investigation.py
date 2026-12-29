@@ -70,6 +70,17 @@ class InvestigationTests(unittest.TestCase):
         self.assertEqual((elapsed, covered), (55, 0))
         self.assertEqual(flags, [("No finish event after 55.0s · Command", (0,))])
 
+    def test_antigravity_pairs_steps_by_index_and_reads_exit_codes(self):
+        def step(state, **extra):
+            info = {"name": "run_command", "parameters": {"CommandLine": "ls missing"}, **extra}
+            return {"event": "step_update", "step_update": {"step_index": 4, "state": state, "step_type": "tool",
+                                                            "tool_name": "run_command", "tool_info": info}}
+        events = [step("ACTIVE"), step("DONE", output="Command exited with code 1.\n\nCommand output:\nls: missing")]
+        trace = {"events": [{"received_at": at, "event": event} for at, event in enumerate(events, 1)]}
+        activity, = analyze_trace(trace, {"started": 0, "finished": 3})[0]
+        self.assertEqual((activity.start, activity.end, activity.outcome), (0, 1, "exit 1"))
+        self.assertIn("ls: missing", activity.failure)
+
     def test_claude_and_antigravity_keep_session_usage_and_missing_timing_separate(self):
         entries = [
             {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "a", "name": "Bash",

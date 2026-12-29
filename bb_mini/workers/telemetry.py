@@ -9,11 +9,12 @@ import sqlite3
 import sys
 from time import time
 
+from bb_mini.prices import TOKEN_KEYS, Prices, amount, mapping
 from bb_mini.store import atomic_write, write_lock
-from bb_mini.workers.trace import Trace
+from bb_mini.workers.trace import Trace, read_trace
 
 PROVIDERS = {"codex": "OpenAI", "claude": "Anthropic", "agy": "Google"}
-TOKEN_KEYS = ("input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens")
+EVENT_LIMIT = 40
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
     id INTEGER PRIMARY KEY,
@@ -31,6 +32,9 @@ CREATE TABLE IF NOT EXISTS runs (
     effort_reported INTEGER NOT NULL DEFAULT 0,
     usage TEXT NOT NULL DEFAULT '{}',
     usage_partial INTEGER NOT NULL DEFAULT 0,
+    model_pinned INTEGER NOT NULL DEFAULT 0,
+    effort_pinned INTEGER NOT NULL DEFAULT 0,
+    audit TEXT NOT NULL DEFAULT '{}',
     UNIQUE (ticket_id, attempt)
 );
 CREATE TABLE IF NOT EXISTS events (
@@ -52,15 +56,14 @@ SAFE_SUBCOMMANDS = {
     "make": {"test", "check", "lint", "build"},
     "uv": {"run", "sync"},
 }
+CLAUDE_EFFORTS = {"low", "medium", "high", "xhigh", "max"}
+AGY_EFFORT = re.compile(r"(.+)-(none|minimal|low|medium|high|xhigh|max)")
+AGY_EXIT = re.compile(r"Command exited with code (\d{1,5})\.")
 IDENTIFIER = re.compile(r"[\w+.:@/-]{1,120}")
 
 
 def database_path(root):
     return root / ".telemetry" / "workers.sqlite3"
-
-
-def mapping(value):
-    return value if isinstance(value, dict) else {}
 
 
 def identifier(value):
@@ -69,10 +72,6 @@ def identifier(value):
 
 def count(value):
     return value if type(value) is int and 0 <= value < 2**63 else None
-
-
-def amount(value):
-    return value if type(value) in (float, int) and 0 <= value < 1e12 else None
 
 
 def command_label(command):
@@ -113,61 +112,63 @@ def codex_turn_ended(kind, phase):
     return kind in ("turn.completed", "turn.failed") and phase != "done"
 
 
+def split_model(cli, model):
+    """Antigravity slugs carry the effort level, as in gemini-4-neon-low."""
+    match = AGY_EFFORT.fullmatch(model) if cli == "agy" and model else None
+    return match.groups() if match else (model, None)
+
+
+def agy_exit_code(tool_info):
+    """Antigravity marks a failed command DONE and reports its status only in the output text."""
+    output = tool_info.get("output")
+    match = AGY_EXIT.match(output) if isinstance(output, str) else None
+    return int(match[1]) if match else None
+
+
 def normalized_usage(raw, cli):
-    cache_read_key = {
-        "codex": "cached_input_tokens", "claude": "cache_read_input_tokens", "agy": "cache_read_tokens",
+    """Return counters where input_tokens includes cache reads and writes for every CLI."""
+    keys = {
+        "codex": ("cached_input_tokens", "cache_write_input_tokens"),
+        "claude": ("cache_read_input_tokens", "cache_creation_input_tokens"),
+        "agy": ("cache_read_tokens", None),
     }[cli]
     input_tokens = count(raw.get("input_tokens"))
-    cache_read = count(raw.get(cache_read_key))
-    cache_write = count(raw.get("cache_creation_input_tokens")) if cli == "claude" else None
-    if cli == "claude":
-        input_tokens = sum((input_tokens, cache_read, cache_write)) if None not in (
-            input_tokens, cache_read, cache_write
-        ) else None
-    elif input_tokens is not None and cache_read is not None and cache_read > input_tokens:
-        input_tokens = None
+    cache_read, cache_write = (count(raw.get(key)) if key else None for key in keys)
+    if cli == "codex":
+        # Codex already counts cached tokens in its input total.
+        if input_tokens is not None and (cache_read or 0) + (cache_write or 0) > input_tokens:
+            input_tokens = None
+    else:
+        # Claude Code and Antigravity report uncached input separately.
+        parts = (input_tokens, cache_read) if cli == "agy" else (input_tokens, cache_read, cache_write)
+        input_tokens = sum(parts) if None not in parts else None
     output_tokens = count(raw.get("output_tokens"))
     return {key: value for key, value in zip(
         TOKEN_KEYS, (input_tokens, cache_read, cache_write, output_tokens)
     ) if value is not None}
 
 
-def load_prices(root, cli):
-    try:
-        config = json.loads((root / "telemetry-prices.json").read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return {}
-    except (OSError, ValueError):
-        print("Worker telemetry: could not read telemetry-prices.json", file=sys.stderr)
-        return {}
-    return mapping(mapping(config).get(cli))
-
-
-def estimate_cost(usage, price):
-    if "input_tokens" not in usage or "output_tokens" not in usage:
-        return {}
-    rates = [amount(price.get(key)) for key in TOKEN_KEYS]
-    basis = price.get("basis")
-    if None in rates or not isinstance(basis, str) or not basis.strip():
-        return {}
-    _, read_rate, write_rate, _ = rates
-    read = usage.get("cache_read_tokens")
-    write = usage.get("cache_write_tokens")
-    if (read is None and read_rate != rates[0]) or (write is None and write_rate != rates[0]):
-        return {}
-    read, write = read or 0, write or 0
-    ordinary = usage["input_tokens"] - read - write
-    if ordinary < 0:
-        return {}
-    cost = sum(tokens * rate for tokens, rate in zip((ordinary, read, write, usage["output_tokens"]), rates))
-    return {"estimated_cost_usd": round(cost / 1_000_000, 9), "estimate_basis": basis.strip()[:240]}
+def claude_usage(event):
+    """Prefer per-model totals: `usage` leaves out subagents that total_cost_usd includes."""
+    models = [mapping(value) for value in mapping(event.get("modelUsage")).values()]
+    names = {"input_tokens": "inputTokens", "cache_read_input_tokens": "cacheReadInputTokens",
+             "cache_creation_input_tokens": "cacheCreationInputTokens", "output_tokens": "outputTokens"}
+    raw = mapping(event.get("usage"))
+    if models and all(count(model.get(name)) is not None for model in models for name in names.values()):
+        raw = {key: sum(model[name] for model in models) for key, name in names.items()}
+    usage = normalized_usage(raw, "claude")
+    cost = amount(event.get("total_cost_usd"))
+    if cost is not None:
+        usage["reported_cost_usd"] = cost
+    return usage
 
 
 def launch_options(argv, cli, handoff):
+    """Return the requested model and effort, and whether launch flags pinned each one."""
     model, effort = handoff.get("model"), handoff.get("effort")
+    pinned = {"model": False, "effort": False}
     if cli is None:
-        return model, effort
-    # Only explicit CLI options are hints; they do not prove what the provider ran.
+        return model, effort, pinned
     args = iter(argv[1:])
     for arg in args:
         if arg == "--":
@@ -175,23 +176,70 @@ def launch_options(argv, cli, handoff):
         option, sep, value = arg.partition("=")
         if option in ("--model", "-m", "--effort") or (cli == "codex" and option in ("-c", "--config")):
             setting = value if sep else next(args, "")
-            if option in ("--model", "-m"):
-                model = identifier(setting) or model
-            elif option == "--effort":
-                effort = identifier(setting) or effort
-            elif setting.startswith("model_reasoning_effort="):
-                effort = identifier(setting.split("=", 1)[1].strip("'\"")) or effort
-    return model, effort
+            name = "effort" if option == "--effort" else "model"
+            if option in ("-c", "--config"):
+                key, _, setting = setting.partition("=")
+                name = {"model": "model", "model_reasoning_effort": "effort"}.get(key.strip())
+                setting = setting.strip().strip("'\"")
+            setting = identifier(setting)
+            if name is None or setting is None:
+                continue
+            if cli == "claude" and name == "effort" and setting not in CLAUDE_EFFORTS:
+                continue  # Claude Code warns and falls back to its default effort.
+            pinned[name] = True
+            if name == "model":
+                model = setting
+            else:
+                effort = setting
+    model, slug_effort = split_model(cli, model)
+    if slug_effort:
+        effort = slug_effort
+        pinned["effort"] = pinned["effort"] or pinned["model"]
+    return model, effort, pinned
+
+
+def add_missing_columns(connection):
+    columns = {column[1] for column in connection.execute("PRAGMA table_info(runs)")}
+    for name, kind in (("model_pinned", "INTEGER NOT NULL DEFAULT 0"), ("effort_pinned", "INTEGER NOT NULL DEFAULT 0"),
+                       ("audit", "TEXT NOT NULL DEFAULT '{}'")):
+        if name not in columns:
+            connection.execute(f"ALTER TABLE runs ADD COLUMN {name} {kind}")
+
+
+def single(values, mixed):
+    return next(iter(values)) if len(values) == 1 else (mixed if values else None)
+
+
+def record_audit(root, run, audit, summary):
+    """Correct a run with what its CLI session log proves, and keep the figures Performance compares."""
+    model, effort = single(audit["models"], "Mixed models"), single(audit["efforts"], "Mixed efforts")
+    usage, counted = dict(run["usage"]), audit["usage"]
+    if counted["matches"] and counted["subagent_requests"] and not counted["subagents_in_reported"]:
+        usage.update({key: value for key, value in counted["total"].items() if key in TOKEN_KEYS})
+    if "reported_cost_usd" not in usage:
+        for key in ("estimated_cost_usd", "estimate_basis"):
+            usage.pop(key, None)
+        if len(audit["models"]) < 2:
+            config = {**run, "model": model or run["model"], "effort": effort or run["effort"]}
+            usage.update(Prices(root).estimate(config, usage, audit["requests"] if counted["matches"] else None))
+    path = database_path(root)
+    with write_lock(path.parent), closing(sqlite3.connect(path, timeout=2)) as connection, connection:
+        add_missing_columns(connection)
+        connection.execute(
+            """UPDATE runs SET model = COALESCE(?, model), model_reported = model_reported OR ?, effort = COALESCE(?, effort),
+               effort_reported = effort_reported OR ?, usage = ?, audit = ? WHERE id = ?""",
+            (model, model is not None, effort, effort is not None, json.dumps(usage), json.dumps(summary), run["id"]))
 
 
 class Recorder:
-    def __init__(self, connection, run_id, cli, directory, requested_model, prices, workspace):
+    def __init__(self, connection, run_id, cli, directory, requested_model, prices, workspace, started):
         self.connection = connection
         self.run_id = run_id
         self.cli = cli
         self.directory = directory
         self.requested_model = requested_model
         self.prices = prices
+        self.started = started
         self.workspace = workspace
         self.models = set()
         self.efforts = set()
@@ -213,20 +261,23 @@ class Recorder:
             atomic_write(path.parent / ".gitignore", "*\n")
         executable = Path(argv[0]).name
         cli = executable if executable in PROVIDERS else None
-        model, effort = launch_options(argv, cli, handoff)
+        model, effort, pinned = launch_options(argv, cli, handoff)
         connection = sqlite3.connect(path, timeout=2)
         try:
             with write_lock(path.parent), connection:
                 connection.execute("PRAGMA journal_mode=WAL")
                 connection.execute("PRAGMA foreign_keys=ON")
                 connection.executescript(SCHEMA)
+                add_missing_columns(connection)
                 row = connection.execute(
-                    """INSERT INTO runs (ticket_id, attempt, started, phase, cli, provider, model, effort)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    """INSERT INTO runs (ticket_id, attempt, started, phase, cli, provider, model, effort,
+                                         model_pinned, effort_pinned)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (handoff["ticket_id"], handoff["attempt"], state["started_at"], state["phase"], cli,
-                     PROVIDERS.get(cli) or handoff.get("provider"), model, effort),
+                     PROVIDERS.get(cli) or handoff.get("provider"), model, effort,
+                     pinned["model"], pinned["effort"]),
                 )
-            return cls(connection, row.lastrowid, cli, path.parent, model, load_prices(root, cli), workspace)
+            return cls(connection, row.lastrowid, cli, path.parent, model, Prices(root), workspace, state["started_at"])
         except BaseException:
             connection.close()
             raise
@@ -237,7 +288,8 @@ class Recorder:
 
     def configuration(self, metadata):
         model = identifier(metadata.get("model"))
-        effort = identifier(metadata.get("reasoning_effort") or metadata.get("effort"))
+        model, slug_effort = split_model(self.cli, model)
+        effort = identifier(metadata.get("reasoning_effort") or metadata.get("effort")) or slug_effort
         if model:
             self.models.add(model)
         if effort:
@@ -295,7 +347,7 @@ class Recorder:
                             action = identifier(change.get("kind")) or "change"
                             status = identifier(item.get("status")) or "status unknown"
                             self.log("File change", f"{action} {path} · {status}")
-            elif item_type in ("mcp_tool_call", "dynamic_tool_call", "web_search"):
+            elif item_type in ("mcp_tool_call", "dynamic_tool_call", "collab_tool_call", "web_search"):
                 tool = identifier(item.get("tool")) or item_type
                 status = identifier(item.get("status"))
                 self.log("Tool started" if kind == "item.started" else "Tool finished",
@@ -309,10 +361,7 @@ class Recorder:
             models = mapping(event.get("modelUsage"))
             if models:
                 self.models = {name for name in models if identifier(name)}
-            self.usage = normalized_usage(mapping(event.get("usage")), "claude")
-            cost = amount(event.get("total_cost_usd"))
-            if cost is not None:
-                self.usage["reported_cost_usd"] = cost
+            self.usage = claude_usage(event)
             self.partial = event.get("is_error") is not False
             self.log("Model session finished", "Error reported" if self.partial else "Result reported")
         elif kind in ("assistant", "user"):
@@ -358,6 +407,9 @@ class Recorder:
                 duration = amount(step.get("duration_seconds"))
                 if duration is not None:
                     detail += f" · {duration:.2f}s"
+                exit_code = agy_exit_code(tool_info)
+                if exit_code is not None:
+                    detail += f" · exit {exit_code}"
                 if tool_info.get("error"):
                     detail += " · error reported"
                 self.log("Tool finished", detail)
@@ -378,7 +430,8 @@ class Recorder:
         effort = next(iter(self.efforts)) if len(self.efforts) == 1 else ("Mixed efforts" if self.efforts else None)
         usage = dict(self.usage)
         if "reported_cost_usd" not in usage and len(self.models) < 2:
-            estimate = estimate_cost(usage, mapping(self.prices.get(model or self.requested_model)))
+            estimate = self.prices.estimate(
+                {"cli": self.cli, "model": model or self.requested_model, "effort": effort, "started": self.started}, usage)
             if estimate and model is None:
                 estimate["estimate_basis"] += " · requested model"
             usage.update(estimate)
@@ -426,3 +479,33 @@ def flush_recording(recorder, state):
 
 def read_connection(root):
     return closing(sqlite3.connect(f"{database_path(root).as_uri()}?mode=ro", uri=True, timeout=1))
+
+
+def load_telemetry(root, attempts, *, activity=False):
+    """Read run records; monitor events and traces are loaded only on request."""
+    if not database_path(root).exists():
+        return {}
+    runs, prices = {}, Prices(root)
+    with read_connection(root) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("BEGIN")
+        for ticket_id, handoffs in attempts.items():
+            for handoff, _ in handoffs:
+                key = (ticket_id, handoff["attempt"])
+                row = conn.execute("SELECT * FROM runs WHERE ticket_id = ? AND attempt = ?", key).fetchone()
+                if row is None:
+                    continue
+                run = dict(row)
+                run["usage"] = json.loads(run["usage"])
+                run["audit"] = mapping(json.loads(run.get("audit") or "{}"))
+                if run["finished"] is not None and not {"reported_cost_usd", "estimated_cost_usd"} & run["usage"].keys():
+                    run["usage"].update(prices.estimate(run, run["usage"]))
+                if activity:
+                    run["events"] = conn.execute(
+                        """SELECT at, kind, detail FROM events WHERE run_id = ?
+                           ORDER BY sequence DESC LIMIT ?""",
+                        (run["id"], EVENT_LIMIT + 1),
+                    ).fetchall()
+                    run["trace"] = read_trace(root, ticket_id, handoff["attempt"])
+                runs[key] = run
+    return runs

@@ -8,7 +8,8 @@ case "${1-}" in
         shift
         ;;
     -h|--help)
-        printf '%s\n' 'Usage: install.sh [--update] [PROJECT]' 'Install or update bb_mini in an existing project.'
+        printf '%s\n' 'Usage: install.sh [--update] [PROJECT]' 'Install or update bb_mini in an existing project.' \
+            'Set BB_MINI_VERSION, such as 1.0.0, to install that verified release instead of the main branch.'
         exit 0
         ;;
 esac
@@ -45,9 +46,35 @@ trap 'rm -rf "$staging"' 0
 trap 'exit 1' HUP INT TERM
 archive="$staging/source.tar.gz"
 
-curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
-    --connect-timeout 10 --max-time 60 \
-    --output "$archive" https://codeload.github.com/tnbao91/bb_mini/tar.gz/refs/heads/main
+download() {
+    curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
+        --connect-timeout 10 --max-time 60 --output "$1" "$2"
+}
+
+version="${BB_MINI_VERSION-}"
+if [ -n "$version" ]; then
+    case "$version" in
+        *[!0-9.]*|.*|*.|*..*)
+            printf 'Use a release number such as 1.0.0 in BB_MINI_VERSION: %s\n' "$version" >&2
+            exit 2
+            ;;
+    esac
+    release="https://github.com/tnbao91/bb_mini/releases/download/v$version/bb_mini-$version.tar.gz"
+    download "$archive" "$release"
+    download "$archive.sha256" "$release.sha256"
+    python3 -B - "$archive" <<'PY'
+import hashlib
+from pathlib import Path
+import sys
+
+archive = Path(sys.argv[1])
+expected = Path(f"{archive}.sha256").read_text(encoding="ascii").split()[:1]
+if expected != [hashlib.sha256(archive.read_bytes()).hexdigest()]:
+    raise SystemExit("The release archive does not match its published checksum.")
+PY
+else
+    download "$archive" https://codeload.github.com/tnbao91/bb_mini/tar.gz/refs/heads/main
+fi
 
 python3 -B - "$archive" "$staging" <<'PY'
 from pathlib import Path, PurePosixPath

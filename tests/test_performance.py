@@ -1,12 +1,14 @@
+from html import unescape
 import json
+import re
 import sqlite3
 import subprocess
 import tempfile
 import unittest
-from datetime import date, datetime, timezone, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from bb_mini.performance import load_policy, recommendation, ticket_metrics
+from bb_mini.performance import identity, load_policy, recommendation, recommendations, run_rows, ticket_metrics
 from bb_mini.board.server import render_board
 from bb_mini.store import WorkflowError, write_record
 from bb_mini.workers.telemetry import SCHEMA
@@ -102,9 +104,34 @@ class PerformanceTests(unittest.TestCase):
         data = ticket_metrics(tickets, attempts, runs)
         self.assertEqual(recommendation(data, stale, 'bug', 'frontend', 'easy')['status'], 'insufficient')
 
+    def test_launch_flags_confirm_configuration_without_cli_reports(self):
+        tickets, attempts, runs = self.fixture(['completed'] * 20, reported=False)
+        for run in runs.values():
+            run.update(model_pinned=1, effort_pinned=1)
+        data = ticket_metrics(tickets, attempts, runs)
+        self.assertEqual(recommendation(data, self.catalog(), 'bug', 'frontend', 'easy')['status'], 'selected')
+
+    def test_provider_model_names_match_their_requests(self):
+        for cli, provider, requested, observed, expected in (
+            ('claude', 'claude-code', 'haiku', 'claude-haiku-5-5', 'claude-haiku-5-5'),
+            ('claude', 'claude-code', 'opus[1m]', 'claude-opus-5-6', 'claude-opus-5-6'),
+            ('claude', 'claude-code', 'opus', 'claude-haiku-5-5', None),
+            ('claude', 'claude-code', 'claude-opus-5', 'claude-opus-5-5', None),
+            ('agy', 'antigravity', 'gemini-4-neon-low', 'gemini-4-neon', 'gemini-4-neon'),
+        ):
+            with self.subTest(requested=requested, observed=observed):
+                run = {'cli': cli, 'model': observed, 'effort': 'low', 'model_reported': 1, 'effort_reported': 0}
+                result = identity({'provider': provider, 'model': requested, 'effort': 'low'}, run)
+                self.assertEqual(result and result[1], expected)
+
     def test_provisional_outcomes_and_invalid_policy_fail_closed(self):
-        data = ticket_metrics(*self.fixture(['completed'] * 19 + ['needs_work']))
-        self.assertEqual(recommendation(data, self.catalog(), 'bug', 'frontend', 'easy')['status'], 'review')
+        for outcomes, status in ((['completed'] * 19 + ['needs_work'], 'selected'),
+                                 (['completed'] * 15 + ['needs_work'] * 5, 'insufficient'),
+                                 (['completed'] * 20 + ['pending'] * 2, 'selected'),
+                                 (['completed'] * 20 + ['pending'] * 10, 'review')):
+            with self.subTest(outcomes=outcomes):
+                data = ticket_metrics(*self.fixture(outcomes))
+                self.assertEqual(recommendation(data, self.catalog(), 'bug', 'frontend', 'easy')['status'], status)
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / 'performance-policy.json').write_text('{"quality": 4}')
@@ -182,11 +209,28 @@ class PerformanceTests(unittest.TestCase):
             self.assertEqual(history['metrics']['groups'][0]['evaluated'], 1)
             self.assertEqual(history['metrics']['skipped_tickets'], ['T-2', 'T-3'])
             self.assertIsNone(history['metrics']['period']['since'])
-            board = render_board(root, live=True, since=date(2025, 1, 1))
-            self.assertIn("No monitored attempts in this date range.", board)
-            self.assertIn("data-perf-filter='type'><option value=''>All</option><option value='bug'>", board)
-            self.assertIn("name='since' value='2025-01-01'", board)
-            self.assertNotIn("<option value='balanced'>", board)
+            board = render_board(root, live=True)
+            self.assertIn("data-perf-period aria-label='Period'>", board)
+            data = json.loads(unescape(re.search(r"data-performance='([^']*)'", board)[1]))
+            self.assertEqual([(row['ticket'], row['model'], row['cost'], row['cost_estimated'], row['audit']) for row in data['runs']],
+                             [('T-1', 'model-a', 0.1, True, None)])
+            self.assertEqual(data['recommendations'], [])
+
+    def test_board_recommendation_uses_the_available_cost_basis(self):
+        data = ticket_metrics(*self.fixture(['completed'] * 20))
+        choice, = recommendations(data, self.catalog())
+        self.assertEqual((choice['scope'], choice['status'], choice['model']), (('bug', 'frontend', 'easy'), 'selected', 'model-a'))
+
+    def test_run_rows_keep_mixed_tickets_and_prefer_reported_cost(self):
+        tickets, attempts, runs = self.fixture(['completed'])
+        attempts['T-1'].append(({'attempt': 2, 'provider': 'codex', 'model': 'model-b', 'effort': 'low', 'result': 'PASS'}, ''))
+        runs[('T-1', 2)] = dict(runs[('T-1', 1)], model='model-b', started=1704067300.0, finished=1704067330.0,
+                                usage={'reported_cost_usd': 0.2, 'estimated_cost_usd': 0.3}, audit={'context_tokens': 5})
+        self.assertEqual(ticket_metrics(tickets, attempts, runs)['groups'], [])
+        latest, first = run_rows(tickets, attempts, runs)
+        self.assertEqual((latest['model'], latest['seconds'], latest['cost'], latest['cost_estimated'], latest['audit']),
+                         ('model-b', 30, 0.2, False, {'context_tokens': 5}))
+        self.assertIsNone(first['audit'])
 
 
 if __name__ == '__main__':

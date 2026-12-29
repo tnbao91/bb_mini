@@ -19,7 +19,7 @@ class EvidenceTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
         self.command('new', 'T-1', '--title', 'Proof', '--description', 'Evidence test', '--acceptance', 'Checked')
-        self.command('start', 'T-1', '--worker', 'fixture')
+        self.command("assign", 'T-1', 'fixture')
         self.folder = Path(self.command('evidence-dir', 'T-1', '1').stdout.strip())
 
     def command(self, *args, success=True):
@@ -31,7 +31,7 @@ class EvidenceTests(unittest.TestCase):
         return result
 
     def test_pass_requires_existing_owned_evidence_and_snapshot_is_honest(self):
-        options = ['finish', 'T-1', '--attempt', '1', '--result', 'PASS', '--summary', 'Verified',
+        options = ["result", 'T-1', '1', 'PASS', '--summary', 'Verified',
                    '--check', 'Tests passed', '--reference', 'commit']
         error = self.command(*options, success=False)
         self.assertIn('evidence', error.stderr)
@@ -47,14 +47,14 @@ class EvidenceTests(unittest.TestCase):
         metadata = json.loads((self.root / 'handoffs/T-1/H-1.md').read_text().splitlines()[1])
         self.assertEqual(metadata['evidence'], ['managed:proof.txt'])
         html = render_board(self.root)
-        self.assertIn('not embedded in this snapshot', html)
+        self.assertIn('files are not embedded in this snapshot', html)
         self.assertNotIn('Tests: PASS', html)
         self.assertEqual(outside.read_text(), 'do not delete')
 
     def test_live_preview_range_and_declared_file_boundary(self):
         (self.folder / 'proof.png').write_bytes(bytes.fromhex('89504e470d0a1a0a') + b'fixture')
         (self.folder / 'clip.webm').write_bytes(b'0123456789')
-        self.command('finish', 'T-1', '--attempt', '1', '--result', 'PASS', '--summary', 'Verified',
+        self.command("result", 'T-1', '1', 'PASS', '--summary', 'Verified',
                      '--check', 'Passed', '--reference', 'commit', '--evidence', 'proof.png', '--evidence', 'clip.webm')
         process = subprocess.Popen([CLI, '--root', self.root, 'serve', '--port', '0'], stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, text=True)
@@ -89,7 +89,7 @@ class EvidenceTests(unittest.TestCase):
         (self.folder / 'unreported.txt').write_text('preserve me')
         outside = self.root / 'outside.txt'
         outside.write_text('project data')
-        self.command('finish', 'T-1', '--attempt', '1', '--result', 'PASS', '--summary', 'Verified',
+        self.command("result", 'T-1', '1', 'PASS', '--summary', 'Verified',
                      '--check', 'Passed', '--reference', 'commit', '--evidence', 'proof.txt')
         with self.assertRaisesRegex(WorkflowError, 'Unreported files'):
             cleanup_evidence(self.root, load_attempts(self.root, 'T-1'))
@@ -106,7 +106,7 @@ class EvidenceTests(unittest.TestCase):
         proof.write_text('evidence')
         outside = self.root / 'outside.txt'
         outside.write_text('project data')
-        self.command('finish', 'T-1', '--attempt', '1', '--result', 'PASS', '--summary', 'Verified',
+        self.command("result", 'T-1', '1', 'PASS', '--summary', 'Verified',
                      '--check', 'Passed', '--reference', 'commit', '--evidence', 'proof.txt')
         (self.folder / 'unexpected').symlink_to(outside)
         with self.assertRaisesRegex(WorkflowError, 'symlink'):
@@ -116,21 +116,21 @@ class EvidenceTests(unittest.TestCase):
 
     def test_blocked_report_remains_possible_when_evidence_storage_is_broken(self):
         self.command('new', 'T-2', '--title', 'Blocked', '--description', 'Evidence failure', '--acceptance', 'Checked')
-        self.command('start', 'T-2', '--worker', 'fixture')
+        self.command("assign", 'T-2', 'fixture')
         external = self.root / 'outside-directory'
         external.mkdir()
         (self.root / '.evidence/T-2').symlink_to(external, target_is_directory=True)
-        self.command('finish', 'T-2', '--attempt', '1', '--result', 'BLOCKED', '--summary', 'Cannot create evidence',
+        self.command("result", 'T-2', '1', 'BLOCKED', '--summary', 'Cannot create evidence',
                      '--blocker', 'Evidence storage is unavailable')
         record = json.loads((self.root / 'handoffs/T-2/H-1.md').read_text().splitlines()[1])
         self.assertEqual(record['result'], 'BLOCKED')
         self.assertEqual(record['evidence'], [])
 
     def test_fail_also_requires_evidence(self):
-        result = self.command('finish', 'T-1', '--attempt', '1', '--result', 'FAIL', '--summary', 'Check failed', success=False)
+        result = self.command("result", 'T-1', '1', 'FAIL', '--summary', 'Check failed', success=False)
         self.assertIn('requires evidence', result.stderr)
         (self.folder / 'failed.log').write_text('Actual failed check output')
-        self.command('finish', 'T-1', '--attempt', '1', '--result', 'FAIL', '--summary', 'Check failed',
+        self.command("result", 'T-1', '1', 'FAIL', '--summary', 'Check failed',
                      '--evidence', 'failed.log')
 
 

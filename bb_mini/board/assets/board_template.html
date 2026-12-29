@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#161c2d">
-<title>{{PROJECT}} · Ticket Board</title>
+<title>{{PROJECT}} · Board</title>
 {{THEME_SCRIPT}}
 <style>
 {{DESIGN_CSS}}
@@ -16,70 +16,48 @@
 <a class="skip" href="#board-main">Skip to content</a>
 <header class="masthead">
   <div class="shell">
-    <div class="brand"><span class="mark" aria-hidden="true">bb</span>bb_mini</div>
+    <div class="brand"><span class="mark" aria-hidden="true">bb</span><span>{{PROJECT}}</span></div>
     <nav class="navigation" aria-label="Board views">
       <a href="#tickets" data-view="tickets" aria-current="page">Tickets</a>
-      <a href="#monitors" data-view="monitors">Workers</a>
+      <a href="#monitors" data-view="monitors">Workers <span id="worker-count" class="count" hidden></span></a>
       <a href="#performance" data-view="performance">Performance</a>
     </nav>
     <div class="system-status">
-      <span class="mode {{MODE_CLASS}}">{{MODE_LABEL}}</span>
+      <span class="mode {{MODE_CLASS}}"><span>{{MODE_LABEL}}</span> <time id="board-updated" datetime="{{UPDATED}}">{{UPDATED}}</time></span>
       {{MODE}}
       {{THEME_CONTROL}}
     </div>
   </div>
 </header>
 <main id="board-main" class="shell" tabindex="-1">
-  <p class="updated">{{UPDATED_LABEL}} <time id="board-updated" datetime="{{UPDATED}}">{{UPDATED}}</time></p>
   <p id="refresh-status" class="notice" role="status"></p>
   <p id="board-empty" class="notice" role="status">{{EMPTY}}</p>
   <section id="tickets" class="pane" aria-labelledby="tickets-title">
-    <header class="hero">
-      <div><p class="project">{{PROJECT}}</p><h1 id="tickets-title">Ticket Board</h1></div>
-      <div id="ticket-progress">{{PROGRESS}}</div>
+    <header class="pane-head">
+      <h1 id="tickets-title">Tickets</h1>
+      <p id="ticket-progress" class="ticket-progress">{{PROGRESS}}</p>
+      <div class="toolbar" id="ticket-toolbar" hidden>
+        <input id="ticket-search" type="search" aria-label="Search tickets" placeholder="Search tickets">
+        <div class="segmented" role="group" aria-label="Ticket layout">
+          <button type="button" data-layout="board" aria-pressed="true">Board</button>
+          <button type="button" data-layout="list" aria-pressed="false">List</button>
+        </div>
+      </div>
     </header>
-    <div id="ticket-metrics" class="metrics">{{METRICS}}</div>
-    <div class="section-heading">
-      <h2 id="tickets-heading" tabindex="-1">Tickets</h2>
-      <p id="ticket-count" aria-live="polite"></p>
-    </div>
-    <div class="toolbar surface" id="ticket-toolbar" hidden>
-      <label class="search"><span class="sr-only">Search tickets</span><input id="ticket-search" type="search" placeholder="Search by ID, title, or worker"></label>
-      <button id="toggle-filters" type="button" aria-expanded="false" aria-controls="ticket-filters">Filters</button>
-      <div class="ticket-filters" id="ticket-filters">
-        <select id="status-filter" aria-label="Filter by status"><option value="">All statuses</option><option value="open">Open tickets</option>{{STATUS_OPTIONS}}</select>
-        <select id="type-filter" aria-label="Filter by ticket type"><option value="">All ticket types</option>{{TYPE_OPTIONS}}</select>
-        <select id="ticket-sort" aria-label="Sort tickets by last recorded update"><option value="default">Ticket order</option><option value="newest">Recently updated</option><option value="oldest">Least recently updated</option></select>
-        <button id="clear-filters" class="text-button" type="button" hidden>Clear filters</button>
-      </div>
-      <div class="segmented" role="group" aria-label="Ticket layout">
-        <button type="button" data-layout="board" aria-pressed="true">Board</button>
-        <button type="button" data-layout="list" aria-pressed="false">List</button>
-      </div>
-    </div>
     <div id="ticket-board" class="board" role="group" aria-label="Tickets by status">
       {{COLUMNS}}
     </div>
-    <p id="no-matches" class="empty-message" hidden>No tickets match these filters.</p>
+    <p id="no-matches" class="empty-message" hidden>No tickets match this search.</p>
   </section>
 
   <section id="monitors" class="pane" aria-labelledby="monitors-heading">
-    <div class="section-heading">
-      <h2 id="monitors-heading">Worker monitors</h2>
-    </div>
-    <div class="segmented" id="monitor-filters" role="group" aria-label="Filter worker monitors" hidden>
-      <button type="button" data-monitor-filter="" aria-pressed="true">All</button>
-      <button type="button" data-monitor-filter="live" aria-pressed="false">Active</button>
-      <button type="button" data-monitor-filter="attention" aria-pressed="false">Needs attention</button>
-      <button type="button" data-monitor-filter="ended" aria-pressed="false">Ended</button>
-    </div>
+    <header class="pane-head"><h1 id="monitors-heading">Workers</h1></header>
     <p id="monitor-status" class="panel-note" role="status"></p>
-    <div id="monitor-rows" class="monitor-grid">{{MONITORS}}</div>
-    <p id="no-monitor-matches" class="empty-message" hidden>No monitors match this filter.</p>
+    <div id="monitor-rows">{{MONITORS}}</div>
   </section>
 
   <section id="performance" class="pane" aria-labelledby="performance-heading">
-    <div class="section-heading"><h2 id="performance-heading">Worker performance</h2></div>
+    <header class="pane-head"><h1 id="performance-heading">Performance</h1></header>
     <div id="worker-telemetry">{{COMPARISON}}</div>
   </section>
 </main>
@@ -87,27 +65,26 @@
 <dialog id="ticket-drawer" class="drawer" aria-labelledby="drawer-title">
   <div class="drawer-head">
     <div><div class="drawer-meta" id="drawer-meta"></div><h2 id="drawer-title"></h2></div>
-    <button type="button" data-close autofocus>Close <span aria-hidden="true">×</span></button>
+    <button type="button" class="icon-button" data-close autofocus aria-label="Close" title="Close"><span aria-hidden="true">×</span></button>
   </div>
   <div class="drawer-body" id="drawer-body"></div>
 </dialog>
 <dialog id="confirm-dialog" class="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-message">
   <h2 id="confirm-title"></h2><p id="confirm-message"></p>
-  <div class="confirm-actions"><button type="button" data-confirm-cancel>Keep working</button><button type="button" class="destructive" data-confirm-accept>Confirm</button></div>
+  <div class="confirm-actions"><button type="button" data-confirm-cancel>Cancel</button><button type="button" class="destructive" data-confirm-accept>Confirm</button></div>
 </dialog>
 {{HIGHLIGHT_SCRIPT}}
 <script>
 {{PERFORMANCE_SCRIPT}}
   const byId = (id) => document.getElementById(id);
-  const timestampFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+  const live = {{LIVE}};
+  const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+  const shortDate = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+  const clock = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
+  const DONE_LIMIT = 5;
   const board = byId("ticket-board");
   const search = byId("ticket-search");
-  const statusFilter = byId("status-filter");
-  const typeFilter = byId("type-filter");
-  const metrics = byId("ticket-metrics");
   const toolbar = byId("ticket-toolbar");
-  const filterToggle = byId("toggle-filters");
-  const monitorFilters = byId("monitor-filters");
   const monitorRows = byId("monitor-rows");
   const monitorStatus = byId("monitor-status");
   const telemetry = byId("worker-telemetry");
@@ -116,12 +93,13 @@
   const refreshButton = byId("refresh-board");
   const confirmDialog = byId("confirm-dialog");
   let view = "tickets";
-  let monitorFilter = "";
   let activeTicket = "";
   let returnFocus = null;
   let refreshing = false;
   let monitorRequest = false;
   let monitorPending = false;
+  let monitorHtml = "";
+  let showAllDone = false;
 
   function confirmAction(title, message, action) {
     return new Promise((resolve) => {
@@ -138,62 +116,54 @@
   confirmDialog.querySelector("[data-confirm-cancel]").addEventListener("click", () => confirmDialog.close("cancel"));
   confirmDialog.querySelector("[data-confirm-accept]").addEventListener("click", () => confirmDialog.close("accept"));
 
-  function formatTimestamps(scope = document) {
-    for (const item of scope.querySelectorAll("#board-updated, time.ticket-time")) {
-      const value = new Date(item.dateTime);
-      if (!Number.isNaN(value.valueOf())) item.textContent = timestampFormat.format(value);
-    }
+  function duration(seconds) {
+    if (seconds < 60) return "less than a minute";
+    if (seconds < 3600) return `${Math.floor(seconds / 60)} min`;
+    if (seconds < 86400) return `${Math.floor(seconds / 3600)} h`;
+    return `${Math.floor(seconds / 86400)} d`;
   }
 
-  function sortTickets() {
-    const mode = byId("ticket-sort").value;
-    for (const lane of board.querySelectorAll(".lane-cards")) {
-      const cards = Array.from(lane.children);
-      cards.sort((a, b) => {
-        if (mode !== "default") {
-          const av = Number(a.dataset.updated), bv = Number(b.dataset.updated);
-          if (!av || !bv) return av ? -1 : bv ? 1 : 0;
-          if (av !== bv) return mode === "newest" ? bv - av : av - bv;
-        }
-        return a.dataset.ticket.localeCompare(b.dataset.ticket, undefined, { numeric: true });
-      });
-      lane.replaceChildren(...cards);
+  // Ages only make sense while the data is current, so a snapshot shows dates instead.
+  function formatTimestamps(scope = document) {
+    const updated = new Date(byId("board-updated").dateTime);
+    for (const item of scope.querySelectorAll("time.ticket-time")) {
+      const value = new Date(item.dateTime);
+      if (Number.isNaN(value.valueOf())) continue;
+      const seconds = Math.max(0, ((live ? new Date() : updated) - value) / 1000);
+      item.title = dateTime.format(value);
+      item.textContent = "elapsed" in item.dataset ? duration(seconds)
+        : !("relative" in item.dataset) ? dateTime.format(value)
+        : !live || seconds >= 30 * 86400 ? shortDate.format(value)
+        : seconds < 60 ? "just now" : `${duration(seconds)} ago`;
     }
+    byId("board-updated").textContent = (live ? clock : dateTime).format(updated);
   }
 
   function filterTickets() {
     const terms = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    const state = statusFilter.value;
-    const type = typeFilter.value;
-    let count = 0;
-    let visibleLanes = 0;
-    const filtering = Boolean(state || terms.length || type);
     const cards = board.querySelectorAll("[data-ticket]");
+    let count = 0;
     for (const lane of board.querySelectorAll("[data-lane]")) {
       let visible = 0;
+      const limit = lane.dataset.lane === "done" && !terms.length && !showAllDone ? DONE_LIMIT : Infinity;
       for (const card of lane.querySelectorAll("[data-ticket]")) {
-        const matchesState = !state || (state === "open" ? card.dataset.state !== "done" : state === card.dataset.state);
-        const matchesSearch = terms.every((term) => card.dataset.search.toLowerCase().includes(term));
-        card.hidden = !(matchesState && matchesSearch && (!type || type === card.dataset.type));
-        if (!card.hidden) visible += 1;
+        const matches = terms.every((term) => card.dataset.search.toLowerCase().includes(term));
+        if (matches) visible += 1;
+        card.hidden = !matches || visible > limit;
       }
-      lane.hidden = visible === 0 && filtering;
-      if (!lane.hidden) visibleLanes += 1;
+      lane.hidden = visible === 0 && terms.length > 0;
+      lane.classList.toggle("empty", visible === 0);
       lane.querySelector("h2 span").textContent = visible;
+      const more = lane.querySelector("[data-more]");
+      if (more) {
+        more.hidden = terms.length > 0 || visible <= DONE_LIMIT;
+        more.textContent = showAllDone ? "Show fewer" : `Show all ${visible}`;
+      }
       count += visible;
     }
-    for (const button of metrics.querySelectorAll("[data-focus-status]")) {
-      button.setAttribute("aria-pressed", button.dataset.focusStatus === state);
-    }
-    const ticketLabel = cards.length === 1 ? "ticket" : "tickets";
-    byId("ticket-count").textContent = count === cards.length ? `${count} ${ticketLabel}` : `${count} of ${cards.length} ${ticketLabel}`;
-    byId("clear-filters").hidden = !filtering;
-    const activeFilters = Number(Boolean(state)) + Number(Boolean(type));
-    filterToggle.textContent = activeFilters ? `Filters (${activeFilters})` : "Filters";
     byId("no-matches").hidden = count !== 0 || cards.length === 0;
     board.hidden = count === 0;
-    board.classList.toggle("filtered", filtering);
-    board.classList.toggle("single-lane", visibleLanes === 1);
+    board.classList.toggle("filtered", terms.length > 0);
   }
 
   function setLayout(layout) {
@@ -203,26 +173,36 @@
     }
   }
 
-  function filterMonitors() {
-    const rows = Array.from(monitorRows.querySelectorAll("[data-monitor-group]"));
-    for (const row of rows) row.hidden = Boolean(monitorFilter && row.dataset.monitorGroup !== monitorFilter);
-    for (const button of monitorFilters.querySelectorAll("button")) {
-      button.setAttribute("aria-pressed", button.dataset.monitorFilter === monitorFilter);
-    }
-    monitorFilters.hidden = rows.length === 0;
-    byId("no-monitor-matches").hidden = rows.length === 0 || rows.some((row) => !row.hidden);
+  function countAttention() {
+    const count = monitorRows.querySelectorAll("[data-attention]").length;
+    const badge = byId("worker-count");
+    badge.hidden = count === 0;
+    badge.textContent = count;
+    badge.setAttribute("aria-label", `${count} need attention`);
+    if (live) document.title = document.title.replace(/^\(\d+\) /, "").replace(/^/, count ? `(${count}) ` : "");
   }
 
-  function filterPerformance() {
-    const filters = Array.from(telemetry.querySelectorAll("select[data-filter]"));
-    const rows = Array.from(telemetry.querySelectorAll(".legacy-performance tbody tr"));
-    for (const row of rows) {
-      row.hidden = filters.some((filter) => filter.value && row.dataset[filter.dataset.filter] !== filter.value);
+  async function loadActivity(detail) {
+    if (detail.dataset.loaded) return;
+    detail.dataset.loaded = "true";
+    const summary = detail.querySelector("summary");
+    const note = document.createElement("p");
+    note.setAttribute("role", "status");
+    note.textContent = "Loading worker activity…";
+    detail.replaceChildren(summary, note);
+    try {
+      const template = document.createElement("template");
+      template.innerHTML = await fetchFragment(detail.dataset.fragment);
+      for (const item of template.content.querySelectorAll("[id]")) item.removeAttribute("id");
+      note.className = "panel-note";
+      note.textContent = "Loaded when opened. Close and reopen to update.";
+      detail.replaceChildren(summary, note, template.content);
+      for (const input of detail.querySelectorAll(".trace-content input[type=search]")) filterTrace(input);
+      bbHighlight();
+    } catch {
+      note.textContent = "Could not load worker activity. Close and reopen to retry.";
     }
-    const empty = byId("no-performance-matches");
-    if (empty) empty.hidden = rows.length === 0 || rows.some((row) => !row.hidden);
   }
-
   function setView(next) {
     view = next;
     for (const pane of document.querySelectorAll(".pane")) pane.hidden = pane.id !== view;
@@ -237,7 +217,7 @@
     if (!record) return;
     const card = record.closest("[data-ticket]");
     const expanded = new Set(Array.from(drawerBody.querySelectorAll("details[open][data-detail]"), (item) => item.dataset.detail));
-    const scrollTop = drawer.scrollTop;
+    const scrollTop = drawerBody.scrollTop;
     const filters = new Map(Array.from(drawerBody.querySelectorAll(".trace-content input[type=search]"),
       (input) => [input.closest("[data-detail]")?.dataset.detail,
         { text: input.value, kind: input.closest(".trace-content")?.querySelector("[data-event-kind]")?.value || "" }]));
@@ -251,8 +231,15 @@
       }
       if (detail.id) detail.removeAttribute("id");
     }
+    if (preserve) {
+      // Keep activity the user is reading instead of fetching and collapsing it on every refresh.
+      for (const loaded of drawerBody.querySelectorAll("details[data-fragment][data-loaded]")) {
+        copy.querySelector(`details[data-fragment="${CSS.escape(loaded.dataset.fragment)}"]`)?.replaceWith(loaded);
+      }
+    }
     byId("drawer-title").textContent = card.querySelector("h3 a").textContent;
     const badge = card.querySelector(".card-state").cloneNode(true);
+    badge.hidden = false;
     badge.classList.remove("card-state");
     badge.classList.add(card.dataset.state);
     byId("drawer-meta").replaceChildren(card.querySelector(".ticket-id").cloneNode(true), badge);
@@ -265,7 +252,7 @@
         if (type) type.value = saved.kind || "";
         input.dispatchEvent(new Event("input", { bubbles: true }));
       }
-      drawer.scrollTop = scrollTop;
+      drawerBody.scrollTop = scrollTop;
     }
     bbHighlight();
     formatTimestamps(drawerBody);
@@ -274,6 +261,7 @@
       drawer.showModal();
       document.body.classList.add("drawer-open");
     }
+    if (!preserve) drawerBody.scrollTop = 0;
     if (!preserve && selectedAttempt) selectedAttempt.scrollIntoView({ block: "nearest" });
     activeTicket = id;
   }
@@ -292,12 +280,6 @@
     const changed = next !== view;
     setView(next);
     if (changed) window.scrollTo(0, 0);
-  }
-
-  function replaceOptions(select, next) {
-    const previous = select.value;
-    select.replaceChildren(...next.childNodes);
-    if (Array.from(select.options).some((option) => option.value === previous)) select.value = previous;
   }
 
   async function fetchFragment(url) {
@@ -319,18 +301,23 @@
       const template = document.createElement("template");
       template.innerHTML = await fetchFragment("/worker-monitors");
       if (monitorRequest || confirmDialog.open || (!force && monitorRows.contains(document.activeElement))) return;
-      if (monitorStatus.textContent === "Could not refresh worker monitors.") monitorStatus.textContent = "";
-      if (template.innerHTML.trim() !== monitorRows.innerHTML.trim()) {
+      if (monitorStatus.textContent === "Could not refresh workers.") monitorStatus.textContent = "";
+      const html = template.innerHTML;
+      if (html !== monitorHtml) {
+        monitorHtml = html;
         const answerFields = (scope) => Array.from(scope.querySelectorAll("textarea[name=answer]"));
         const questionKey = (field) => ["ticket", "attempt", "question"]
           .map((name) => field.form.elements.namedItem(name).value).join("/");
         const drafts = new Map(answerFields(monitorRows).map((field) => [questionKey(field), field.value]));
         for (const field of answerFields(template.content)) field.value = drafts.get(questionKey(field)) || "";
+        const finished = template.content.querySelector("[data-detail=finished]");
+        if (finished) finished.open = Boolean(monitorRows.querySelector("[data-detail=finished]")?.open);
         monitorRows.replaceChildren(template.content);
-        filterMonitors();
       }
+      formatTimestamps(monitorRows);
+      countAttention();
     } catch {
-      monitorStatus.textContent = "Could not refresh worker monitors.";
+      monitorStatus.textContent = "Could not refresh workers.";
     } finally {
       monitorPending = false;
     }
@@ -353,52 +340,27 @@
         : !board.contains(document.activeElement);
       if (canReplaceTickets) {
         board.replaceChildren(...nextBoard.childNodes);
-        sortTickets();
         if (drawer.open) {
           if (byId(`ticket-${activeTicket}`)) renderDrawer(activeTicket, "", true);
           else drawer.close();
         }
       }
       formatTimestamps();
-      for (const metric of metrics.querySelectorAll("[data-focus-status] strong")) {
-        const status = metric.closest("button").dataset.focusStatus;
-        metric.textContent = next.querySelector(`[data-focus-status="${status}"] strong`).textContent;
-      }
-      if (document.activeElement !== typeFilter) replaceOptions(typeFilter, next.getElementById("type-filter"));
       filterTickets();
       board.scrollLeft = left;
 
       if (!telemetry.contains(document.activeElement)) {
-        const selected = new Map(Array.from(telemetry.querySelectorAll("select[data-filter]"),
-          (item) => [item.dataset.filter, item.value]));
-        const perfSelected = new Map(Array.from(telemetry.querySelectorAll("#ticket-performance select, #ticket-performance input[type=date]"),
-          (item) => [item.getAttribute("data-perf-filter") || item.getAttributeNames().find(name => name.startsWith("data-perf-")), item.value]));
-        const openSections = [".legacy-performance", "[data-mixed-details]", "[data-ranking-options]", "[data-ranking-method]"]
-          .filter((selector) => telemetry.querySelector(selector)?.open);
+        const controls = "#ticket-performance select";
+        const nameOf = (item) => "perfKind" in item.dataset ? "kind" : "period";
+        const chosen = new Map(Array.from(telemetry.querySelectorAll(controls), (item) => [nameOf(item), item.value]));
+        const methodOpen = telemetry.querySelector("[data-ranking-method]")?.open;
         telemetry.replaceChildren(...next.getElementById("worker-telemetry").childNodes);
-        for (const selector of openSections) {
-          const section = telemetry.querySelector(selector);
-          if (section) section.open = true;
+        const method = telemetry.querySelector("[data-ranking-method]");
+        if (method) method.open = Boolean(methodOpen);
+        for (const item of telemetry.querySelectorAll(controls)) {
+          if (Array.from(item.options).some((option) => option.value === chosen.get(nameOf(item)))) item.value = chosen.get(nameOf(item));
         }
-        for (const item of telemetry.querySelectorAll("select[data-filter]")) {
-          const previous = selected.get(item.dataset.filter);
-          if (Array.from(item.options).some((option) => option.value === previous)) item.value = previous;
-        }
-        for (const item of telemetry.querySelectorAll("#ticket-performance select, #ticket-performance input[type=date]")) {
-          const key = item.getAttribute("data-perf-filter") || item.getAttributeNames().find(name => name.startsWith("data-perf-"));
-          if (perfSelected.has(key)) {
-            item.value = perfSelected.get(key);
-            if (item.hasAttribute("data-perf-filter")) item.dataset.initialized = "true";
-          }
-        }
-        filterPerformance();
         initPerformance();
-        const previousModel = perfSelected.get("data-perf-model");
-        const modelChoice = telemetry.querySelector("[data-perf-model]");
-        if (modelChoice && Array.from(modelChoice.options).some(option => option.value === previousModel)) {
-          modelChoice.value = previousModel;
-          initPerformance();
-        }
       }
       byId("refresh-status").textContent = "";
     } catch {
@@ -412,12 +374,11 @@
   toolbar.hidden = false;
   setLayout(matchMedia("(max-width: 740px)").matches ? "list" : "board");
   formatTimestamps();
-  sortTickets();
   filterTickets();
-  filterMonitors();
+  countAttention();
   followLocation();
   window.addEventListener("hashchange", followLocation);
-  document.querySelector("main").addEventListener("click", (event) => {
+  document.addEventListener("click", (event) => {
     const link = event.target.closest('a[href^="#ticket-"], a[href^="#attempt-"]');
     if (!link || event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     if (!byId(link.hash.slice(1))) return;
@@ -435,73 +396,21 @@
     followLocation();
     if (refreshButton && view === "monitors") refreshMonitors(true);
   });
-  for (const input of [search, statusFilter, typeFilter]) input.addEventListener("input", filterTickets);
-  byId("ticket-sort").addEventListener("change", sortTickets);
+  search.addEventListener("input", filterTickets);
   toolbar.addEventListener("click", (event) => {
-    const button = event.target.closest("button");
-    if (!button) return;
-    if (button.dataset.layout) setLayout(button.dataset.layout);
-    if (button === filterToggle) {
-      filterToggle.setAttribute("aria-expanded", String(filterToggle.getAttribute("aria-expanded") === "false"));
-    }
-    if (button.id === "clear-filters") {
-      search.value = statusFilter.value = typeFilter.value = "";
-      filterTickets();
-      search.focus();
-    }
+    const button = event.target.closest("[data-layout]");
+    if (button) setLayout(button.dataset.layout);
   });
-  metrics.addEventListener("click", (event) => {
-    const button = event.target.closest("[data-focus-status]");
-    if (!button) return;
-    statusFilter.value = statusFilter.value === button.dataset.focusStatus ? "" : button.dataset.focusStatus;
+  board.addEventListener("click", (event) => {
+    if (!event.target.closest("[data-more]")) return;
+    showAllDone = !showAllDone;
     filterTickets();
-    if (matchMedia("(max-width: 740px)").matches) {
-      const heading = byId("tickets-heading");
-      heading.scrollIntoView();
-      heading.focus({ preventScroll: true });
-    }
   });
-  monitorFilters.addEventListener("click", (event) => {
-    const button = event.target.closest("[data-monitor-filter]");
-    if (!button) return;
-    monitorFilter = button.dataset.monitorFilter;
-    filterMonitors();
-  });
-  telemetry.addEventListener("change", filterPerformance);
-  telemetry.addEventListener("submit", async (event) => {
-    if (!event.target.matches("[data-attempt-dates]")) return;
-    event.preventDefault();
-    const form = event.target;
-    const button = event.submitter || form.querySelector("button");
-    const url = new URL(form.action);
-    if (button.name !== "clear-dates") {
-      for (const [name, value] of new FormData(form)) {
-        if (value) url.searchParams.set(name, value);
-      }
-    }
-    button.disabled = true;
-    try {
-      const next = new DOMParser().parseFromString(await fetchFragment(url), "text/html");
-      const current = form.closest(".legacy-performance");
-      const attempts = next.querySelector(".legacy-performance");
-      if (!attempts || !current.isConnected) return;
-      for (const select of current.querySelectorAll("select[data-filter]")) {
-        const replacement = attempts.querySelector(`select[data-filter="${select.dataset.filter}"]`);
-        if (replacement && Array.from(replacement.options).some(option => option.value === select.value)) {
-          replacement.value = select.value;
-        }
-      }
-      attempts.open = true;
-      current.replaceWith(attempts);
-      history.replaceState(history.state, "", url);
-      filterPerformance();
-      attempts.querySelector("button[type=submit]").focus();
-    } catch {
-      button.textContent = "Retry attempt dates";
-    } finally {
-      button.disabled = false;
-    }
-  });
+  document.addEventListener("toggle", (event) => {
+    if (!event.target.matches?.("details[data-fragment]")) return;
+    if (event.target.open) loadActivity(event.target);
+    else delete event.target.dataset.loaded;
+  }, true);
 
   drawer.querySelector("[data-close]").addEventListener("click", () => drawer.close());
   drawer.addEventListener("click", (event) => {
@@ -529,18 +438,19 @@
       const form = event.target;
       const recovering = form.action.endsWith("/worker-monitors/recover");
       const answering = form.action.endsWith("/worker-monitors/answer");
-      if (!recovering && !answering && !await confirmAction("Stop worker?", "The worker will be stopped and its monitor will save the available telemetry.", "Stop worker")) return;
+      if (!recovering && !answering && !await confirmAction(`Stop the worker on ${form.elements.ticket.value}?`, "Its work so far, logs, and usage are kept. You can start another attempt later.", "Stop worker")) return;
       const button = form.querySelector("button");
       button.disabled = true;
       monitorRequest = true;
       try {
         const response = await fetch(form.action, { method: "POST", body: new URLSearchParams(new FormData(form)) });
         if (!response.ok) throw new Error();
-        monitorStatus.textContent = answering ? "Answer saved; waiting for the worker to receive it." : recovering ? "Available trace recovered; worker status remains unknown."
-          : "Stop requested. The worker may take a moment to exit.";
+        monitorStatus.textContent = answering ? "Answer sent." : recovering ? "Output recovered. The worker's status is still unknown."
+          : "Stopping the worker. This can take a few seconds.";
       } catch {
-        monitorStatus.textContent = answering ? "Could not send answer. Check the worker status and retry." : recovering ? "Could not recover the trace. Check the current monitor status and retry."
-          : "Could not request stop. Check the current monitor status.";
+        monitorStatus.textContent = answering ? "Could not send the answer. Check the worker and try again."
+          : recovering ? "Could not recover the output. Check the worker and try again."
+          : "Could not stop the worker. Check its status and try again.";
       } finally {
         monitorRequest = false;
         button.disabled = false;
@@ -551,10 +461,11 @@
       refreshBoard();
       refreshMonitors(true);
     });
+    // Keep watching in the background, less often, so the tab title can show that a worker needs an answer.
+    let ticks = 0;
     setInterval(() => {
-      if (!document.hidden && view === "monitors") {
-        refreshMonitors();
-      }
+      ticks += 1;
+      if (!document.hidden || ticks % 6 === 0) refreshMonitors();
     }, 5000);
     setInterval(() => {
       if (!document.hidden) refreshBoard();

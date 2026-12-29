@@ -1,70 +1,80 @@
-# Worker monitoring
+# Workers
 
-Use `run` to assign and monitor a worker in one command. It selects the next attempt and creates its handoff before launching the CLI you supply.
+bb_mini launches a worker CLI in its own worktree, follows its output, and records its result.
+
+## Launch a worker
+
+Put one of these commands after `--` in `bb run`:
+
+| CLI | Command |
+| --- | --- |
+| Codex | `codex exec --json --dangerously-bypass-approvals-and-sandbox "PROMPT"` |
+| Claude Code | `claude -p --verbose --output-format stream-json --include-partial-messages --include-hook-events --forward-subagent-text --dangerously-skip-permissions "PROMPT"` |
+| Antigravity | `agy -p "PROMPT" --output-format stream-json --dangerously-skip-permissions` |
 
 ```sh
 ./.bb/bb run T-1 worker-1 -- codex exec --json --dangerously-bypass-approvals-and-sandbox \
   'Read the guide, ticket, and handoff at BB_GUIDE_PATH, BB_TICKET_PATH, and BB_HANDOFF_PATH. Work in BB_WORKTREE_PATH, run the checks, commit verified changes, and submit the verdict with BB_CLI_PATH report.'
 ```
 
-Put optional assignment flags before the ticket ID. For example, use `bb run --effort medium T-1 worker-1 -- COMMAND`. The worker CLI's own flags control the actual model and effort.
+- Set the model and effort with the CLI's own `--model` and `--effort` flags.
+- Put bb_mini options before the ticket ID, as in `bb run --branch my-branch T-1 worker-1 -- COMMAND`.
+- For an attempt that is already assigned, use `bb monitor T-1 1 -- COMMAND`, where `1` is the attempt number.
+- Pass the prompt as an argument. The monitor closes the worker's standard input.
+- Claude Code's three extra output flags only add detail for the audit. They do not use more tokens.
 
-For an existing assignment, run the headless command after `monitor T-1 1 --`. The second argument is the handoff attempt number.
+The worker receives these variables:
 
-```sh
-./.bb/bb monitor T-1 1 -- codex exec --json --dangerously-bypass-approvals-and-sandbox \
-  'Read the guide, ticket, and handoff at BB_GUIDE_PATH, BB_TICKET_PATH, and BB_HANDOFF_PATH. Work in BB_WORKTREE_PATH, run the checks, commit verified changes, and submit the verdict with BB_CLI_PATH report.'
-```
+| Variable | Contents |
+| --- | --- |
+| `BB_GUIDE_PATH`, `BB_TICKET_PATH`, `BB_HANDOFF_PATH` | Files to read |
+| `BB_WORKTREE_PATH`, `BB_WORKER_BRANCH` | Where to work |
+| `BB_EVIDENCE_DIR` | Where to save review evidence |
+| `BB_CLI_PATH` | The `bb` command, for `report` and `ask` |
 
-For Claude Code, use `claude -p --verbose --output-format stream-json --dangerously-skip-permissions <prompt>` after `--`. For Antigravity, use `agy -p <prompt> --output-format stream-json --dangerously-skip-permissions`. Include the model and effort flags supported by that CLI when you want to pin them.
-
-A terminal launch forwards the worker CLI output and reports its exit status. The worker writes stdout and stderr directly to local files under `.bb/.telemetry/streams/T-1/H-1/`; the monitor reads them and publishes a heartbeat and read offsets about every five seconds. If the monitor crashes, the worker may continue writing, but its status and final exit code are not automatically recoverable. An offline attempt can use `./.bb/bb recover-trace T-1 1` or **Recover available trace** on the live Board. Recovery makes a separate bounded replay of complete stdout lines and a bounded stderr preview; it reports bytes examined, saved read offsets, unparsed lines, truncation and detection time. The replay can overlap the original trace. When the original worker PID and start marker are available, the Board also starts a replacement trace monitor that refreshes this replay while the original process remains observable; `recover-trace T-1 1 --follow` does the same in a terminal. The replacement never starts or signals a worker and cannot recover its exit code or apply its verdict automatically. Where no process identity is available, the Board takes a one-time snapshot; repeat recovery to include later output. Recovery cannot recover output the CLI never wrote, and treats worker status as unknown.
-
-While the live Board server is running, it checks for offline monitors and starts one replacement trace monitor when the saved worker PID and start marker still match. Automatic detection depends on the Board server being up; a failed recovery requires inspection and can be retried with the Board or CLI. A matching process marker is used only to decide whether to follow a stream, not to claim a successful worker outcome or send signals.
-
-Raw stream files contain unredacted provider output and may include secrets and sensitive project data. They are private local files, retained until manually deleted and are not size-capped while the worker is running. Ensure sufficient disk space; a full disk can affect the worker. Redaction applies to the separate trace and recovery views only and is best effort. Do not share raw files without inspecting them.
-
-After running its checks, the worker saves review evidence under `BB_EVIDENCE_DIR` and submits `"$BB_CLI_PATH" report PASS --summary "Summary" --check "Check and outcome" --reference "PR URL or commit SHA" --evidence "$BB_EVIDENCE_DIR/verification.log"` before it exits. Use real test output, screenshots, recordings, or an accessible HTTP(S) evidence URL as appropriate. FAIL also requires evidence. BLOCKED requires `--blocker` and can be reported without evidence if producing it is impossible. Explain the limitation. The report is staged until the command exits. The monitor then verifies the worktree and branch, records the worker HEAD and applies the report. It captures the final Git snapshot before the monitor command returns. A passing report goes to **In Review**. The command exit status is tracked independently.
-
-If the worker exits and the handoff still has no verdict, review the evidence, including any staged `H-1.result.runtime.json`, and [record the result manually](tickets.md#record-a-result). Check the handoff for the final verdict.
+Before it exits, the worker submits its verdict with `bb report`. The monitor verifies the worktree and applies the report after the process ends. If there is no verdict, review the output and [record the result](tickets.md#record-a-result) yourself.
 
 ## Worker worktrees
 
-Monitored launches require bb_mini at the root of a Git project with at least one commit. Each attempt runs in its own checkout at `.bb/.worktrees/T-1/H-1` in an installed project. The default branch is `bb/T-1/H-1`, created from the project checkout's current commit. A retry gets a new worktree and default branch for its attempt number.
+Each attempt gets a checkout at `.bb/.worktrees/T-1/H-1` on the branch `bb/T-1/H-1`, starting from the project's current commit. `--branch` selects another branch, and `--base-commit` another starting commit. The worktree stays until [the merge is recorded](tickets.md#review-and-merge).
 
-Use `--branch` on `run` or `assign` to select a local branch. bb_mini creates it if needed. To start a new branch from a specific commit, pass `--base-commit REF` before the ticket ID on `run` or `monitor`. For an existing branch, that commit must be in its history. If the branch is checked out elsewhere, the launch stops before starting the worker. After resolving a worktree setup failure, use `bb monitor` with the same handoff. For other attempts that already have a monitor record, record the outcome before starting a new attempt.
-
-Relative worker paths resolve from the worker checkout. The monitor supplies absolute paths for the guide, ticket, handoff, and reporting command in `BB_GUIDE_PATH`, `BB_TICKET_PATH`, `BB_HANDOFF_PATH`, and `BB_CLI_PATH`. The handoff and Board show the branch and worktree. Worktrees and branches stay available through review and are [cleaned after the merge is recorded](tickets.md#review-and-merge).
+If the worktree cannot be created, the worker does not start. Fix the cause, then run `bb monitor` with the same attempt.
 
 ## Worker permissions
 
-There are two permission boundaries. The launching session must be able to run the provider CLI, access its authentication and network, write `.bb`, and update the Git common directory and refs to create the worktree and branch. The worker then needs access to its worktree, the original `.bb` directory for `bb report`, and any Git or network operations required by the ticket. A child process cannot grant itself access denied by the parent's sandbox. A provider's own worker sandbox can impose additional restrictions.
+The commands above give the worker **full permission, which is not limited to the project**. Use them only in an environment you trust. For a narrower mode, change the flags in the command; bb_mini adds none of its own.
 
-The commands above launch workers with the provider's full-permission flag, so workers do not wait for routine approval prompts. Full permission can allow actions outside the project and disable provider sandboxing; use it in a trusted environment. Parent sandbox restrictions and provider or organization policies can still apply. A direct `bb run` or `bb monitor` executes the command you supply and does not add permission flags for you. If the user asks for a narrower permission mode, configure it explicitly in that command instead of using the full-permission flag.
+Two sessions need access:
 
-If worktree creation or the worker reports `Permission denied`, `Operation not permitted`, a read-only filesystem, or an unavailable approval, report the failing operation and path to the user. Check whether the denial is in the launching session or the worker. If the parent session cannot obtain the required access, tell the user to enable full permission/full access for the launching session. After checking the handoff state, use `bb monitor` to retry a worktree setup failure; other monitored attempts may require a new handoff after their result is recorded. Do not assume every launch failure is a permission problem.
+- **The launching session** runs the CLI, uses the network, and writes `.bb` and the Git directory. A worker cannot gain access that this session lacks.
+- **The worker** needs its worktree, the project's `.bb`, and the Git and network access that the ticket requires.
 
-## Worker telemetry
+With narrower permissions, two provider rules can stop a worker:
 
-The monitor stores summarized events and usage in `.bb/.telemetry/workers.sqlite3`. It also stores a per-attempt provider-event trace and Git snapshot under `.bb/.telemetry/traces/T-1/H-1/`. The Board displays event payloads and Git evidence separately. Trace data can include command arguments, tool inputs, outputs, responses, diffs, and file contents. Known secret patterns are redacted on a best-effort basis; this does not guarantee removal of sensitive data. Reasoning and thinking blocks are omitted. Files are local and excluded from Git by `.telemetry/.gitignore`; traces remain until manually deleted. Restrict access to the project and inspect trace contents before sharing a Board snapshot.
+- Codex `--sandbox workspace-write` can refuse `git add` and `git commit`, because the worktree's index is in the main repository's `.git`.
+- Claude Code can refuse an allowed command that contains a variable such as `"$BB_TICKET_PATH"`. Give it literal paths.
 
-The trace is limited to 4 MiB per attempt and 32 KiB per event. An event exceeding the limit is replaced with a truncation marker; if the total limit is reached, later events are omitted. Git snapshots include base-to-HEAD, staged and unstaged diffs, status, and up to 100 untracked files, with size limits and binary contents omitted. The Board marks known truncation, missing provider terminal events, and capture errors. Events are labeled by monitor receive time, not necessarily provider event time. Trace capture is not a complete operating-system audit: providers can omit actions or details, and a Git snapshot records state at exit only.
+## Questions for the user
 
-Codex usage is collected from completed turns. Claude Code and Antigravity usage is taken from their result summaries. The Board labels missing counters, partial coverage, CLI-reported cost, and estimated cost. Model and effort from assignment metadata or launch flags are marked requested until the CLI reports them. Other commands still produce process health and duration records.
+A worker can run `"$BB_CLI_PATH" ask "Your question"` and wait. The question appears under **Workers** on the Board, and your answer becomes the command's output.
 
-### Model token usage
+The CLI's tool timeout can interrupt the wait. For Claude Code, raise it with `BASH_DEFAULT_TIMEOUT_MS=600000` before `bb run`. If the monitor stops, `ask` exits with an error; an answer that was already saved is still delivered.
 
-| Operation | Model token usage |
-| --- | --- |
-| Interactive AI coordination, planning, and review | Uses tokens in the coordinating AI session, outside the Board's worker totals. |
-| Worker launch or retry | Uses tokens when the selected CLI calls its model. Worker analysis of files, logs, or evidence also uses tokens. |
-| Deterministic tests, builds, linting, and scripted browser checks | The commands themselves use no model tokens. An AI session interpreting their output uses tokens in that session. |
-| Creating or assigning tickets, recording verdicts, Board refresh, telemetry, monitor recovery, and worktree cleanup | These operations run without model inference. |
-| GitHub PR and CI verification or model catalog sync | Uses GitHub API requests or provider metadata reads, respectively, without model inference. |
+## Model token usage
 
-Board usage reflects counters reported by monitored worker CLIs, including cache counters when available. Provider billing and quota accounting can differ from those counts.
+Only the worker CLI and your AI session use model tokens. Tickets, the Board, monitoring, audits, recovery, cleanup, and model sync do not.
 
-To enable local cost estimates when the CLI does not report a cost, add `.bb/telemetry-prices.json`. Entries are indexed by CLI executable and model. Set rates in USD per million tokens, and put the source and effective date in `basis`. These illustrative values are for a fictitious model.
+- **Tokens** adds up every request, so the same context counts each time it is sent. Input includes cache reads and writes. Subagents are included when their logs are available.
+- **Context** is what the main session held at its end: its last request and answer.
+- **Launch flag** marks a model or effort taken from the command, and **requested** one taken from the assignment, until the CLI reports it.
+
+### Cost
+
+The Board shows the cost that the CLI reports. Codex and Antigravity report none, so bb_mini estimates it from the [official API prices](model-sync.md#prices).
+
+An estimate is not a bill. It ignores subscriptions and batch, fast, or regional rates. **Estimate basis** in the run's activity names the source and date of the price, and says when the estimate may be low. The cost stays unknown when the model or a needed price is missing, or when a run used several models.
+
+To use your own prices in USD per million tokens, add `.bb/telemetry-prices.json`. They take priority over the official ones:
 
 ```json
 {
@@ -80,32 +90,78 @@ To enable local cost estimates when the CLI does not report a cost, add `.bb/tel
 }
 ```
 
-If a cache counter is unavailable, the estimate requires that category to have the same price as ordinary input. Runs covering multiple reported models have no single-model estimate. CLI-reported and estimated amounts are separate from billing, and the monitor makes no billing, model, or network requests of its own.
-
 ## Board notices
 
-| Notice | Evidence |
+| Notice | Meaning |
 | --- | --- |
-| Long-running session | The active attempt has run for at least 30 minutes. |
-| Worker may be stalled | The monitor is reachable and the CLI has produced no output for three minutes. |
-| Monitor offline | The board has received no heartbeat for 30 seconds. The worker's state is unknown. |
-| Rate limit reported | A recognized structured provider event reported a rate or quota limit. |
-| Interrupt requested | The monitor forwarded an interrupt and the worker has yet to exit. |
-| Interrupted | The worker ended on a signal or its CLI reported an interruption. |
-| Waiting for input | The CLI reported that it stopped while waiting for input. |
-| Worker exited | The process ended. Record the test outcome separately. |
+| Waiting for your answer | The worker asked a question. |
+| Worker may be stalled | The CLI has printed nothing for three minutes. |
+| Long-running session | The attempt has run for at least 30 minutes. |
+| Rate limit reported | The provider reported a rate or quota limit. |
+| Monitor offline | No heartbeat for 30 seconds. The worker's state is unknown. |
+| Interrupted | The worker ended on a signal or reported an interruption. |
 | Worker exited with an error | The process returned a nonzero exit status. |
-| Worker could not start | The monitor could not launch the command. |
-| Worker worktree issue | The monitor recorded a worktree setup or verification error. |
-| Not monitored | The assignment has no monitor record. |
-| Monitoring data unavailable | The runtime record could not be read or interpreted. |
+| Worker could not start | The command could not be launched. |
+| Worker worktree issue | The worktree could not be created or verified. |
+| Not monitored | The attempt has no monitor record. |
 
-When quota prevents progress, record a `BLOCKED` handoff with the blocker and the next step. Include a reset time in the notes if it is available. Decide when to retry or change providers, then create a new attempt. Worker health does not determine the test verdict.
+These notices describe the process, not the result. When quota stops the work, record `BLOCKED` with the reset time, then start another attempt later.
 
-## Questions for the user
+### Recover an offline monitor
 
-A monitored worker can run `"$BB_CLI_PATH" ask "Your question"` to wait for a user decision. The live Board shows **Waiting for input** under Worker monitors; the answer is returned as the command output, so the provider continues its existing session. The worker must choose to call this command; arbitrary provider prompts are not automatically intercepted. Worker CLI tool timeouts can interrupt the wait.
+The worker writes its output to files, so it can continue after its monitor stops. Select **Recover output** on the Board or run `./.bb/bb recover-trace T-1 1`. Add `--follow` to keep reading.
 
-Questions and answers are stored in the attempt's private `H-N.questions.runtime.json` and shown in the handoff on the Board. They may contain sensitive project information. The Board shows an answer as sent until the command reads it; if the worker or monitor stops, delivery is not guaranteed. A Board restart preserves pending questions. An offline monitor cannot accept an answer because the worker's status is unknown.
+Recovery only reads output. It does not restart or stop the worker, and it cannot recover the exit code or apply the verdict. While the Board is running, it starts recovery on its own when the original process can still be identified.
 
-If the monitor goes offline while a question awaits an answer, `bb ask` marks the question interrupted and exits with an error. An answer already saved can still be received.
+## Audit what a CLI did
+
+`bb audit` lists every model request and tool call with its tokens, duration, exit code, and output size, plus context, quota, and cost. The last column names the file and line that proves each row.
+
+```sh
+./.bb/bb audit T-1            # Latest attempt
+./.bb/bb audit T-1 2 --json   # Every field, for scripts
+./.bb/bb audit T-1 --collect  # Attempts run before collection was automatic
+```
+
+The Board shows the same data under **Worker activity → Audit**. The raw files are in `.bb/.telemetry/streams/T-1/H-1/`:
+
+| File | Contents |
+| --- | --- |
+| `launch.json` | Exact command, prompt, and working directory |
+| `stdout.log`, `stderr.log` | Everything the CLI printed, unmodified |
+| `stdout.times` | When each line arrived |
+| `session/` | The CLI's own session logs, including subagents |
+| `manifest.json` | Size and SHA-256 of each file |
+
+The audit compares the sum of the requests with the CLI's total, and marks files that changed since the run. The hashes are not signed, so they do not stop a deliberate edit of both.
+
+What each CLI provides:
+
+| | Codex | Claude Code | Antigravity |
+| --- | --- | --- | --- |
+| Tokens and time of each request | Yes | Yes | Yes |
+| Model, effort, and context used | Yes | Yes | Yes |
+| Context limit and quota | Yes | Yes | No |
+| Cost | Estimate | Yes | Estimate |
+| Reasoning text | Encrypted or omitted | Omitted or summarized | Summary |
+
+Flags that turn off session logs, such as Codex `--ephemeral` and Claude Code `--no-session-persistence`, remove most of this detail.
+
+## Privacy and limits
+
+- **Raw files** in `streams/` are not redacted. They can hold secrets, full prompts, and account details. They have no size limit, stay on your machine, and are ignored by Git. Inspect them before sharing.
+- **Traces** in `traces/`, and Board snapshots made from them, redact known secret patterns. This is best effort, so inspect them too.
+- A trace keeps up to 4 MiB per attempt and 32 KiB per event. The Board marks anything that was cut.
+- A CLI can leave actions out of its output, and Git evidence shows only the state at exit.
+
+## Remove old logs
+
+`bb prune` lists the raw logs of tickets merged more than 30 days ago. Add `--apply` to delete them permanently.
+
+```sh
+./.bb/bb prune
+./.bb/bb prune --days 7 --apply
+./.bb/bb prune T-1 --days 0 --traces --apply
+```
+
+`--traces` also removes the redacted traces. Usage totals, handoffs, and tickets are kept. Logs of unfinished tickets and running workers are never removed.

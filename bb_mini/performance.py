@@ -4,10 +4,11 @@ from collections import defaultdict
 from datetime import datetime, timezone
 import json
 from math import floor, isfinite, sqrt
+import re
 from statistics import median
 
-from bb_mini.store import WorkflowError, load_project_records
-from bb_mini.board.views import load_telemetry, ticket_label
+from bb_mini.store import WorkflowError, load_project_records, ticket_label
+from bb_mini.workers.telemetry import TOKEN_KEYS, load_telemetry, split_model
 
 MIN_EVALUATED = 20
 MIN_COMPLETED = 10
@@ -40,6 +41,16 @@ def load_policy(root):
     return policy
 
 
+def same_model(provider, requested, observed):
+    if requested == observed:
+        return True
+    if provider != "claude-code":
+        return False
+    # Claude Code accepts family aliases such as "opus" and reports the resolved model ID.
+    alias = requested.partition("[")[0]
+    return alias == re.sub(r"-\d{8}$", "", observed) or alias in observed.split("-")[1:2]
+
+
 def identity(handoff, run):
     if not run:
         return None
@@ -48,10 +59,12 @@ def identity(handoff, run):
     if not provider or (requested_provider and requested_provider != provider):
         return None
     values = []
-    for name in ("model", "effort"):
-        requested = handoff.get(name)
+    requests = dict(zip(("model", "effort"), split_model(run["cli"], handoff.get("model"))))
+    requests["effort"] = requests["effort"] or handoff.get("effort")
+    for name, requested in requests.items():
         observed = run.get(name)
-        if run.get(name + "_reported") and requested and observed != requested:
+        matches = same_model(provider, requested, observed) if name == "model" and requested and observed else observed == requested
+        if (run.get(name + "_reported") or run.get(name + "_pinned")) and requested and not matches:
             return None
         value = observed or requested
         if not isinstance(value, str) or not value.strip():
@@ -159,8 +172,8 @@ def ticket_metrics(tickets, attempts, runs, *, since=None, until=None, policy=No
                "reported_cost": complete_cost(ticket_runs, "reported_cost_usd") if done else None,
                "estimated_cost": complete_cost(ticket_runs, "estimated_cost_usd") if done else None,
                "duration_seconds": elapsed, "worker_seconds": sum(durations) if done and durations else None,
-               "model_confirmed": all(bool(run.get("model_reported")) for run in ticket_runs),
-               "effort_confirmed": all(bool(run.get("effort_reported")) for run in ticket_runs)}
+               "model_confirmed": all(bool(run.get("model_reported") or run.get("model_pinned")) for run in ticket_runs),
+               "effort_confirmed": all(bool(run.get("effort_reported") or run.get("effort_pinned")) for run in ticket_runs)}
         key = (*configs[0], ticket_label(ticket, "type"), ticket_label(ticket, "domain"), ticket_label(ticket, "difficulty"))
         groups[key].append(row)
     output = []
@@ -188,6 +201,43 @@ def ticket_metrics(tickets, attempts, runs, *, since=None, until=None, policy=No
             "period": {"since": since.isoformat() if since else None, "until": until.isoformat() if until else None}}
 
 
+def run_rows(tickets, attempts, runs):
+    """One row per monitored attempt, including tickets that no comparison group can hold."""
+    rows = []
+    for identifier, handoffs in attempts.items():
+        for handoff, _ in handoffs:
+            run = runs.get((identifier, handoff["attempt"]))
+            if run is None or type(run.get("started")) not in (int, float):
+                continue
+            ticket, usage, finished = tickets[identifier], run["usage"], run.get("finished")
+            config = identity(handoff, run)
+            rows.append({
+                "ticket": identifier, "attempt": handoff["attempt"], "title": ticket.get("title"),
+                "provider": PROVIDERS.get(run.get("cli")) or run.get("cli") or "unknown",
+                "model": (config and config[1]) or run.get("model") or "unknown", "effort": (config and config[2]) or run.get("effort") or "unknown",
+                **{field: ticket_label(ticket, field) for field in ("type", "domain", "difficulty")},
+                "started": run["started"], "seconds": finished - run["started"] if type(finished) in (int, float) and finished >= run["started"] else None,
+                "result": handoff.get("result"), "phase": run.get("phase"), "merged": bool(ticket.get("merge")), "partial": bool(run.get("usage_partial")),
+                **{key: usage.get(key) for key in TOKEN_KEYS},
+                "cost": usage.get("reported_cost_usd", usage.get("estimated_cost_usd")), "cost_estimated": "reported_cost_usd" not in usage,
+                "audit": run.get("audit") or None,
+            })
+    return sorted(rows, key=lambda row: row["started"], reverse=True)
+
+
+def recommendations(metrics, catalog):
+    """The recommendation for each task group, for both cost bases."""
+    scopes = sorted({tuple(group[field] for field in ("type", "domain", "difficulty")) for group in metrics["groups"]})
+    output = []
+    for scope in scopes:
+        options = [recommendation(metrics, catalog, *scope, basis) for basis in ("reported_cost", "estimated_cost")]
+        best = next((option for status in ("selected", "review") for option in options if option["status"] == status), options[0])
+        chosen = best.get("selection") or {}
+        output.append({"scope": scope, "status": best["status"], "reason": best["reason"],
+                       **{key: chosen.get(key) for key in ("provider", "model", "effort")}})
+    return output
+
+
 def read_metrics(root, *, since=None, until=None):
     records, attempts, skipped = load_project_records(root)
     tickets = {key: record[0] for key, record in records.items()}
@@ -208,7 +258,7 @@ def recommendation(metrics, catalog, task_type, domain, difficulty, basis="estim
         if (cost["median"] is None or group["evaluated"] < policy["evaluated"] or group["completed"] < policy["completed"] or
             group["completion_rate"] < policy["quality"] or cost["covered"] / group["completed"] < policy["cost_coverage"]):
             continue
-        # Requested labels are useful for display but cannot prove actual configuration.
+        # Assignment labels alone do not configure a worker; require CLI-reported values or launch flags.
         if not all(row["model_confirmed"] and row["effort_confirmed"] for row in group["tickets"] if row["outcome"] in ("completed", "needs_work")):
             continue
         try:
@@ -222,10 +272,11 @@ def recommendation(metrics, catalog, task_type, domain, difficulty, basis="estim
             continue
         eligible.append(group)
     if not eligible:
-        return {"status": "insufficient", "reason": "No configuration meets sample, quality, cost coverage, reported identity, and fresh catalog requirements.", "candidates": groups}
+        return {"status": "insufficient", "reason": "No configuration meets sample, quality, cost coverage, confirmed identity, and fresh catalog requirements.", "candidates": groups}
     eligible.sort(key=lambda group: group["costs"][basis]["median"])
-    if any(group["needs_work"] or group["pending"] for group in eligible):
-        return {"status": "review", "reason": "Eligible configurations have unfinished tickets; their outcome is provisional.", "candidates": eligible}
+    # Needs-work tickets already lower the completion rate. Pending ones matter only if they could still sink it.
+    if any(group["completed"] / (group["evaluated"] + group["pending"]) < policy["quality"] for group in eligible):
+        return {"status": "review", "reason": "Pending tickets could still bring an eligible configuration below the quality threshold.", "candidates": eligible}
     if len(eligible) > 1:
         best = eligible[0]["costs"][basis]["median"]
         next_cost = eligible[1]["costs"][basis]["median"]

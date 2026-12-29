@@ -1,44 +1,56 @@
 # bb_mini
 
-A local workflow for coordinating coding agents. Create tickets and launch workers through the CLI, track handoffs in Markdown, and review evidence on a live Board. Each monitored attempt runs in its own Git worktree.
+Coordinate coding agents from your terminal. Write tickets in Markdown, run Codex, Claude Code, or Antigravity on them, and review the evidence on a local Board before you merge.
 
-## Installation
+![The Board with tickets grouped by status](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/board.png)
 
-Run from the root of an existing project. Requires macOS or Linux, Python 3.10 or later, and `curl`.
+- **Isolated:** every attempt runs in its own Git worktree and branch.
+- **Reviewable:** a passing result needs a check, evidence, and a commit or pull request.
+- **Measured:** time, context, tokens, cost, and every tool call are recorded from the CLI's own output.
+- **Local:** plain files in `.bb/`, Python standard library only, no account or server.
+
+## Install
+
+Run from the root of a Git project. Requires macOS or Linux, Python 3.10 or later, and `curl`.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/tnbao91/bb_mini/main/install.sh | sh
 ```
 
-See the [installed directory tree](docs/installation.md#installed-directory-tree) for what appears in `.bb/`, and [installation and updates](docs/installation.md) for other install options.
+## Use
 
-Open a new Codex, Claude Code, or Antigravity session from the project root to use the [agent instructions added during installation](docs/installation.md#use-bb_mini-from-an-ai-session).
+**From an AI session:** open Codex, Claude Code, or Antigravity in the project and ask it to create a ticket and run a worker. The installer adds the instructions it needs.
 
-## Usage
+**From the terminal:**
 
 ```sh
+# 1. Create a ticket
 ./.bb/bb new T-1 --title "Validate save files" \
   --description "Check a save before loading it." \
   --acceptance "An invalid save leaves the active game intact."
-./.bb/bb run T-1 worker-1 -- codex exec --json \
+
+# 2. Open the Board at http://127.0.0.1:8765 (in another terminal)
+./.bb/bb serve
+
+# 3. Run a worker
+./.bb/bb run T-1 worker-1 -- codex exec --json --dangerously-bypass-approvals-and-sandbox \
   'Read the guide, ticket, and handoff at BB_GUIDE_PATH, BB_TICKET_PATH, and BB_HANDOFF_PATH. Work in BB_WORKTREE_PATH, run the checks, commit verified changes, and submit the verdict with BB_CLI_PATH report.'
+
+# 4. Review the evidence, merge with Git, then record the merge
+./.bb/bb done T-1 --merge-ref MERGE_COMMIT_SHA
 ```
 
-Run `./.bb/bb serve` in a separate terminal to open the [local Board](http://127.0.0.1:8765) while a worker is active. A passing handoff awaits your review. After merging through your Git workflow, use `./.bb/bb done` to record the merge. [Board guide](docs/board.md) · [Review and merge](docs/tickets.md#review-and-merge)
+This worker command gives Codex full permission. Read about [worker permissions](docs/worker-monitor.md#worker-permissions) first, or choose a narrower mode.
 
 ## Documentation
 
 | Guide | Covers |
 | --- | --- |
-| [Installation and updates](docs/installation.md) | Install, update, back up tool files, and use another project path |
-| [Tickets and handoffs](docs/tickets.md) | Create tickets, assign workers, record results, review, and close after merge |
-| [Worker monitoring](docs/worker-monitor.md) | Run workers in isolated Git worktrees and understand telemetry and token usage |
-| [Board](docs/board.md) | Review handoffs, answer worker questions, compare performance, and export snapshots |
-| [Model catalog](docs/model-sync.md) | Sync Claude Code, Codex, and Antigravity model and effort options |
-| [AI session guide](AI.md) | Ask an AI session with terminal access to run workflow commands |
+| [Installation](docs/installation.md) | Install, update, files, development |
+| [Tickets](docs/tickets.md) | Create, assign, record results, review, merge |
+| [Workers](docs/worker-monitor.md) | Launch commands, permissions, telemetry, cost, audit, logs |
+| [Board](docs/board.md) | Tickets, Workers, and Performance tabs, snapshots |
+| [Models and prices](docs/model-sync.md) | Sync models, effort levels, and API prices |
+| [AI session guide](AI.md) | Instructions that AI sessions and workers follow |
 
-For bugs or feature requests, use [GitHub Issues](https://github.com/tnbao91/bb_mini/issues).
-
-## License
-
-bb_mini is available under the [MIT License](LICENSE).
+Report bugs and ideas in [GitHub Issues](https://github.com/tnbao91/bb_mini/issues). bb_mini is available under the [MIT License](LICENSE).

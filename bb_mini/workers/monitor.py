@@ -11,6 +11,7 @@ from time import monotonic, sleep, time
 from uuid import uuid4
 
 from bb_mini.store import atomic_write
+from bb_mini.workers.audit import record_launch
 
 HEARTBEAT_SECONDS = 5
 STALE_SECONDS = 30
@@ -18,12 +19,17 @@ QUIET_SECONDS = 180
 LONG_SECONDS = 1800
 STOP_GRACE_SECONDS = 10
 MAX_EVENT_BYTES = 1024 * 1024
-RATE_CODES = {"rate_limit_error", "rate_limit_exceeded", "rate_limited", "usage_limit_reached",
+RATE_CODES = {"rate_limit", "rate_limit_error", "rate_limit_exceeded", "rate_limited", "usage_limit_reached",
               "insufficient_quota", "quota_exhausted", "resource_exhausted", "too_many_requests"}
+# Applied only to provider error messages. Wording comes from the Codex and Antigravity CLIs.
 RATE_MESSAGE = re.compile(
     r"^(?:error:\s*)?(?:rate limit(?: exceeded| reached| hit)\b|usage limit reached\b"
-    r"|you(?:'ve| have) (?:hit|reached) (?:your|the) (?:usage|rate|quota) limit\b"
-    r"|resource_exhausted\b|(?:http(?: status)?\s+)?429\b|too many requests\b)",
+    r"|you(?:['\u2019]ve| have) (?:hit|reached) (?:your|the) (?:usage|rate|quota) limit\b"
+    r"|you hit your spend cap\b|(?:you['\u2019]re|your workspace is) out of credits\b"
+    r"|quota exceeded\b|(?:(?:individual|third-party|model) )?quota reached\b"
+    r"|exceeded retry limit, last status: 429\b"
+    r"|resource_exhausted\b|(?:http(?: status)?\s+)?429\b|too many requests\b)"
+    r"|\berror 429\b|\bstatus: resource_exhausted\b|\bresource_exhausted \(code 429\)",
     re.IGNORECASE,
 )
 
@@ -104,15 +110,16 @@ def request_monitor_stop(handoff, monitor_id):
 def rate_limited(value):
     if isinstance(value, dict):
         if any(str(value.get(key, "")).lower() in RATE_CODES | {"429"}
-               for key in ("type", "code", "status", "status_code", "statusCode")):
+               for key in ("type", "code", "status", "status_code", "statusCode", "error_code", "api_error_status")):
             return True
         return rate_limited(value.get("message")) or rate_limited(value.get("error"))
-    return isinstance(value, str) and bool(RATE_MESSAGE.match(value.strip()))
+    return isinstance(value, str) and bool(RATE_MESSAGE.search(value.strip()))
 
 
 def decode_worker_event(line):
-    prefix = b"AGY_ERROR "
-    marked_error = line.startswith(prefix)
+    # agy prints `AGY_ERROR: {...}` on stderr.
+    prefix = b"AGY_ERROR"
+    marked_error = line.startswith((prefix + b":", prefix + b" "))
     if marked_error:
         line = line[len(prefix):].lstrip(b": ")
     if not line.startswith(b"{"):
@@ -162,12 +169,13 @@ def worker_event(event, marked_error):
     return None
 
 
-def read_files(process, streams, command_state, publish, recorder, check_stop):
+def read_files(process, streams, command_state, publish, recorder, check_stop, times=None):
     """Tail regular files owned by the worker; they survive a monitor crash."""
     next_publish = monotonic() + HEARTBEAT_SECONDS
     finished_at = None
     pending = {name: b"" for name in streams}
     discarded = {name: False for name in streams}
+    lines = dict.fromkeys(streams, 0)
 
     def consume(name, data, end):
         event, marked_error = decode_worker_event(data.strip())
@@ -201,6 +209,10 @@ def read_files(process, streams, command_state, publish, recorder, check_stop):
             for part in chunk.splitlines(keepends=True):
                 end += len(part)
                 complete = part.endswith(b"\n")
+                if complete:
+                    lines[name] += 1
+                    if times is not None and name == "stdout":
+                        times.write(f"{lines[name]} {command_state['last_output_at']:.3f}\n")
                 if not discarded[name]:
                     if len(pending[name]) + len(part) <= MAX_EVENT_BYTES:
                         pending[name] += part
@@ -223,6 +235,8 @@ def read_files(process, streams, command_state, publish, recorder, check_stop):
             if changed:
                 command_state["telemetry_truncated"] = True
             for name in streams:
+                if times is not None and name == "stdout" and (pending[name] or discarded[name]):
+                    times.write(f"{lines[name] + 1} {command_state['last_output_at']:.3f}\n")
                 if pending[name] and not discarded[name]:
                     consume(name, pending[name], streams[name][0].tell())
                     command_state[name + "_read_offset"] = streams[name][0].tell()
@@ -234,7 +248,11 @@ def read_files(process, streams, command_state, publish, recorder, check_stop):
 
 
 def monitor_command(argv, state, save, *, lock_fd, recorder=None, env=None, handoff=None, cwd=None):
-    """Run one caller-selected headless command and return its shell exit status."""
+    """Run one caller-selected headless command and return its shell exit status.
+
+    Standard input is closed because Codex and Claude Code read it until EOF,
+    so an inherited open pipe would keep the worker from ever starting its turn.
+    """
     def publish():
         state["last_heartbeat_at"] = time()
         save(state)
@@ -283,9 +301,11 @@ def monitor_command(argv, state, save, *, lock_fd, recorder=None, env=None, hand
         except BaseException:
             os.close(stdout_fd)
             raise
-        with os.fdopen(stdout_fd, "wb") as out, os.fdopen(stderr_fd, "wb") as err, \
+        record_launch(directory, argv, cwd or os.getcwd(), os.environ if env is None else env, state["started_at"])
+        times_fd = os.open(directory / "stdout.times", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(times_fd, "w", encoding="ascii", buffering=1) as times, os.fdopen(stdout_fd, "wb") as out, os.fdopen(stderr_fd, "wb") as err, \
              stdout_path.open("rb") as out_reader, stderr_path.open("rb") as err_reader, \
-             subprocess.Popen(argv, stdout=out, stderr=err, start_new_session=True,
+             subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=err, start_new_session=True,
                               pass_fds=(lock_fd,), env=env, cwd=cwd) as process:
             state.update(worker_pid=process.pid, stream_stdout=str(stdout_path), stream_stderr=str(stderr_path),
                          worker_start_marker=process_start_marker(process.pid),
@@ -295,7 +315,7 @@ def monitor_command(argv, state, save, *, lock_fd, recorder=None, env=None, hand
             state["phase"] = "running"
             publish()
             read_files(process, {"stdout": (out_reader, sys.stdout.buffer), "stderr": (err_reader, sys.stderr.buffer)},
-                       state, publish, recorder, check_stop)
+                       state, publish, recorder, check_stop, times)
             status = process.wait()
     except OSError:
         if process is None:

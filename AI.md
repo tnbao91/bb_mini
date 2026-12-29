@@ -1,24 +1,16 @@
 # Use bb_mini from an AI session
 
-Use this guide when the user asks you to manage a ticket in a project with a bb_mini installation. Work from the project root and run `./.bb/bb` through the session's terminal or shell tool. In the bb_mini source checkout, use `./bb` and omit the `.bb/` prefix from the data paths below.
+Follow this guide when the user asks you to manage a ticket, or when you are a monitored worker. Work from the project root and run `./.bb/bb`. In the bb_mini source checkout, run `./bb` and leave out the `.bb/` prefix in paths.
 
-Use the interactive session to coordinate tickets and launch monitored workers. Each worker implements and verifies its own assigned ticket in its dedicated worktree.
-
-## Default workflow for worker launches
-
-1. Read the ticket, its acceptance criteria and verification plan, and the current handoff if one exists. Use the ticket ID, project, worker, and provider/model/effort selected for the assignment. For parallel work, resolve the project and active attempt for each worker before launch.
-   If the user has not selected a provider/model/effort, run `./.bb/bb performance --type TYPE --domain DOMAIN --difficulty DIFFICULTY` (use `./bb` in the source checkout). Use the recommendation only when its status is `selected`; report its evidence and limitations. For `review` or `insufficient`, present the available evidence and ask the user to choose. Preserve any provider, model, or effort the user specifies; if a recommendation conflicts, ask rather than substitute. A request only to create or assign a ticket does not authorize starting a worker.
-   When the user specifies a model or effort, inspect `.bb/provider_models.json` (or `provider_models.json` in the source checkout) for that provider before assigning or launching. Match the requested model to the catalog's exact `id` or `cli_alias`, and check its `effort_levels`. For Antigravity, use the exact `effort_model_ids` entry for the requested effort when present. Record the selected model and effort in the handoff and pass the provider CLI's corresponding flags on launch; metadata alone does not configure the worker. If the provider or requested option is missing, stale, ambiguous, or effort support is unknown, run `./.bb/bb models --provider PROVIDER` (use `./bb` in the source checkout) and inspect the result. If still unresolved, report the limitation and ask the user rather than guessing or silently substituting another model or effort.
-2. Route every authorized launch through bb_mini. Use `./.bb/bb run T-1 worker-1 -- COMMAND` to create the handoff and start monitoring in one command. Put assignment options before `T-1`, as in `./.bb/bb run --provider codex --model MODEL_ID --effort medium T-1 worker-1 -- COMMAND`. For a previously assigned handoff awaiting launch, use `./.bb/bb monitor T-1 1 -- COMMAND` with its actual attempt number. When the user asks only for assignment, use `assign` and report that the worker is waiting to be launched. Before launching, check the separate permission requirements for the parent session and worker. [Worker permissions](docs/worker-monitor.md#worker-permissions)
-3. Enable the provider's structured stream from the start using the commands below. Tell the worker to read the files at `BB_GUIDE_PATH`, `BB_TICKET_PATH`, and `BB_HANDOFF_PATH`, work in `BB_WORKTREE_PATH` on `BB_WORKER_BRANCH`, save review evidence in `BB_EVIDENCE_DIR`, run the required checks, and submit its verdict with `BB_CLI_PATH report` before exiting. Put the provider/model/effort in the assignment when known, and set the applicable CLI flags in the worker command itself.
-4. If a worker needs a user decision, run `"$BB_CLI_PATH" ask "Question for the user"` and wait for the answer printed by the command. The live Board shows the question under Worker monitors. Continue the same task after receiving the answer; do not guess. This requires the worker command to support a long-running tool call.
-5. Keep the monitor attached through worker exit so it can receive terminal usage. If structured mode or monitoring cannot start, surface the launch problem instead of starting the worker directly. If the monitor reports lost or incomplete telemetry after launch, record the gap and continue with the available verification evidence.
-6. Verify the exact attempt on the Board or in a local Board snapshot from `bb board`. Check its `H-<n>.runtime.json`, then check that the matching Board handoff shows the process result, timeline and usage where the CLI reported them. If a monitor is offline, use `bb recover-trace TICKET ATTEMPT` to snapshot available output without restarting the worker; treat worker state and any unrecorded output as unknown. If usage, cost, model or effort is unavailable, say which value is missing or only requested. Preserve reported zero values and avoid relaunching the worker solely to recover telemetry.
-7. Verify that the handoff contains the worker's verdict and evidence. The monitor applies a submitted report after the worker exits. If the worker could not submit, use `bb result` after reviewing the available evidence. In the completion update, give the ticket and attempt, verdict, evidence reference, and any telemetry gap.
+Your session coordinates tickets and launches workers. Each worker implements and verifies one ticket in its own worktree.
 
 ## If you are the monitored worker
 
-Read the ticket and handoff paths in `BB_TICKET_PATH` and `BB_HANDOFF_PATH`. Complete the work and run the required checks in `BB_WORKTREE_PATH` on `BB_WORKER_BRANCH`. Save screenshots, recordings, or actual test output in `BB_EVIDENCE_DIR`. Commit the verified project changes before reporting `PASS`. Before exiting, submit the outcome using `BB_CLI_PATH`, the executable selected by the monitor. PASS requires at least one evidence file or HTTP(S) URL, a check, and a reference. If evidence cannot be produced, report the limitation rather than PASS.
+1. Read the files at `BB_GUIDE_PATH`, `BB_TICKET_PATH`, and `BB_HANDOFF_PATH`.
+2. Work in `BB_WORKTREE_PATH` on `BB_WORKER_BRANCH`, and run the ticket's checks.
+3. Save real test output, screenshots, or recordings in `BB_EVIDENCE_DIR`.
+4. If you need a user decision, run `"$BB_CLI_PATH" ask "Question"` and wait for the printed answer. Do not guess.
+5. Commit the verified changes, then submit your verdict before you exit:
 
 ```sh
 "$BB_CLI_PATH" report PASS --summary "Implemented validation" \
@@ -26,39 +18,60 @@ Read the ticket and handoff paths in `BB_TICKET_PATH` and `BB_HANDOFF_PATH`. Com
   --evidence "$BB_EVIDENCE_DIR/verification.log"
 ```
 
-For `FAIL`, include the failed check, reason, and evidence. For `BLOCKED`, supply `--blocker` and the next step when known. Include evidence when available and explain any gap. The monitor applies the current attempt's report after worker exit and worktree verification. A passing handoff enters **In Review** for the user to review the evidence and decide whether to merge.
+- `PASS` requires a check, evidence (a file or HTTP(S) URL), and a reference. For a GitHub.com project, use the full pull request URL as the reference. If you cannot produce evidence, report the limitation, not `PASS`.
+- `FAIL` requires the failed check, the reason, and evidence.
+- `BLOCKED` requires `--blocker`, and the next step when known.
 
-For a GitHub.com integration remote, include the full PR URL as the passing report reference so bb_mini can verify CI on the reviewed commit when recording the merge.
+## Launch a worker
 
-### Structured worker commands
+1. **Read** the ticket, its acceptance criteria and checks, and any current handoff.
+2. **Confirm that a launch is authorized.** A request to create or assign a ticket is not a request to start a worker.
+3. **Choose the configuration** as described below.
+4. **Launch through bb_mini**, never directly. Put bb_mini options before the ticket ID:
 
-Use one of these after `--` in `bb run` or `bb monitor` for an authorized worker launch. These use full permission by default; follow any narrower permission the user explicitly requests. Full permission is not limited to the project.
+   ```sh
+   ./.bb/bb run --provider codex --model MODEL_ID --effort medium T-1 worker-1 -- COMMAND
+   ```
 
-| Worker CLI | Command |
+   For an attempt that is already assigned, run `./.bb/bb monitor T-1 ATTEMPT -- COMMAND`.
+5. **Stay attached** until the worker exits. If structured output or monitoring cannot start, report the problem instead of starting the worker another way.
+6. **Verify the result** on the Board or in a snapshot: the verdict, its evidence, the process result, and the usage. If the worker submitted no verdict, review the evidence and use [`bb result`](docs/tickets.md#record-a-result).
+7. **Report** the ticket, attempt, verdict, evidence, and any missing telemetry. Say which values are unavailable or only requested. Do not run a worker again only to recover telemetry.
+
+### Worker commands
+
+| CLI | Command |
 | --- | --- |
-| Codex | `codex exec --json --dangerously-bypass-approvals-and-sandbox "<worker prompt>"` |
-| Claude Code | `claude -p --verbose --output-format stream-json --dangerously-skip-permissions "<worker prompt>"` |
-| Antigravity | `agy -p "<worker prompt>" --output-format stream-json --dangerously-skip-permissions` |
+| Codex | `codex exec --json --dangerously-bypass-approvals-and-sandbox "PROMPT"` |
+| Claude Code | `claude -p --verbose --output-format stream-json --include-partial-messages --include-hook-events --forward-subagent-text --dangerously-skip-permissions "PROMPT"` |
+| Antigravity | `agy -p "PROMPT" --output-format stream-json --dangerously-skip-permissions` |
 
-Use the [worker monitoring guide](docs/worker-monitor.md#model-token-usage) for the difference between worker usage, monitoring, and provider billing.
+Add the CLI's own `--model` and `--effort` flags; bb_mini's options only record them. Keep the output flags, which the audit needs.
 
-## Common requests
+These commands give full permission, which is not limited to the project. Use narrower permissions when the user asks for them. [Worker permissions](docs/worker-monitor.md#worker-permissions)
 
-| User request | Command or action |
+Tell the worker to read the three `BB_*_PATH` files, work in `BB_WORKTREE_PATH`, run the checks, commit, and submit its verdict with `BB_CLI_PATH report`.
+
+### Choose the model and effort
+
+- **The user chose:** keep that choice. Find the model's exact `id` or `cli_alias` in `.bb/provider_models.json` and check its `effort_levels`. For Antigravity, use the ID in `effort_model_ids`.
+- **The user did not choose:** run `./.bb/bb performance --type TYPE --domain DOMAIN --difficulty DIFFICULTY`. Use the recommendation only when its status is `selected`, and report its evidence. Otherwise, show the evidence and ask the user.
+- **The option is missing or outdated:** run `./.bb/bb models --provider PROVIDER`. If it is still unclear, ask. Never substitute another model or effort on your own.
+
+## Commands
+
+| User request | Command |
 | --- | --- |
-| Create a ticket | Run `./.bb/bb new T-1 --title "Title" --description "Scope" --acceptance "Acceptance criterion"`. When known, record `--type`, `--domain` and `--difficulty easy`, `medium`, or `hard`. |
-| Edit a ticket | After changing a ticket's content directly, run `./.bb/bb touch T-1` to record the update time. |
-| Assign a ticket | Read `.bb/tickets/T-1.md`. Run `./.bb/bb assign T-1 worker-1` and report the handoff path, such as `.bb/handoffs/T-1/H-1.md`. |
-| Record a result manually | Follow the [manual fallback](docs/tickets.md#record-a-result) after the monitor exits and the evidence has been reviewed. |
-| Find an attempt's evidence directory | Run `./.bb/bb evidence-dir T-1 1` before recording a manual result. |
-| Request changes after review | Run `./.bb/bb request-changes T-1 --attempt 1 --notes "Review feedback"`. |
-| Record a merge | After the user merges the PR, fetch the target branch if needed and run `./.bb/bb done T-1 --merge-ref MERGE_COMMIT_SHA`. |
-| Report status | Read the ticket and numbered handoff files. A `*.runtime.json` file stores optional monitoring evidence. |
-| Open the local board | Run `./.bb/bb serve` and report the local URL. |
-| Sync provider options | Run `./.bb/bb models`. Inspect `.bb/provider_models.json` for the available catalog and its source. |
+| Create a ticket | `./.bb/bb new T-1 --title "Title" --description "Scope" --acceptance "Criterion"`, plus `--type`, `--domain`, and `--difficulty` when known |
+| Edit a ticket | Change its Markdown, then `./.bb/bb touch T-1` |
+| Assign without launching | `./.bb/bb assign T-1 worker-1`, then report the handoff path |
+| Request changes | `./.bb/bb request-changes T-1 --attempt 1 --notes "Feedback"` |
+| Record a merge | After the user merges, `./.bb/bb done T-1 --merge-ref MERGE_COMMIT_SHA` |
+| Open the Board | `./.bb/bb serve`, then report the local URL |
+| Report status | Read the ticket and its handoffs |
+| Explain what a worker did | `./.bb/bb audit T-1 [ATTEMPT]`; cite the evidence column |
+| Recover an offline monitor | `./.bb/bb recover-trace T-1 ATTEMPT`; treat the worker's state as unknown |
+| Sync models and prices | `./.bb/bb models` |
+| Remove old logs | `./.bb/bb prune` to preview |
 
-Use the ticket ID, worker name, attempt number, provider, model, effort, and branch from the user's request when they apply. Record optional assignment metadata with `--provider`, `--model`, `--effort`, `--branch`, `--note`, or `--attach`. The selected CLI's own flags control the actual model and effort.
-
-When creating or assigning a ticket without a user-selected configuration, consult `bb performance` after identifying its type, domain, and difficulty. Report the selected configuration or ask the user when the evidence is insufficient; do not create an assignment when the user only requested ticket creation.
-
-Report command errors with the affected paths.
+Ask the user before you add `--apply` to `prune` or `--discard-ignored` to `done`, and show what would be deleted. Report command errors with the affected paths.

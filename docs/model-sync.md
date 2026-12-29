@@ -1,27 +1,32 @@
-# Model and effort catalog
-
-Initialization attempts one sync for all providers. Missing or unavailable CLIs do not prevent installation; the installer reports failures and you can retry after installing or signing in to the affected CLI.
-
-Run from the root of an installed project:
+# Models and prices
 
 ```sh
-./.bb/bb models
-./.bb/bb models --provider antigravity
-./.bb/bb models --provider claude-code --provider codex --output /path/to/catalog.json
+./.bb/bb models                    # All providers
+./.bb/bb models --provider codex   # One provider; repeat the option for more
 ```
 
-From the source checkout, use `./bb models` or `python3 sync_models.py`. The script uses local provider CLI metadata:
+This saves each provider's models, effort levels, and prices in `.bb/provider_models.json`. The installer runs it once; run it again to refresh. It does not use model tokens.
 
-| Provider flag | Source |
+If a provider fails, its earlier data is kept, the others are still saved, and the command exits with an error. Check that the CLI is installed and signed in, then retry. `--output PATH` writes another file.
+
+## Models
+
+| Provider | Source |
 | --- | --- |
-| `claude-code` | Claude Code initialization metadata and supported effort options |
-| `codex` | Codex app server `model/list`, with a local catalog fallback |
-| `antigravity` | `agy models`, including effort-specific IDs when the CLI reports them |
+| `claude-code` | Claude Code's initialization metadata |
+| `codex` | Codex app server, or its local catalog |
+| `antigravity` | `agy models` |
 
-The default output is `.bb/provider_models.json` in an installed project, or `provider_models.json` in the source checkout. Provider entries record their source and update time. `bb performance` uses the default catalog path to check the model, effort, and age of entries before recommending a configuration. [Performance](board.md#performance)
+The catalog keeps the newest version of each model family. For Antigravity, `effort_model_ids` holds the exact ID for each effort. `bb performance` recommends a configuration only when the catalog confirms it.
 
-If a provider fails, existing data for it is retained and successful providers are still saved. The command exits nonzero on any failure. Confirm the failing CLI is installed and authenticated, then retry that provider alone.
+## Prices
 
-Concurrent refreshes for different providers merge into the same catalog. If the existing catalog cannot be read, correct the file or choose a fresh destination with `--output`.
+| Provider | Official page |
+| --- | --- |
+| `claude-code` | [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing.md) |
+| `codex` | [OpenAI](https://developers.openai.com/api/docs/pricing.md) |
+| `antigravity` | [Google](https://ai.google.dev/gemini-api/docs/pricing.md.txt) |
 
-Model sync reads metadata without starting a model inference turn. Use the catalog to choose options and pass them to the provider CLI when launching a worker. The catalog keeps the highest reported version for recognized families. If a requested model or effort is absent or unknown, refresh the catalog and confirm the available options with the user. Antigravity's `effort_model_ids` map contains the exact IDs for efforts reported by that CLI. [Worker monitoring](worker-monitor.md)
+The command downloads these pages with `curl`, about 0.2 MB in total, and sends no project data. It reads standard API prices, including long-context rates and announced changes with their start dates. A price it does not fully understand is left out. If a page changes its layout, the command says so.
+
+Prices are used to [estimate the cost](worker-monitor.md#cost) of runs whose CLI reports none.

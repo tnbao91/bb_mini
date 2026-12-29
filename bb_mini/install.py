@@ -11,7 +11,7 @@ from bb_mini.store import ROOT, WorkflowError, atomic_write, write_lock
 LEGACY_PACKAGE_FILES = {
     "board.css", "board_design.css", "board_performance.js", "board_template.html",
     "board_theme.js", "board_viewer.js", "vendor/highlight-LICENSE", "vendor/highlight.min.js",
-    "worker_health.py", "worker_questions.py", "worker_telemetry.py", "worker_trace.py",
+    "sync_models.py", "worker_health.py", "worker_questions.py", "worker_telemetry.py", "worker_trace.py",
     "workflow_board.py", "workflow_evidence.py", "workflow_github.py", "workflow_install.py",
     "workflow_investigation.py", "workflow_performance.py", "workflow_store.py",
     "workflow_telemetry_view.py", "workflow_worktree.py",
@@ -133,7 +133,7 @@ def init_project(project):
     print(f"Initialized {destination}")
     print("Syncing provider model catalog...", flush=True)
     try:
-        result = subprocess.run([sys.executable, "-B", str(destination / "sync_models.py")], check=False)
+        result = subprocess.run([sys.executable, "-B", str(destination / "workflow.py"), "models"], check=False)
         if result.returncode:
             print("Model sync was incomplete. Run ./.bb/bb models to retry the failed providers.", file=sys.stderr)
     except OSError as error:

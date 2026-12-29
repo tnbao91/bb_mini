@@ -131,7 +131,7 @@ def verify_committed_work(project, path, branch, env):
     return resolve_commit(path, env, "HEAD")
 
 
-def clean_merged_worktrees(root, project, env, attempts, merged, reviewed_head):
+def clean_merged_worktrees(root, project, env, attempts, merged, reviewed_head, *, discard_ignored=False):
     cleanup = []
     for attempt, body in attempts:
         if not attempt.get("worktree"):
@@ -146,8 +146,13 @@ def clean_merged_worktrees(root, project, env, attempts, merged, reviewed_head):
             raise WorkflowError(f"Worker branch {branch} contains changes outside the verified merge.")
         if path.exists():
             verify_worktree(project, path, branch, env)
-            if git(path, env, "status", "--porcelain", "--untracked-files=all", "--ignored").stdout:
+            if git(path, env, "status", "--porcelain", "--untracked-files=all").stdout:
                 raise WorkflowError(f"Worktree {path} contains local changes or files. Preserve them before cleanup.")
+            ignored = git(path, env, "status", "--porcelain", "--ignored").stdout.splitlines()
+            if ignored and not discard_ignored:
+                names = ", ".join(line[3:] for line in ignored[:5]) + (", …" if len(ignored) > 5 else "")
+                raise WorkflowError(f"Worktree {path} contains only files ignored by Git ({names}). Preserve any you need, "
+                                    "then repeat the command with --discard-ignored.")
         cleanup.append((attempt, body, ref, path, tip))
 
     for attempt, body, ref, path, tip in cleanup:

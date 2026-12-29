@@ -1,6 +1,6 @@
 """Render ticket records and serve the local HTML board."""
 
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -21,17 +21,26 @@ from bb_mini.workers.questions import answer_worker, question_alive, read_questi
 from bb_mini.workers.trace import recover_trace, redact, trace_dir
 from bb_mini.evidence import PREFIX, local_evidence, open_evidence
 from bb_mini.store import (
-    RESULT_STATES, ROOT, STATES, WorkflowError, atomic_write, attempt_path, load_attempts, load_project_records, monitor_lock, pending_dependencies,
-    ticket_id, ticket_paths, ticket_state, timestamp,
+    RESULT_STATES, ROOT, STATES, TICKET_ID, WorkflowError, atomic_write, attempt_path, load_attempts, load_project_records, monitor_lock, pending_dependencies,
+    ticket_id, ticket_label, ticket_paths, ticket_state, timestamp,
 )
 from bb_mini.board import ASSETS
+from bb_mini.performance import load_policy
+from bb_mini.workers.telemetry import database_path, load_telemetry, read_connection
 from bb_mini.board.views import (
-    evidence_link, load_telemetry, read_trace, render_comparison, render_investigation, render_run, render_ticket_totals,
-    render_timeline, trace_evidence,
-    ticket_label, syntax_text, highlight_script, design_css, theme_script, HIGHLIGHT_CSS, SYNTAX_CSS, THEME_CONTROL,
+    activity_placeholder, evidence_link, markdown_html, render_activity, render_comparison, render_run, render_ticket_totals,
+    render_timeline, syntax_text, highlight_script, design_css, theme_script, HIGHLIGHT_CSS, SYNTAX_CSS, THEME_CONTROL,
 )
 
 BOARD_REFRESH_SECONDS = 60
+# The Board is one self-contained page, so its scripts and styles are inline.
+SECURITY_HEADERS = {
+    "Content-Security-Policy": ("default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; "
+                                "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"),
+    "X-Frame-Options": "DENY",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+}
 STATE_STYLES = {state: state.lower().replace(" ", "-") for state in STATES}
 
 
@@ -57,11 +66,16 @@ def ticket_times(ticket, attempts):
     return valid(ticket.get("created_at")), updated, completed
 
 
-def time_html(value):
+def time_html(value, *, relative=False):
     if value is None:
         return "Not recorded"
     stamp = value.astimezone(timezone.utc).isoformat(timespec="seconds")
-    return f"<time class='ticket-time' datetime='{html_text(stamp)}'>{html_text(stamp)}</time>"
+    return f"<time class='ticket-time'{' data-relative' if relative else ''} datetime='{html_text(stamp)}'>{html_text(stamp)}</time>"
+
+
+def epoch_html(value, attribute):
+    """A Unix time the page turns into an age or a running duration."""
+    return time_html(datetime.fromtimestamp(value, timezone.utc)).replace("class='ticket-time'", f"class='ticket-time' {attribute}")
 
 
 def html_text(value):
@@ -71,7 +85,7 @@ def html_text(value):
 def render_evidence(root, identifier, attempt, *, live=False):
     entries = attempt.get("evidence") or []
     if not entries:
-        return "<p class='panel-note'>No evidence recorded for this attempt.</p>"
+        return ""
     items = []
     for index, entry in enumerate(entries):
         if not isinstance(entry, str):
@@ -89,7 +103,7 @@ def render_evidence(root, identifier, attempt, *, live=False):
             items.append(f"<li>{html_text(name)} · unavailable</li>")
             continue
         if not live:
-            items.append(f"<li>{html_text(name)} · local evidence is available on the live Board, not embedded in this snapshot</li>")
+            items.append(f"<li>{html_text(name)} · open it on the live Board; files are not embedded in this snapshot</li>")
             continue
         url = "/worker-evidence?" + urlencode({"ticket": identifier, "attempt": attempt["attempt"], "index": index})
         link = f"<a href='{html_text(url)}' target='_blank' rel='noreferrer'>{html_text(name)}</a>"
@@ -104,25 +118,73 @@ def render_evidence(root, identifier, attempt, *, live=False):
     return "<h4>Evidence</h4><ul class='attempt-evidence'>" + "".join(items) + "</ul>"
 
 
-def render_monitors(root, attempts, control_token=None):
-    rows = []
+def control_form(action, token, button, hidden, *, content=""):
+    fields = "".join(f"<input type='hidden' name='{name}' value='{html_text(value)}'>" for name, value in {"token": token, **hidden}.items())
+    return f"<form action='/worker-monitors/{action}' method='post'>{fields}{content}<button type='submit'>{button}</button></form>"
+
+
+def pending_question(handoff, runtime):
+    """The question this monitor's worker is blocked on, if its process still waits for it."""
+    question = next((item for item in reversed(read_questions(handoff))
+                     if item.get("status") in ("waiting", "answered") and item.get("monitor") == runtime.get("monitor_id")), None)
+    return question, bool(question and question_alive(question))
+
+
+def latest_steps(root, active):
+    """The last recorded step and model of each running attempt."""
+    if not active or not database_path(root).exists():
+        return {}
+    with read_connection(root) as connection:
+        return {key: connection.execute(
+            """SELECT r.model, e.at, e.kind, e.detail FROM runs r LEFT JOIN events e ON e.run_id = r.id
+               WHERE r.ticket_id = ? AND r.attempt = ? ORDER BY e.sequence DESC LIMIT 1""", key).fetchone() for key in active}
+
+
+def render_monitors(root, attempts, control_token=None, tickets=None):
+    """Workers that need the user, workers that are running, then finished ones."""
+    waiting, running, finished = [], [], []
     for identifier, handoffs in attempts.items():
         if not handoffs:
             continue
         attempt, _ = handoffs[-1]
         sequence = attempt["attempt"]
         handoff = attempt_path(root, identifier, sequence)
-        control = ""
-        priority = 1
+        ticket = (tickets or {}).get(identifier) or {}
+        hidden = {"ticket": identifier, "attempt": sequence}
+        detail = question_html = controls = ""
+        runtime, active, attention = None, False, False
         try:
             runtime = read_runtime(handoff)
-            if runtime is None:
-                label = "Not monitored"
+            active = runtime is not None and runtime["phase"] not in TERMINAL_HEALTH and monitor_active(runtime)
+            if active:
+                monitor_id = runtime.get("monitor_id")
+                hidden["monitor"] = monitor_id
+                stopping = runtime.get("interrupt_requested") or stop_requested(handoff, monitor_id)
+                label = "Stopping" if stopping else "Starting" if runtime["phase"] == "starting" else "Running"
+                question, alive = pending_question(handoff, runtime)
+                if question and not alive:
+                    label, detail, attention = "Question interrupted", "The worker stopped waiting for an answer. Check whether it is still working.", True
+                elif question and not stopping:
+                    attention = question["status"] == "waiting"
+                    label = "Waiting for your answer" if attention else "Answer sent"
+                    question_html = f"<p class='worker-question'>{html_text(question['question'])}</p>"
+                    if attention and control_token:
+                        question_html += control_form("answer", control_token, "Send answer", {**hidden, "question": question["id"]}, content=(
+                            "<textarea name='answer' maxlength='4000' rows='2' aria-label='Answer' placeholder='Type your answer' required></textarea>"))
+                elif not stopping:
+                    notices = [item for item in health_notices(attempt, runtime) if item[0] != "Long-running session"]
+                    if notices:
+                        (label, detail), attention = notices[0], True
+                if control_token and monitor_id and not stopping and attempt["result"] is None:
+                    controls = control_form("stop", control_token, "Stop worker", hidden)
+            elif attempt["result"] is not None:
+                label = "Merged" if ticket.get("merge") else "Changes requested" if attempt.get("review") else attempt["result"]
+            elif runtime is None:
+                label, detail, attention = "Not monitored", "This assignment has no worker monitor.", True
             elif runtime["phase"] in TERMINAL_HEALTH:
-                label = TERMINAL_HEALTH[runtime["phase"]][0]
-                priority = 2
-            elif not monitor_active(runtime):
-                label = "Monitor offline · Worker status unknown"
+                (label, detail), attention = health_notices(attempt, runtime)[0], True
+            else:
+                label, detail, attention = "Monitor offline", "The worker may still be running. Its status is unknown.", True
                 follow = {}
                 try:
                     follow = json.loads((trace_dir(root, identifier, sequence) / "follow.json").read_text(encoding="utf-8"))
@@ -132,174 +194,203 @@ def render_monitors(root, attempts, control_token=None):
                              and type(follow.get("heartbeat_at")) in (int, float)
                              and 0 <= time() - follow["heartbeat_at"] < 10)
                 if following:
-                    label = "Recovery monitor active · Worker status unknown"
+                    detail = "A recovery monitor is following its output. The worker's status is unknown."
                 elif isinstance(follow, dict) and follow.get("phase") == "failed":
-                    label = "Trace recovery failed · Worker status unknown"
+                    detail = "Recovering its output failed. The worker's status is unknown."
                 if control_token and not following and runtime.get("phase") in ("starting", "running"):
-                    control = ("<form action='/worker-monitors/recover' method='post'>"
-                               f"<input type='hidden' name='token' value='{html_text(control_token)}'>"
-                               f"<input type='hidden' name='ticket' value='{html_text(identifier)}'>"
-                               f"<input type='hidden' name='attempt' value='{sequence}'>"
-                               "<button type='submit'>Recover available trace</button></form>")
-            else:
-                priority = 0
-                monitor_id = runtime.get("monitor_id")
-                stopping = runtime.get("interrupt_requested") or stop_requested(handoff, monitor_id)
-                label = "Stopping" if stopping else ("Starting" if runtime["phase"] == "starting" else "Running")
-                questions = read_questions(handoff)
-                pending = next((q for q in reversed(questions) if q.get("status") in ("waiting", "answered") and q.get("monitor") == monitor_id), None)
-                if pending and not question_alive(pending):
-                    label = "Question interrupted · worker status unknown"
-                    pending = None
-                if pending and not stopping:
-                    label = "Waiting for input" if pending["status"] == "waiting" else "Answer sent · awaiting worker"
-                    control += f"<p>{html_text(pending['question'])}</p>"
-                    if pending["status"] == "waiting" and control_token:
-                        control += ("<form action='/worker-monitors/answer' method='post'>"
-                                    f"<input type='hidden' name='token' value='{html_text(control_token)}'>"
-                                    f"<input type='hidden' name='ticket' value='{html_text(identifier)}'>"
-                                    f"<input type='hidden' name='attempt' value='{sequence}'>"
-                                    f"<input type='hidden' name='monitor' value='{html_text(monitor_id)}'>"
-                                    f"<input type='hidden' name='question' value='{html_text(pending['id'])}'>"
-                                    "<label>Answer <textarea name='answer' maxlength='4000' required></textarea></label>"
-                                    "<button type='submit'>Send answer</button></form>")
-                if control_token and monitor_id and not stopping and attempt["result"] is None:
-                    control += (
-                        "<form action='/worker-monitors/stop' method='post'>"
-                        f"<input type='hidden' name='token' value='{html_text(control_token)}'>"
-                        f"<input type='hidden' name='ticket' value='{html_text(identifier)}'>"
-                        f"<input type='hidden' name='attempt' value='{sequence}'>"
-                        f"<input type='hidden' name='monitor' value='{html_text(monitor_id)}'>"
-                        "<button type='submit'>Stop worker</button></form>"
-                    )
+                    controls = control_form("recover", control_token, "Recover output", hidden)
         except (OSError, ValueError, KeyError, TypeError, WorkflowError):
-            label = "Monitoring data unavailable"
-        if attempt["result"] is not None and priority != 0:
-            priority = 2
-        identifier = html_text(identifier)
-        group = ("live", "attention", "ended")[priority]
-        rows.append((priority,
-            f"<article class='monitor-card surface' data-monitor-group='{group}'>"
-            f"<div><h3>{html_text(attempt['worker'])}</h3>"
-            f"<a href='#attempt-{identifier}-{sequence}'>{identifier} · H-{sequence} ↗</a></div>"
-            f"<span class='badge monitor-{group}'>{label}</span>"
-            f"<div class='monitor-actions'>{control}</div></article>"
-        ))
-    if not rows:
-        return "<p class='empty-message'>No worker handoffs yet.</p>"
-    rows.sort(key=lambda row: row[0])
-    return "".join(row for _, row in rows)
+            label, detail, attention = "Monitoring data unavailable", "The Board could not read this attempt's monitoring data.", True
+        row = {"id": identifier, "attempt": attempt, "title": ticket.get("title", ""), "label": label, "detail": detail, "controls": controls,
+               "question": question_html, "runtime": runtime or {}, "active": active}
+        (waiting if attention else running if active else finished).append(row)
+
+    try:
+        steps = latest_steps(root, [(row["id"], row["attempt"]["attempt"]) for row in (*waiting, *running) if row["active"]])
+    except (OSError, sqlite3.Error):
+        steps = {}
+
+    def link(row):
+        return (f"<a href='#attempt-{html_text(row['id'])}-{row['attempt']['attempt']}'>"
+                f"<span class='ticket-id'>{html_text(row['id'])}</span> {html_text(row['title'] or 'Open ticket')}</a>")
+
+    def card(row, group):
+        model, at, kind, step = steps.get((row["id"], row["attempt"]["attempt"])) or (None,) * 4
+        who = [html_text(row["attempt"]["worker"]), html_text(model) if model else "", f"H-{row['attempt']['attempt']}"]
+        started = row["runtime"].get("started_at")
+        if row["active"] and type(started) in (int, float):
+            who.append(f"running for {epoch_html(started, 'data-elapsed')}")
+        latest = (f"<p class='worker-now'>{html_text(kind)}{f' <code>{html_text(step)}</code>' if step else ''} · {epoch_html(at, 'data-relative')}</p>"
+                  if kind and row["active"] and not row["question"] else "")
+        detail = f"<p>{html_text(row['detail'])}</p>" if row["detail"] else ""
+        return (f"<article class='worker-card surface'{' data-attention' if group == 'attention' else ''}><div class='worker-head'><h3>{link(row)}</h3>"
+                f"<span class='badge monitor-{group}'>{html_text(row['label'])}</span></div>"
+                f"<p class='panel-note'>{' · '.join(filter(None, who))}</p>"
+                f"{detail}{latest}{row['question']}{row['controls']}</article>")
+
+    def ended(row):
+        finished_at = row["runtime"].get("finished_at")
+        if type(finished_at) in (int, float):
+            return finished_at
+        _, updated, _ = ticket_times({}, [(row["attempt"], "")])
+        return updated.timestamp() if updated else 0
+
+    def line(row):
+        tone = "done" if row["label"] == "Merged" else "needs-work" if row["label"] == "Changes requested" else STATE_STYLES[RESULT_STATES[row["attempt"]["result"]]]
+        return (f"<li>{link(row)}<span class='panel-note'>{html_text(row['attempt']['worker'])} · H-{row['attempt']['attempt']}</span>"
+                f"<span class='badge {tone}'>{html_text(row['label'])}</span><span class='panel-note'>{epoch_html(ended(row), 'data-relative') if ended(row) else ''}</span></li>")
+
+    if not (waiting or running or finished):
+        return "<p class='empty-message'>No workers yet. Start one with <code>bb run</code> and it will appear here.</p>"
+    finished.sort(key=ended, reverse=True)
+    output = "".join(f"<h2>{title}</h2><div class='worker-cards'>{''.join(card(row, group) for row in rows)}</div>"
+                     for title, group, rows in (("Needs attention", "attention", waiting), ("Running", "live", running)) if rows)
+    if not (waiting or running):
+        output += "<p class='empty-message'>No worker is running.</p>"
+    if finished:
+        output += f"<h2>Finished</h2><ul class='worker-list surface'>{''.join(map(line, finished[:8]))}</ul>"
+        if len(finished) > 8:
+            output += (f"<details data-detail='finished'><summary>Show {len(finished) - 8} more</summary>"
+                       f"<ul class='worker-list surface'>{''.join(map(line, finished[8:]))}</ul></details>")
+    return output
 
 
+def command_html(command):
+    return (f"<div class='command'><code>{html_text(command)}</code>"
+            f"<button type='button' data-copy='{html_text(command)}'>Copy</button></div>")
 
-def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False):
+
+def next_step(root, identifier, state, latest, waiting, notices):
+    """What the user can do now, with the command for it."""
+    cli = "./.bb/bb" if root.name == ".bb" else "./bb"
+    start = command_html(f"{cli} run {identifier} WORKER -- COMMAND")
+    if state == "Done":
+        return ""
+    if state == "In Progress":
+        if not notices:
+            return "<p>The worker is running. No action needed.</p>"
+        content = "".join(f"<p><strong>{html_text(title)}.</strong> {html_text(detail)}</p>" for title, detail in notices)
+        if notices[0][0] == "Waiting for your answer":
+            return content + "<p><a href='#monitors'>Answer in Workers</a></p>"
+        if notices[0][0] in {title for title, _ in TERMINAL_HEALTH.values()} | {"Worker worktree issue"}:
+            content += command_html(f"{cli} result {identifier} {latest['attempt']} PASS|FAIL|BLOCKED --summary \"SUMMARY\"")
+        return content
+    if waiting:
+        return "<p>Waiting for " + ", ".join(f"<a href='#ticket-{html_text(item)}'>{html_text(item)}</a>" for item in waiting) + " to be merged.</p>"
+    if state == "In Review":
+        return ("<p>Review the checks and evidence. After you merge the change, record it:</p>"
+                + command_html(f"{cli} done {identifier} --merge-ref COMMIT")
+                + "<p>Or send it back with your feedback:</p>"
+                + command_html(f"{cli} request-changes {identifier} --attempt {latest['attempt']} --notes \"FEEDBACK\""))
+    if state == "Ready":
+        return "<p>Ready to start. Ask your AI agent to work on it, or run a worker:</p>" + start
+    return ("<p>Resolve the blocker, then start another attempt:</p>" if state == "Blocked" else "<p>Start another attempt:</p>") + start
+
+
+def render_attempt(root, ticket, attempt, handoff_body, run, *, live, activity, newest):
+    """One attempt, from its outcome down to its raw record. Returns the HTML and its open notices."""
+    identifier = html_text(ticket["id"])
+    handoff = attempt_path(root, ticket["id"], attempt["attempt"])
+    key = f"{identifier}-{handoff.stem}"
+    questions = []
+    try:
+        runtime = read_runtime(handoff)
+        notices = health_notices(attempt, runtime)
+        if monitor_active(runtime):
+            question, alive = pending_question(handoff, runtime)
+            if alive:
+                notices = [item for item in notices if item[0] != "Worker may be stalled"]
+                notices.insert(0, ("Waiting for your answer", question["question"]) if question["status"] == "waiting" else
+                               ("Answer sent", "The worker has not received it yet."))
+    except (OSError, ValueError, KeyError, TypeError, OverflowError, WorkflowError):
+        runtime = None
+        notices = [("Monitoring data unavailable", "The Board could not read this attempt's monitoring data.")]
+    result, tone = (attempt["result"], STATE_STYLES[RESULT_STATES[attempt["result"]]]) if attempt["result"] else ("In progress", "in-progress")
+    review = attempt.get("review")
+    if review:
+        result, tone = "Changes requested", "needs-work"
+    parts = [f"<p class='attempt-summary'>{html_text(attempt['summary'])}</p>" if attempt.get("summary") else ""]
+    if isinstance(review, dict) and review.get("notes"):
+        parts.append(f"<p class='callout needs-work'><strong>Your feedback</strong> {html_text(review['notes'])}</p>")
+    if attempt.get("blocker"):
+        parts.append(f"<p class='callout blocked'><strong>Blocker</strong> {html_text(attempt['blocker'])}</p>")
+    parts += [f"<p class='callout needs-work'><strong>Review warning</strong> {html_text(item)}</p>" for item in attempt.get("warnings") or []]
+    if not newest:  # The newest attempt's notices are in the next step.
+        parts += [f"<p class='callout needs-work'><strong>{html_text(title)}</strong> {html_text(detail)}</p>" for title, detail in notices]
+    if attempt.get("result") is None:
+        try:
+            staged = json.loads(handoff.with_suffix(".result.runtime.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            staged = None
+        if isinstance(staged, dict):
+            error = (runtime or {}).get("result_error") or (runtime or {}).get("worktree_error")
+            if error:
+                guidance = f"{html_text(redact(str(error)))} Review the evidence, resolve the issue, then use <code>bb result</code>."
+            elif monitor_active(runtime):
+                guidance = "The monitor applies the report after the worker exits."
+            elif runtime and runtime.get("phase") in ("starting", "running"):
+                guidance = "The monitor is offline. Verify the worker state before recording the result with <code>bb result</code>."
+            else:
+                guidance = "Review the staged report and the worker output before recording the result with <code>bb result</code>."
+            parts.append(f"<details data-detail='{key}-staged'><summary>Worker report staged · not applied</summary>"
+                         f"<p><strong>{html_text(staged.get('result', ''))}</strong> {guidance}</p>"
+                         f"<pre>{syntax_text(json.dumps(redact(staged), ensure_ascii=False, indent=2), 'json')}</pre></details>")
+    if attempt.get("checks"):
+        parts.append("<h4>Checks</h4><ul class='checks'>" + "".join(f"<li>{html_text(check)}</li>" for check in attempt["checks"]) + "</ul>")
+    if attempt.get("reference"):
+        parts.append(f"<h4>Change</h4><p>{evidence_link(attempt['reference'])}</p>")
+    parts.append(render_evidence(root, ticket["id"], attempt, live=live))
+    incomplete = bool(runtime and (runtime.get("telemetry_error") or runtime.get("telemetry_truncated")))
+    model = " · ".join(attempt[name] for name in ("model", "provider", "effort") if attempt.get(name))
+    if run is not None:
+        parts.append(render_run(run, attempt, incomplete=incomplete))
+    elif model:
+        parts.append(f"<p class='panel-note'>{html_text(model)}</p>")
+    try:
+        # The next step already shows a question that still waits for an answer.
+        questions = [item for item in read_questions(handoff)
+                     if isinstance(item, dict) and not (newest and notices and notices[0] == ("Waiting for your answer", item.get("question")))]
+    except (OSError, ValueError, WorkflowError):
+        parts.append("<p class='panel-note'>Worker questions could not be read.</p>")
+    if questions:
+        parts.append("<h4>Questions</h4><dl class='exchange'>" + "".join(
+            f"<dt>{html_text(item.get('question', ''))}</dt><dd>{html_text(item['answer']) if item.get('answer') else 'No answer yet.'}</dd>"
+            for item in questions) + "</dl>")
+    if live and (run is not None or trace_dir(root, ticket["id"], attempt["attempt"]).is_dir()):
+        parts.append(activity_placeholder(ticket["id"], attempt["attempt"]))
+    elif activity and not live:
+        content = render_activity(root, ticket["id"], attempt, run, runtime)
+        if content:
+            parts.append(f"<details class='worker-activity' data-detail='{key}-activity'><summary>Worker activity</summary>{content}</details>")
+    checkout = (f"<p>Branch <code>{html_text(attempt.get('branch'))}</code><br>Worktree <code>{html_text(root / attempt['worktree'])}</code></p>"
+                if attempt.get("worktree") else "")
+    parts.append(f"<details data-detail='{key}-record'><summary>Handoff record</summary>{checkout}{markdown_html(handoff_body)}</details>")
+    return (
+        f"<details class='handoff' id='attempt-{identifier}-{attempt['attempt']}' data-detail='{key}'{' open' if newest else ''}>"
+        f"<summary><span>{handoff.stem} · {html_text(attempt['worker'])}</span><span class='badge {tone}'>{html_text(result)}</span></summary>"
+        f"<div class='attempt-body'>{''.join(parts)}</div></details>"
+    ), notices
+
+
+def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False, activity=True):
     identifier = html_text(ticket["id"])
     created, updated, completed = ticket_times(ticket, attempts)
-    updated_sort = str(int(updated.timestamp() * 1000)) if updated else ""
     state = ticket_state(ticket, attempts, tickets)
     waiting = pending_dependencies(ticket, tickets)
-    history = []
-    ticket_runs = []
-    for attempt, handoff_body in reversed(attempts):
-        handoff = attempt_path(root, ticket["id"], attempt["attempt"])
-        result = html_text(attempt["result"] or "Active attempt")
-        tone = STATE_STYLES[RESULT_STATES[attempt["result"]]] if attempt["result"] else "in-progress"
-        if attempt.get("review"):
-            result += " · Changes requested"
-            tone = "needs-work"
-        worker = html_text(attempt["worker"])
-        summary = f"<p class='attempt-summary'>{html_text(attempt['summary'])}</p>" if attempt.get("summary") else ""
-        model = " / ".join(attempt.get(key) or "" for key in ("provider", "model", "effort")).strip(" /")
-        model_html = f"<p>{html_text(model)}</p>" if model else ""
-        try:
-            runtime = read_runtime(handoff)
-            notices = health_notices(attempt, runtime)
-            if monitor_active(runtime):
-                pending = next((q for q in reversed(read_questions(handoff))
-                                if q.get("status") in ("waiting", "answered")
-                                and q.get("monitor") == runtime.get("monitor_id") and question_alive(q)), None)
-                if pending:
-                    notices = [item for item in notices if item[0] != "Worker may be stalled"]
-                    notices.append(("Waiting for input" if pending["status"] == "waiting" else "Answer sent",
-                                    "Open Worker monitors to respond." if pending["status"] == "waiting" else "Waiting for the worker to receive the answer."))
-        except (OSError, ValueError, KeyError, TypeError, OverflowError, WorkflowError):
-            runtime = None
-            notices = [("Monitoring data unavailable", "The board could not read this attempt's monitoring data.")]
-        run = runs.get((ticket["id"], attempt["attempt"]))
-        staged_report = ""
-        if attempt.get("result") is None:
-            try:
-                staged = json.loads(handoff.with_suffix(".result.runtime.json").read_text(encoding="utf-8"))
-                if isinstance(staged, dict):
-                    result_error = (runtime or {}).get("result_error") or (runtime or {}).get("worktree_error")
-                    if result_error:
-                        guidance = f"{html_text(redact(str(result_error)))} Review the evidence, resolve the issue, then use <code>bb result</code>."
-                    elif monitor_active(runtime):
-                        guidance = "The monitor applies the report after the worker exits."
-                    elif runtime and runtime.get("phase") in ("starting", "running"):
-                        guidance = "Monitor is offline. Verify the worker state before recording the result with <code>bb result</code>."
-                    else:
-                        guidance = "Review the staged report and the worker output before recording the result with <code>bb result</code>."
-                    verdict = html_text(staged.get("result", ""))
-                    staged_report = (f"<details data-detail='{identifier}-{attempt['attempt']}-staged'><summary>Worker report staged · not applied</summary>"
-                                     f"<p><strong>{verdict}</strong> {guidance}</p>"
-                                     f"<pre>{syntax_text(json.dumps(redact(staged), ensure_ascii=False, indent=2), 'json')}</pre></details>")
-            except (OSError, ValueError, TypeError):
-                pass
-        incomplete = runtime and (runtime.get("telemetry_error") or runtime.get("telemetry_truncated"))
-        workspace = root / attempt["worktree"] if attempt.get("worktree") else None
-        if run is not None:
-            ticket_runs.append(run)
-            telemetry_html = render_run(run, attempt, live=live, incomplete=incomplete, runtime=runtime, workspace=workspace)
-            model_html = ""
-        else:
-            telemetry_html = "<p>Worker telemetry unavailable for this attempt.</p>" if incomplete else ""
-            recovered = read_trace(root, ticket["id"], attempt["attempt"])
-            if recovered is not None:
-                prefix = f"{ticket['id']}-{attempt['attempt']}-offline"
-                timing = {"started": (runtime or {}).get("started_at"), "finished": (runtime or {}).get("finished_at"),
-                          "observed_until": (runtime or {}).get("last_heartbeat_at")}
-                telemetry_html += render_investigation(recovered, timing, attempt.get("allowed_files_at_launch"), workspace, prefix)
-                telemetry_html += (f"<details class='worker-activity' data-detail='{html_text(prefix)}-activity'><summary>Worker activity</summary>"
-                                   f"{trace_evidence(recovered, prefix=prefix)}</details>")
-        reference = attempt.get("reference")
-        evidence = (f"<p>Verification reference · {evidence_link(reference)}</p>" if reference else "") + render_evidence(root, ticket["id"], attempt, live=live)
-        checkout = ""
-        if attempt.get("worktree"):
-            checkout = (
-                f"<p>Branch <code>{html_text(attempt.get('branch'))}</code> · "
-                f"Worktree <code>{html_text(root / attempt['worktree'])}</code></p>"
-            )
-        checks = "".join(f"<li>{html_text(check)}</li>" for check in attempt.get("checks") or [])
-        checks_html = f"<h4>Verification checks</h4><ul class='checks'>{checks}</ul>" if checks else ""
-        blocker = f"<p class='worker-health'>{html_text(attempt['blocker'])}</p>" if attempt.get("blocker") else ""
-        health_html = "".join(
-            f"<p class='worker-health'><strong>{html_text(title)}</strong> · {html_text(detail)}</p>"
-            for title, detail in notices
-        )
-        try:
-            exchanges = read_questions(handoff)
-            exchange_rows = "".join(
-                f"<p><strong>Worker:</strong> {html_text(q.get('question', ''))}</p>"
-                + (f"<p><strong>You:</strong> {html_text(q['answer'])} · {html_text(q.get('status', ''))}</p>" if q.get('answer') else "<p>Waiting for an answer.</p>")
-                for q in exchanges if isinstance(q, dict)
-            )
-        except (OSError, ValueError, WorkflowError):
-            exchange_rows = "<p>Questions unavailable.</p>"
-        questions_html = f"<details><summary>Worker questions</summary>{exchange_rows}</details>" if exchange_rows else ""
-        history.append(
-            f"<details class='handoff' id='attempt-{identifier}-{attempt['attempt']}' "
-            f"data-detail='{identifier}-{handoff.stem}'{' open' if not history else ''}>"
-            f"<summary><span>Handoff {handoff.stem} · {worker}</span><span class='badge {tone}'>{result}</span></summary>"
-            f"<div class='attempt-body'>{summary}{blocker}{checkout}{checks_html}{evidence}{health_html}{model_html}{staged_report}{questions_html}{telemetry_html}"
-            f"<details data-detail='{identifier}-{handoff.stem}-record'><summary>Handoff record</summary>"
-            f"<pre>{syntax_text(handoff_body.strip(), 'markdown')}</pre></details></div></details>"
-        )
-    latest = attempts[-1][0] if attempts else None
-    blocker = f"Waiting for {', '.join(waiting)}" if waiting else (latest or {}).get("blocker")
-    waiting_html = f"<p class='card-blocker'>{html_text(blocker)}</p>" if blocker else ""
+    rendered = [render_attempt(root, ticket, attempt, handoff_body, runs.get((ticket["id"], attempt["attempt"])),
+                               live=live, activity=activity, newest=index == 0)
+                for index, (attempt, handoff_body) in enumerate(reversed(attempts))]
+    latest = attempts[-1][0] if attempts else {}
+    notices = rendered[0][1] if rendered else []
+    review = latest.get("review")
+    notes = {
+        "In Progress": notices[0][0] if notices else "",
+        "Blocked": f"Waiting for {', '.join(waiting)}" if waiting else latest.get("blocker"),
+        "Needs Work": review.get("notes") if isinstance(review, dict) else latest.get("summary"),
+    }
+    note = f"<p class='card-note'>{html_text(notes[state])}</p>" if notes.get(state) else ""
     merge = ticket.get("merge")
-    merge_html = f"<p>Merged · {html_text(merge['reference'])}</p>" if merge else ""
+    merge_html = f"<p>Merged · {evidence_link(merge['reference'])}</p>" if merge else ""
     if merge and merge.get("github"):
         proof = merge["github"]
         checks = ", ".join(f"{check['name']} ({check['outcome']})" for check in proof["checks"])
@@ -308,102 +399,109 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False):
             f"<p>CI on <code>{html_text(proof['head'])}</code> · {html_text(checks)}</p>"
         )
     if merge and merge.get("cleanup_error"):
-        merge_html += f"<p class='worker-health'>{html_text(merge['cleanup_error'])}</p>"
-    history_html = "".join(history) if history else "<p>No handoffs yet.</p>"
-    tags = "".join(f"<span class='badge'>{html_text(ticket_label(ticket, key) if key == 'difficulty' else ticket[key])}</span>"
-                   for key in ("type", "domain", "difficulty") if ticket.get(key))
-    current = (
-        f"H-{latest['attempt']} · {html_text(latest['worker'])}" if latest is not None else "No handoff"
-    )
+        merge_html += f"<p class='callout needs-work'>{html_text(merge['cleanup_error'])}</p>"
+    tags = [ticket_label(ticket, key) if key == "difficulty" else ticket[key] for key in ("type", "domain", "difficulty") if ticket.get(key)]
+    tags_html = html_text(" · ".join(tags))
+    worker = f"{html_text(latest['worker'])} · H-{latest['attempt']}" if latest else ""
     tone = STATE_STYLES[state]
     title = html_text(ticket["title"])
-    return state, (
-        f"<article class='ticket-card {tone}' data-ticket='{identifier}' data-state='{tone}' "
-        f"data-type='{html_text(ticket_label(ticket, 'type'))}' data-updated='{updated_sort}' "
-        f"data-search='{title} {identifier} {html_text((latest or {}).get('worker', ''))}'>"
-        f"<div class='card-main'><div class='card-top'><span class='ticket-id'>{identifier}</span>"
-        f"<span class='badge card-state'>{state}</span></div>"
-        f"<h3><a href='#ticket-{identifier}'>{title}</a></h3>"
-        f"{waiting_html}<div class='card-tags'>{tags}</div><p class='card-date'>Updated {time_html(updated)}</p>"
-        f"<p class='card-foot'>{current}</p></div>"
+    dates = "".join(f"<dt>{label}</dt><dd>{time_html(value)}</dd>" for label, value in
+                    (("Created", created), ("Updated", updated), ("Completed", completed)) if value or label != "Completed")
+    step = next_step(root, ticket["id"], state, latest, waiting, notices)
+    totals = render_ticket_totals([runs[key] for attempt, _ in attempts if (key := (ticket["id"], attempt["attempt"])) in runs], attempts)
+    # The drawer already shows the title, which bb writes as the first heading.
+    description = markdown_html(re.sub(r"\A\s*# [^\n]*\n", "", body))
+    main = ((f"<section class='next-step'><h3>Next step</h3>{step}</section>" if step else "") + merge_html +
+            (f"<h3>Attempts</h3>{totals}" if rendered else "") + "".join(item for item, _ in rendered))
+    search = " ".join([ticket["title"], ticket["id"], latest.get("worker", ""), state, *tags])
+    return state, updated, (
+        f"<article class='ticket-card {tone}' data-ticket='{identifier}' data-state='{tone}' data-search='{html_text(search)}'>"
+        f"<div class='card-main'><p class='card-top'><span class='ticket-id'>{identifier}</span>{time_html(updated, relative=True) if updated else ''}</p>"
+        f"<h3><a href='#ticket-{identifier}'>{title}</a></h3>{note}"
+        f"<p class='card-foot'><span>{tags_html}</span><span>{worker}</span></p><span class='badge card-state' hidden>{state}</span></div>"
         f"<details class='ticket-record' id='ticket-{identifier}'>"
-        f"<summary>Ticket details</summary><div class='ticket-content'>"
-        f"<div class='ticket-overview'><p>Created: {time_html(created)}</p><p>Last recorded update: {time_html(updated)}</p><p>Completed: {time_html(completed)}</p>{merge_html}{render_ticket_totals(ticket_runs, attempts)}"
-        f"<details data-detail='{identifier}-description'><summary>Ticket record</summary>"
-        f"<pre>{syntax_text(body.strip(), 'markdown')}</pre></details></div>"
-        f"<h3 class='detail-heading'>Handoffs</h3>{history_html}"
-        f"</div></details></article>"
+        f"<summary>Ticket details</summary><div class='ticket-content'><div class='ticket-main'>{main}</div>"
+        f"<aside class='ticket-about'><h3>Ticket</h3>{description}<dl class='ticket-dates'>"
+        f"{f'<dt>Kind</dt><dd>{tags_html}</dd>' if tags else ''}{dates}</dl></aside></div></details></article>"
     )
 
 
-def render_board(root, *, live=False, since=None, until=None, control_token=None):
+def load_catalog(root):
+    try:
+        catalog = json.loads((root / "provider_models.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return catalog if isinstance(catalog, dict) else {}
+
+
+def render_attempt_activity(root, identifier, sequence):
+    """Render the deferred worker activity of one attempt, or None if the attempt is unknown."""
+    handoff = next((attempt for attempt, _ in load_attempts(root, identifier) if attempt["attempt"] == sequence), None)
+    if handoff is None:
+        return None
+    runs = load_telemetry(root, {identifier: [(handoff, "")]}, activity=True)
+    try:
+        runtime = read_runtime(attempt_path(root, identifier, sequence))
+    except (OSError, ValueError):
+        runtime = None
+    return render_activity(root, identifier, handoff, runs.get((identifier, sequence)), runtime, live=True)
+
+
+def render_board(root, *, live=False, activity=True, control_token=None):
     records, attempts, skipped = load_project_records(root)
     tickets = {identifier: pair[0] for identifier, pair in records.items()}
     telemetry_unavailable = False
     try:
-        runs = load_telemetry(root, attempts)
+        runs = load_telemetry(root, attempts, activity=activity and not live)
     except (OSError, sqlite3.Error, ValueError):
         runs = {}
         telemetry_unavailable = True
     groups = {state: [] for state in STATES}
-    types = set()
     for identifier, handoffs in attempts.items():
         ticket, body = records[identifier]
         try:
-            state, card = render_ticket(root, ticket, body, handoffs, tickets, runs, live=live)
+            state, updated, card = render_ticket(root, ticket, body, handoffs, tickets, runs, live=live, activity=activity)
         except (OSError, WorkflowError, KeyError, TypeError, ValueError):
             skipped.append(identifier)
             continue
-        groups[state].append(card)
-        types.add(ticket_label(ticket, "type"))
+        groups[state].append((updated.timestamp() if updated else 0, card))
 
     columns = []
     for state, cards in groups.items():
         slug = STATE_STYLES[state]
-        content = "".join(cards) if cards else ""
+        if state != "Ready":  # Ready tickets keep their order, so the next one stays on top.
+            cards.sort(key=lambda item: item[0], reverse=True)
+        content = "".join(card for _, card in cards)
+        more = "<button type='button' class='text-button' data-more hidden></button>" if state == "Done" else ""
         columns.append(
             f"<section class='column {slug}' data-lane='{slug}'>"
             f"<h2>{state} <span>{len(cards)}</span></h2><div class='lane-cards'>{content}</div>"
-            "<p class='lane-empty'>No tickets</p></section>"
+            f"<p class='lane-empty'>No tickets</p>{more}</section>"
         )
-    empty = "" if tickets else "No tickets yet. Create a ticket to add it to the board."
+    empty = "" if tickets else "No tickets yet. Ask your AI agent to create one, or run bb new."
     if skipped:
         empty = f"Could not read the ticket or handoffs for {', '.join(skipped)}. Check the Markdown records."
     mode = (
-        '<button id="refresh-board" type="button"><span aria-hidden="true">↻</span><span class="refresh-label">Refresh</span></button>'
+        '<button id="refresh-board" class="icon-button" type="button" aria-label="Refresh" title="Refresh"><span aria-hidden="true">↻</span></button>'
         if live else ""
     )
     template = (ASSETS / "board_template.html").read_text(encoding="utf-8")
-    from bb_mini.performance import load_policy
     try:
         policy = load_policy(root)
     except WorkflowError as error:
         comparison = f"<p class='notice' role='status'>Performance unavailable. {html_text(error)}</p>"
     else:
         comparison = render_comparison(
-            tickets, attempts, runs, unavailable=telemetry_unavailable, live=live, since=since, until=until, policy=policy,
+            tickets, attempts, runs, unavailable=telemetry_unavailable, policy=policy, catalog=load_catalog(root),
         )
-    metrics = (
-        ("open", sum(map(len, groups.values())) - len(groups["Done"]), "Open tickets"),
-        ("in-progress", len(groups["In Progress"]), "In progress"),
-        ("in-review", len(groups["In Review"]), "Awaiting review"),
-        ("blocked", len(groups["Blocked"]), "Blocked"),
-    )
-    progress = (
-        f"<p class='progress-copy'><span>Completed</span><strong>{len(groups['Done'])} / {sum(map(len, groups.values()))}</strong></p>"
-        "<div class='progress-track' aria-hidden='true'>"
-        + "".join(f"<span class='{STATE_STYLES[state]}' style='--portion:{len(cards)}'></span>"
-                  for state, cards in groups.items() if cards)
-        + "</div><p class='progress-key'>"
-        + "".join(f"<span class='status-dot {STATE_STYLES[state]}'>{len(cards)} {state.lower()}</span>"
-                  for state, cards in groups.items() if cards)
-        + "</p>"
-    )
+    total, done = sum(map(len, groups.values())), len(groups["Done"])
+    progress = (f"{done} of {total} done<span class='progress-track' aria-hidden='true'><span style='width:{100 * done / total:.1f}%'></span></span>"
+                if total else "")
     values = {
         "UPDATED": timestamp(),
-        "UPDATED_LABEL": "Updated" if live else "Exported",
         "PROGRESS": progress,
         "MODE": mode,
+        "LIVE": "true" if live else "false",
         "MODE_LABEL": "Live" if live else "Snapshot",
         "MODE_CLASS": "live" if live else "snapshot",
         "HIGHLIGHT_SCRIPT": highlight_script(),
@@ -414,19 +512,10 @@ def render_board(root, *, live=False, since=None, until=None, control_token=None
         "SYNTAX_CSS": SYNTAX_CSS + HIGHLIGHT_CSS,
         "PERFORMANCE_SCRIPT": (ASSETS / "board_performance.js").read_text(encoding="utf-8"),
         "PROJECT": html_text(root.parent.name if root.name == ".bb" else root.name),
-        "METRICS": "".join(
-            f"<button class='metric {key}' type='button' data-focus-status='{key}' aria-pressed='false'>"
-            f"<span class='status-dot'>{label}</span><strong>{count}</strong><span class='metric-arrow' aria-hidden='true'>↗</span>"
-            "</button>" for key, count, label in metrics
-        ),
-        "STATUS_OPTIONS": "".join(
-            f"<option value='{STATE_STYLES[state]}'>{state}</option>" for state in STATES
-        ),
-        "TYPE_OPTIONS": "".join(f"<option>{html_text(kind)}</option>" for kind in sorted(types)),
         "REFRESH_INTERVAL_MS": str(BOARD_REFRESH_SECONDS * 1000),
         "EMPTY": empty,
         "COMPARISON": comparison,
-        "MONITORS": render_monitors(root, attempts, control_token),
+        "MONITORS": render_monitors(root, attempts, control_token, tickets),
         "COLUMNS": "".join(columns),
     }
     return re.sub(r"\{\{([A-Z_]+)\}\}", lambda match: values[match[1]], template).replace("<pre>", "<pre tabindex='0'>")
@@ -489,6 +578,8 @@ def serve_board(root, port):
             self.send_response(status)
             self.send_header("Content-Type", f"{mime}; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
+            for name, value in SECURITY_HEADERS.items():
+                self.send_header(name, value)
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
             self.wfile.write(payload)
@@ -627,7 +718,7 @@ def serve_board(root, port):
                 return
             url = urlsplit(self.path)
             params = parse_qs(url.query)
-            if url.path not in ("/", "/worker-events", "/worker-monitors", "/worker-evidence"):
+            if url.path not in ("/", "/worker-events", "/worker-monitors", "/worker-evidence", "/worker-activity"):
                 self.send_error(404)
                 return
             try:
@@ -643,24 +734,27 @@ def serve_board(root, port):
                     if content is None:
                         self.send_error(404)
                         return
+                elif url.path == "/worker-activity":
+                    sequence = int(params["attempt"][0])
+                    if sequence < 1 or not TICKET_ID.fullmatch(params["ticket"][0]):
+                        raise ValueError
+                    content = render_attempt_activity(root, params["ticket"][0], sequence)
+                    if content is None:
+                        self.send_error(404)
+                        return
                 elif url.path == "/worker-monitors":
-                    attempts = {}
-                    for path in ticket_paths(root):
-                        try:
-                            attempts[path.stem] = load_attempts(root, path.stem)
-                        except (OSError, ValueError, WorkflowError):
-                            continue
-                    content = render_monitors(root, attempts, control_token)
+                    records, attempts, _ = load_project_records(root)
+                    content = render_monitors(root, attempts, control_token, {key: ticket for key, (ticket, _) in records.items()})
                 else:
-                    dates = {key: date.fromisoformat(params[key][0]) for key in ("since", "until")
-                             if key in params and "clear-dates" not in params}
-                    content = render_board(root, live=True, control_token=control_token, **dates)
+                    content = render_board(root, live=True, control_token=control_token)
                 status = 200
             except (KeyError, ValueError):
-                self.send_error(400, "Invalid Board filter or timeline request")
+                self.send_error(400, "Invalid Board request")
                 return
             except (OSError, WorkflowError, TypeError, sqlite3.Error) as error:
-                content = f"<!doctype html><title>Board error</title><p>{html_text(error)}</p>"
+                content = (f"<!doctype html><html lang='en'><meta name='viewport' content='width=device-width, initial-scale=1'><title>Board error</title>"
+                           f"<style>{design_css()}</style><body class='timeline'><main><h1>The Board could not load</h1>"
+                           f"<p class='notice'>{html_text(error)}</p><p><a href='/'>Try again</a></p></main></body></html>")
                 status = 500
             self.send_content(content, status)
 

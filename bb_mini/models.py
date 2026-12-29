@@ -1,7 +1,5 @@
-#!/usr/bin/env python3
-"""Refresh the model catalog from Claude Code, Codex CLI and Antigravity CLI."""
+"""Refresh the model catalog from the provider CLIs, and prices from the official price pages."""
 
-import argparse
 from datetime import datetime, timezone
 import errno
 import json
@@ -17,9 +15,9 @@ import tempfile
 from threading import Thread
 from time import monotonic
 
-from bb_mini.store import ROOT, WorkflowError, atomic_write, write_lock
+from bb_mini.prices import fetch_prices, mapping
+from bb_mini.store import WorkflowError, atomic_write, write_lock
 
-CATALOG = ROOT / "provider_models.json"
 LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 MODEL_ROW = re.compile(r"^\s*([a-zA-Z0-9][\w.:-]*)(?: {2,}|[ \t]*\t[ \t]*)(\S.*?)\s*$")
 TERMINAL_FORMATTING = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -321,55 +319,55 @@ def refresh(provider):
     }
 
 
-def read_providers(path):
+def read_catalog(path):
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return {}
+        return {}, {}
     except (OSError, ValueError) as error:
         raise WorkflowError(f"Cannot read model catalog {path}: {error}") from error
     if not isinstance(data, dict) or not isinstance(data.get("providers"), dict):
         raise WorkflowError(f"Invalid model catalog {path}: expected a providers object.")
-    return {key: value for key, value in data["providers"].items() if key in CLI_DOCS}
+    return tuple({key: value for key, value in mapping(data.get(field)).items() if key in CLI_DOCS} for field in ("providers", "prices"))
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def add_arguments(parser):
     parser.add_argument("--provider", choices=CLI_DOCS, action="append",
                         help="Refresh one CLI, repeat for multiple. Defaults to all.")
-    parser.add_argument("--output", type=Path, default=CATALOG, help="Catalog JSON path.")
-    args = parser.parse_args()
-    output = args.output
+    parser.add_argument("--output", type=Path, help="Catalog JSON path.")
+
+
+def sync(providers, output):
     try:
-        previous = read_providers(output)
+        previous, previous_prices = read_catalog(output)
     except WorkflowError as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
 
-    updated, failures = {}, {}
-    for provider in dict.fromkeys(args.provider or CLI_DOCS):
-        try:
-            updated[provider] = refresh(provider)
-        except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
-            failures[provider] = error
+    updated, prices, failures = {}, {}, []
+    for provider in dict.fromkeys(providers or CLI_DOCS):
+        for results, saved, label, fetch in ((updated, previous, "refresh", refresh),
+                                             (prices, previous_prices, "price refresh", fetch_prices)):
+            try:
+                results[provider] = fetch(provider)
+            except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
+                retained = "; existing entry retained" if provider in saved else ""
+                failures.append(f"{provider}: {label} failed ({error}){retained}")
 
-    if updated:
+    if updated or prices:
         try:
             with write_lock(output.parent):
-                previous = read_providers(output)
-                catalog = {"schema_version": 2, "providers": {**previous, **updated}}
+                previous, previous_prices = read_catalog(output)
+                catalog = {"schema_version": 2, "providers": {**previous, **updated}, "prices": {**previous_prices, **prices}}
                 atomic_write(output, json.dumps(catalog, indent=2, ensure_ascii=False) + "\n", mode=0o600)
         except (OSError, WorkflowError) as error:
             print(f"Error: could not save model catalog {output}: {error}", file=sys.stderr)
             return 1
 
-    for provider, error in failures.items():
-        retained = "; existing entry retained" if provider in previous else ""
-        print(f"{provider}: refresh failed ({error}){retained}", file=sys.stderr)
+    for failure in failures:
+        print(failure, file=sys.stderr)
     for provider, result in updated.items():
         print(f"{provider}: {len(result['models'])} model(s) from {result['source']}")
+    for provider, result in prices.items():
+        print(f"{provider}: {len(result['models'])} price(s) from {result['source']}")
     return int(bool(failures))
-
-
-if __name__ == "__main__":
-    sys.exit(main())

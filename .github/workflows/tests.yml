@@ -6,15 +6,24 @@ permissions:
   contents: read
 
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh -n bb && sh -n install.sh
+      - run: shellcheck bb install.sh
+      - run: pipx run ruff==0.17.8 check .
+
   workflow:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
+        python: ['3.10', '3.14']
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.10'
-      - run: sh -n bb && sh -n install.sh
-      - run: python -B -m unittest discover -s tests -v
+          python-version: ${{ matrix.python }}
+      - run: python -B -m tests.run_parallel

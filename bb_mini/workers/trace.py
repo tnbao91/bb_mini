@@ -12,15 +12,35 @@ from bb_mini.store import atomic_write
 MAX_TRACE_BYTES = 4 * 1024 * 1024
 MAX_EVENT_BYTES = 32 * 1024
 MAX_GIT_BYTES = 512 * 1024
-SECRET_KEY = re.compile(r"(?i)^(?:password|secret|token|access_token|refresh_token|authorization|api[_-]?key|credential|credentials)$")
-SECRET_VALUE = re.compile(r"(?i)((?:password|secret|token|authorization|api[_-]?key)\s*[:=]\s*['\"]?)([^\s'\",;]+)")
-TOKEN_VALUE = re.compile(r"\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{12,}|Bearer\s+[A-Za-z0-9._~-]+)")
+SECRET_NAMES = (r"(?:password|passwd|passphrase|secret|token|authorization|credentials?|cookie"
+                r"|api[_-]?key|access[_-]?key(?:[_-]?id)?|private[_-]?key|secret[_-]?key)")
+SECRET_KEY = re.compile(rf"(?i)(?:^|[_\-. ]){SECRET_NAMES}$")
+CAMEL_CASE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+SECRET_VALUE = re.compile(
+    rf"(?i)(?P<name>{SECRET_NAMES}(?:\\?[\"'])?\s*[:=](?!=)\s*)"
+    r"(?:(?P<quote>\\?[\"'])[^\n]*?(?P=quote)|\\?[\"']?(?:(?:bearer|basic|digest|token)\s+)?[^\s'\",;]+)"
+)
+SECRET_FLAG = re.compile(rf"(?i)(--[a-z0-9-]{{0,40}}{SECRET_NAMES}\s+)(?!-)[^\s'\",;]+")
+URL_PASSWORD = re.compile(r"(://[^\s/:@]{0,256}:)[^\s/@]{1,512}(?=@)")
+PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----.*?(?:-----END [A-Z ]{0,40}PRIVATE KEY-----|\Z)", re.S)
+TOKEN_VALUE = re.compile(
+    r"\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|glpat-[A-Za-z0-9_-]{12,}"
+    r"|npm_[A-Za-z0-9]{20,}|xox[abeprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{30,}"
+    r"|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+|(?i:Bearer)\s+[A-Za-z0-9._~+/=-]{8,})"
+)
+
+
+def redact_text(value):
+    value = PRIVATE_KEY.sub("[redacted]", value)
+    value = SECRET_VALUE.sub(lambda match: f"{match['name']}{match['quote'] or ''}[redacted]{match['quote'] or ''}", value)
+    value = SECRET_FLAG.sub(r"\1[redacted]", value)
+    return TOKEN_VALUE.sub("[redacted]", URL_PASSWORD.sub(r"\1[redacted]", value))
 
 
 def redact(value, key=""):
     if key.lower() in {"thinking", "reasoning", "reasoning_content", "thinking_delta"}:
         return "[omitted]"
-    if SECRET_KEY.search(key):
+    if SECRET_KEY.search(CAMEL_CASE.sub("_", key)):
         return "[redacted]"
     if isinstance(value, dict):
         # Reasoning is not part of the user-facing trace.
@@ -30,12 +50,59 @@ def redact(value, key=""):
     if isinstance(value, list):
         return [redact(item) for item in value]
     if isinstance(value, str):
-        return TOKEN_VALUE.sub("[redacted]", SECRET_VALUE.sub(r"\1[redacted]", value))
+        return redact_text(value)
     return value
 
 
 def trace_dir(root, ticket, attempt):
     return root / ".telemetry" / "traces" / ticket / f"H-{attempt}"
+
+
+def read_trace(root, ticket, attempt):
+    directory = trace_dir(root, ticket, attempt)
+    if not directory.is_dir():
+        return None
+    try:
+        events = []
+        malformed = False
+        try:
+            with (directory / "events.jsonl").open(encoding="utf-8") as source:
+                for line in source:
+                    try:
+                        entry = json.loads(line)
+                        if not isinstance(entry, dict) or not isinstance(entry.get("event", {}), dict):
+                            raise ValueError
+                        events.append(entry)
+                    except ValueError:
+                        malformed = True
+        except FileNotFoundError:
+            malformed = True
+        try:
+            status = json.loads((directory / "status.json").read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            status = {"running": True}
+        if not isinstance(status, dict):
+            status = {"error": True}
+        if malformed:
+            status["error"] = True
+        try:
+            git = json.loads((directory / "git.json").read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            git = None
+        try:
+            recovery = json.loads((directory / "recovery.json").read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            recovery = None
+        try:
+            follow = json.loads((directory / "follow.json").read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            follow = None
+        if git is not None and (not isinstance(git, dict) or not isinstance(git.get("sections"), dict)):
+            status["error"] = True
+            git = None
+        return {"events": events, "status": status, "git": git, "recovery": recovery, "follow": follow}
+    except (OSError, ValueError, TypeError):
+        return {"events": [], "status": {"error": True}, "git": None}
 
 
 def recover_trace(root, ticket, attempt):
@@ -75,6 +142,8 @@ def recover_trace(root, ticket, attempt):
                     gaps.append({"start": start, "end": offset, "reason": "unparsed line; bytes remain in raw stream"})
                 continue
             if isinstance(value, dict):
+                if value.get("type") == "stream_event":
+                    continue
                 value = redact(value)
                 encoded = json.dumps(value, ensure_ascii=False)
                 if len(encoded.encode("utf-8")) > MAX_EVENT_BYTES:
@@ -174,6 +243,8 @@ class Trace:
 
     def observe(self, event, *, stdout_range=None):
         kind = event.get("type") or event.get("event")
+        if kind == "stream_event":
+            return  # Text fragments repeat the complete message that follows. The raw log keeps them.
         if self.cli == "codex" and kind == "turn.started":
             self.terminal = False
         if (self.cli == "codex" and kind in ("turn.completed", "turn.failed")) or (

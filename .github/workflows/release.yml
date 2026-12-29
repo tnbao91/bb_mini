@@ -1,0 +1,29 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - name: Check that the tag matches the package version
+        run: test "$(./bb --version)" = "bb_mini ${TAG#v}"
+      - run: python -B -m tests.run_parallel
+      - name: Publish the archive and its checksum
+        run: |
+          name="bb_mini-${TAG#v}"
+          git archive --format=tar.gz --prefix="$name/" --output="$name.tar.gz" "$TAG"
+          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          gh release create "$TAG" "$name.tar.gz" "$name.tar.gz.sha256" --verify-tag --generate-notes

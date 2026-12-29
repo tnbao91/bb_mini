@@ -184,3 +184,11 @@ def load_project_records(root):
         except (OSError, WorkflowError):
             skipped.append(identifier)
     return records, attempts, skipped
+
+
+def ticket_label(ticket, field):
+    value = ticket.get(field)
+    value = value.strip().casefold() if isinstance(value, str) and value.strip() else "unclassified"
+    if field == "difficulty":
+        return {"small": "easy", "normal": "medium", "large": "hard"}.get(value, value)
+    return value

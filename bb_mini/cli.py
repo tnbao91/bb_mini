@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Track tickets, worker attempts, verification and merge decisions in Markdown."""
 
 import argparse
@@ -11,9 +10,13 @@ import sqlite3
 import sys
 from time import time
 
+from bb_mini import __version__, models
+from bb_mini.performance import load_policy, read_metrics, recommendation
+from bb_mini.prune import prune_logs
 from bb_mini.workers.questions import ask_worker
 from bb_mini.workers.monitor import monitor_command, new_runtime, read_runtime, runtime_path, worktree_setup_failed
-from bb_mini.workers.telemetry import flush_recording, start_recording
+from bb_mini.workers.audit import audit_summary, collect, load_audit, report_text, save_audit
+from bb_mini.workers.telemetry import PROVIDERS, flush_recording, load_telemetry, record_audit, start_recording
 from bb_mini.workers.trace import follow_recovery, recover_trace, snapshot
 from bb_mini.evidence import cleanup_evidence, evidence_dir, normalize_evidence
 from bb_mini.board.server import render_board, serve_board
@@ -29,6 +32,39 @@ from bb_mini.store import (
     load_ticket, monitor_lock, ticket_id, ticket_path, ticket_state, timestamp,
     write_lock, write_record,
 )
+
+
+HELP = """\
+Usage: bb COMMAND [OPTIONS]
+
+Tickets and workers
+  new TICKET [OPTIONS]                    Create a ticket.
+  touch TICKET                            Record a Markdown edit.
+  assign TICKET WORKER [OPTIONS]          Create a worker handoff.
+  run [OPTIONS] TICKET WORKER -- COMMAND  Assign and launch with monitoring.
+  monitor TICKET ATTEMPT -- COMMAND       Launch a previously assigned worker.
+  ask QUESTION                            Ask the user from a monitored worker.
+  report RESULT [OPTIONS]                 Submit the current worker's verdict.
+  evidence-dir TICKET ATTEMPT             Locate temporary evidence for an attempt.
+  result TICKET ATTEMPT RESULT [OPTIONS]  Record a verdict manually.
+  request-changes TICKET [OPTIONS]        Return a passing handoff for changes.
+  done TICKET --merge-ref REF             Record a reviewed merge.
+  audit TICKET [ATTEMPT] [--json]         Show what a worker CLI did, with evidence.
+  prune [TICKET] [OPTIONS]                Remove old raw worker logs of done tickets.
+
+Board and model data
+  serve [--port PORT]                     Open the local Board server.
+  board [--output PATH]                   Export an offline Board snapshot.
+  recover-trace TICKET ATTEMPT            Recover available output without restarting.
+  performance [OPTIONS]                   Compare model configurations by ticket.
+  models [OPTIONS]                        Sync the CLI model catalog.
+
+Installation
+  init [PROJECT]                          Install bb_mini from this checkout.
+  update [PROJECT]                        Update an existing installation.
+
+Run bb COMMAND --help for options.
+"""
 
 
 def list_section(title, items):
@@ -137,6 +173,23 @@ def active_attempt(root, identifier, sequence):
 RESULT_FIELDS = ("result", "summary", "check", "reference", "blocker", "branch", "evidence", "next_step")
 
 
+def pass_warnings(root, attempt, head):
+    """List reasons for the reviewer to double-check a passing verdict."""
+    warnings = []
+    if head and head == attempt.get("base_commit"):
+        warnings.append("The worker made no commits after launch.")
+    try:
+        runtime = read_runtime(attempt_path(root, attempt["ticket_id"], attempt["attempt"])) or {}
+    except ValueError:
+        runtime = {}
+    exit_code = runtime.get("exit_code")
+    if type(exit_code) is int and exit_code != 0:
+        warnings.append(f"The worker process ended with exit code {exit_code}.")
+    elif runtime.get("phase") in ("interrupted", "rate_limited", "waiting"):
+        warnings.append(f"The worker process ended in the {runtime['phase'].replace('_', ' ')} state.")
+    return warnings
+
+
 def validate_result(args):
     if args.result in ("PASS", "FAIL") and not args.evidence:
         raise WorkflowError(f"{args.result} requires evidence; use BLOCKED if no evidence can be produced.")
@@ -179,8 +232,14 @@ def finish_attempt(root, args, *, reported_by_worker=False):
             if reported_by_worker and head != args.worker_head:
                 raise WorkflowError("Worker HEAD changed before the passing report could be recorded.")
             attempt["worker_head"] = head
+        warnings = pass_warnings(root, attempt, attempt.get("worker_head")) if args.result == "PASS" else []
+        if warnings:
+            attempt["warnings"] = warnings
+            body += list_section("Review Warnings", warnings)
         write_record(path, attempt, body)
     print(f"Recorded {args.result} in {path.relative_to(root)}")
+    for warning in warnings:
+        print(f"Review warning: {warning}", file=sys.stderr)
 
 
 def worker_result_path(handoff):
@@ -305,7 +364,8 @@ def mark_done(root, args):
             print(f"Marked {args.ticket} done.", flush=True)
         if managed:
             try:
-                clean_merged_worktrees(root, project, env, managed, merge["commit"], merge["worker_head"])
+                clean_merged_worktrees(root, project, env, managed, merge["commit"], merge["worker_head"],
+                                       discard_ignored=args.discard_ignored)
                 with write_lock(root):
                     cleanup_evidence(root, load_attempts(root, args.ticket))
             except (OSError, WorkflowError) as error:
@@ -356,7 +416,7 @@ def monitor_attempt(root, args, *, assign=False):
             latest, body = active_attempt(root, args.ticket, attempt)
             trace_base = resolve_commit(worktree, worker_env, "HEAD")
             _, ticket_body = load_ticket(root, args.ticket)
-            latest.update(branch=branch, worktree=worktree.relative_to(root).as_posix(), base_ref=base_ref,
+            latest.update(base_commit=trace_base, branch=branch, worktree=worktree.relative_to(root).as_posix(), base_ref=base_ref,
                           allowed_files_at_launch=allowed_paths(ticket_body))
             write_record(handoff, latest, body)
             save(state)
@@ -390,6 +450,11 @@ def monitor_attempt(root, args, *, assign=False):
                 return status or 1
             return status
         finally:
+            try:
+                cli = Path(args.argv[0]).name
+                collect(root, args.ticket, attempt, cli if cli in PROVIDERS else None)
+            except (OSError, ValueError) as error:
+                print(f"CLI session log not collected: {error}", file=sys.stderr)
             if recorder is not None:
                 if recorder.trace is not None:
                     try:
@@ -405,8 +470,51 @@ def monitor_attempt(root, args, *, assign=False):
                         except OSError as error:
                             state["telemetry_error"] = True
                             print(f"Worker trace could not close: {error}", file=sys.stderr)
-                    save(state)
+                save(state)
+                try:
+                    refresh_audit(root, latest, run_record(root, latest, state))
+                except (OSError, ValueError, TypeError, KeyError, AttributeError, sqlite3.Error) as error:
+                    print(f"Worker audit unavailable: {error}. Raw logs were kept.", file=sys.stderr)
                 recorder.connection.close()
+
+
+def run_record(root, handoff, runtime):
+    """The telemetry row of an attempt, or what its monitor record knows."""
+    key = (handoff["ticket_id"], handoff["attempt"])
+    return load_telemetry(root, {key[0]: [(handoff, "")]}).get(key) or {
+        "cli": None, "started": runtime.get("started_at", runtime.get("started")),
+        "finished": runtime.get("finished_at", runtime.get("finished")),
+        "phase": runtime.get("phase"), "exit_code": runtime.get("exit_code"),
+    }
+
+
+def refresh_audit(root, handoff, run):
+    audit = save_audit(root, handoff["ticket_id"], handoff["attempt"], run)
+    if audit is not None and "id" in run:
+        record_audit(root, run, audit, audit_summary(audit))
+
+
+def show_audit(root, args):
+    attempts = [handoff for handoff, _ in load_attempts(root, args.ticket)]
+    handoff = next((item for item in attempts if item["attempt"] == args.attempt), None) if args.attempt else (attempts or [None])[-1]
+    if handoff is None:
+        raise WorkflowError("The requested handoff does not exist.")
+    attempt = handoff["attempt"]
+    try:
+        run = run_record(root, handoff, read_runtime(attempt_path(root, args.ticket, attempt)) or {})
+    except ValueError as error:
+        raise WorkflowError(f"Invalid monitor record for {args.ticket} attempt {attempt}.") from error
+    if args.collect:
+        if not (root / ".telemetry/streams" / args.ticket / f"H-{attempt}" / "stdout.log").is_file():
+            raise WorkflowError(f"No raw logs exist for {args.ticket} attempt {attempt}.")
+        with monitor_lock(root, args.ticket):
+            collect(root, args.ticket, attempt, run["cli"])
+            refresh_audit(root, handoff, run)
+        run = run_record(root, handoff, run)
+    audit = load_audit(root, args.ticket, attempt, run)
+    if audit is None:
+        raise WorkflowError(f"No worker logs exist for {args.ticket} attempt {attempt}.")
+    print(json.dumps(audit, ensure_ascii=False, indent=2) if args.json else report_text(audit), end="\n" if args.json else "")
 
 
 def nonempty(value):
@@ -423,6 +531,16 @@ def port_number(value):
     if not 0 <= port <= 65535:
         raise argparse.ArgumentTypeError("Use a port number from 0 to 65535.")
     return port
+
+
+def day_count(value):
+    try:
+        days = int(value)
+    except ValueError:
+        days = -1
+    if not 0 <= days <= 36500:
+        raise argparse.ArgumentTypeError("Use a number of days from 0 to 36500.")
+    return days
 
 
 def utc_date(value):
@@ -447,7 +565,11 @@ def result_options(command):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    if sys.argv[1:] in ([], ["-h"], ["--help"]):
+        print(HELP, end="")
+        return 0
+    parser = argparse.ArgumentParser(prog="bb", description=__doc__)
+    parser.add_argument("--version", action="version", version=f"bb_mini {__version__}")
     parser.add_argument("--root", type=Path, default=ROOT, help="Directory containing ticket and handoff files.")
     commands = parser.add_subparsers(dest="command", required=True)
 
@@ -477,10 +599,10 @@ def main():
     touch = commands.add_parser("touch", help="Record a manual ticket content update.")
     touch.add_argument("ticket")
 
-    start = commands.add_parser("start", help="Record an assignment and create its handoff.")
-    start.add_argument("ticket")
-    start.add_argument("--worker", required=True, type=nonempty)
-    assignment_options(start)
+    assign = commands.add_parser("assign", help="Record an assignment and create its handoff.")
+    assign.add_argument("ticket")
+    assign.add_argument("worker", type=nonempty)
+    assignment_options(assign)
 
     run = commands.add_parser(
         "run", help="Assign a ticket and run its worker with monitoring.",
@@ -506,11 +628,11 @@ def main():
     evidence.add_argument("ticket")
     evidence.add_argument("attempt", type=int)
 
-    finish = commands.add_parser("finish", help="Record the result of a worker attempt.")
-    finish.add_argument("ticket")
-    finish.add_argument("--attempt", type=int, required=True)
-    finish.add_argument("--result", choices=RESULT_STATES, required=True)
-    result_options(finish)
+    result = commands.add_parser("result", help="Record the result of a worker attempt.")
+    result.add_argument("ticket")
+    result.add_argument("attempt", type=int)
+    result.add_argument("result", choices=RESULT_STATES)
+    result_options(result)
 
     ask = commands.add_parser("ask", help="Ask the user a question and wait for the answer on the Board.")
     ask.add_argument("question", type=nonempty)
@@ -528,9 +650,24 @@ def main():
     done.add_argument("ticket")
     done.add_argument("--merge-ref", required=True, type=nonempty)
     done.add_argument("--attempt", type=int, help="Require the exact reviewed handoff.")
+    done.add_argument("--discard-ignored", action="store_true",
+                      help="Delete files ignored by Git, such as build output, along with the merged worktree.")
+
+    audit = commands.add_parser("audit", help="Show what a worker CLI did in one attempt, with evidence.")
+    audit.add_argument("ticket")
+    audit.add_argument("attempt", type=int, nargs="?", help="Defaults to the latest attempt.")
+    audit.add_argument("--json", action="store_true", help="Print every collected field for analysis.")
+    audit.add_argument("--collect", action="store_true", help="Copy the CLI's own session logs now, for attempts run before this was automatic.")
+
+    prune = commands.add_parser("prune", help="Preview or remove raw worker logs of done tickets.")
+    prune.add_argument("ticket", nargs="?", help="Limit to one done ticket.")
+    prune.add_argument("--days", type=day_count, default=30, help="Keep logs of tickets merged within this many days. Defaults to 30.")
+    prune.add_argument("--traces", action="store_true", help="Also remove redacted traces and Git evidence shown on the Board.")
+    prune.add_argument("--apply", action="store_true", help="Delete the listed logs. Without it, only list them.")
 
     board = commands.add_parser("board", help="Export a standalone HTML board.")
     board.add_argument("--output", type=Path, help="Destination. Defaults to board.html under the workflow root.")
+    board.add_argument("--no-activity", action="store_true", help="Leave out worker traces for a much smaller file.")
     serve = commands.add_parser("serve", help="Serve the board on localhost.")
     serve.add_argument("--port", type=port_number, default=8765)
 
@@ -545,10 +682,13 @@ def main():
     performance.add_argument("--all-time", action="store_true", help="Use all historical data rather than the default recent window.")
     performance.add_argument("--details", action="store_true", help="Include per-ticket evidence in JSON output.")
 
+    catalog = commands.add_parser("models", help="Sync the CLI model catalog.")
+    models.add_arguments(catalog)
+
     args = parser.parse_args()
     root = args.root.resolve()
     actions = {
-        "new": create_ticket, "touch": touch_ticket, "start": start_attempt, "finish": finish_attempt,
+        "new": create_ticket, "touch": touch_ticket, "assign": start_attempt, "result": finish_attempt,
         "request-changes": request_changes,
     }
     try:
@@ -559,6 +699,15 @@ def main():
         elif args.command == "done":
             ticket_id(args.ticket)
             mark_done(root, args)
+        elif args.command == "audit":
+            ticket_id(args.ticket)
+            show_audit(root, args)
+        elif args.command == "prune":
+            if args.ticket:
+                ticket_id(args.ticket)
+            prune_logs(root, ticket=args.ticket, days=args.days, traces=args.traces, apply=args.apply)
+        elif args.command == "models":
+            return models.sync(args.provider, args.output or root / "provider_models.json")
         elif args.command == "init":
             init_project(args.project)
         elif args.command == "update":
@@ -585,10 +734,9 @@ def main():
             print(evidence_dir(root, args.ticket, args.attempt, create=True))
         elif args.command == "board":
             path = args.output or root / "board.html"
-            atomic_write(path, render_board(root))
+            atomic_write(path, render_board(root, activity=not args.no_activity))
             print(f"Board written to {path}")
         elif args.command == "performance":
-            from bb_mini.performance import load_policy, read_metrics, recommendation
             if args.all_time and args.since:
                 raise WorkflowError("Use either --all-time or --since, not both.")
             start = args.since

@@ -1,10 +1,7 @@
-import faulthandler
 import json
 import os
-from contextlib import ExitStack
 from pathlib import Path
 import re
-import select
 import subprocess
 import sys
 import tempfile
@@ -19,9 +16,11 @@ from urllib.request import Request, urlopen
 from bb_mini import models as sync_models
 from bb_mini import install as workflow_install
 from bb_mini.store import WorkflowError
+from tests.support import stub_provider_clis
 
 
 ROOT = Path(__file__).resolve().parents[1]
+setUpModule = stub_provider_clis
 
 
 class InitModelSyncTests(unittest.TestCase):
@@ -32,7 +31,7 @@ class InitModelSyncTests(unittest.TestCase):
                 run.return_value.returncode = 1
                 workflow_install.init_project(project)
             run.assert_called_once_with(
-                [sys.executable, "-B", str(project / ".bb" / "sync_models.py")], check=False
+                [sys.executable, "-B", str(project / ".bb" / "workflow.py"), "models"], check=False
             )
             self.assertTrue((project / ".bb" / "AI.md").is_file())
 
@@ -88,7 +87,7 @@ class WorkflowTests(unittest.TestCase):
                 self.assertEqual(question['status'], 'waiting')
                 with urlopen(url + '/worker-monitors', timeout=5) as response:
                     view = response.read().decode()
-                self.assertIn('Waiting for input', view)
+                self.assertIn('Waiting for your answer', view)
                 self.assertIn('Which option?', view)
                 token = re.search(r"name='token' value='([^']+)'", view)[1]
                 fields = {'token': token, 'ticket': 'T-1', 'attempt': '1', 'monitor': question['monitor'],
@@ -159,6 +158,8 @@ class WorkflowTests(unittest.TestCase):
                 self.assertNotIn("Edit ticket", html)
                 self.assertNotIn("Create ticket", html)
                 self.assertNotIn("name='token'", html)
+                self.assertEqual(response.headers["X-Frame-Options"], "DENY")
+                self.assertIn("frame-ancestors 'none'", response.headers["Content-Security-Policy"])
                 for route in ("create", "edit"):
                     with self.subTest(route=route):
                         request = Request(f"{url}/tickets/{route}", data=b"ticket=T-1&title=Changed")
@@ -351,7 +352,7 @@ class WorkflowTests(unittest.TestCase):
                     url = board.stdout.readline().strip().split()[-1]
                     with urlopen(url, timeout=5) as response:
                         html = response.read().decode()
-                    self.assertIn("Worker monitors", html)
+                    self.assertIn("Needs attention", html)
                     self.assertIn("Not monitored", html)
                     self.assertEqual(html.count(">Stop worker</button>"), 2)
                     token = re.search(r"name='token' value='([^']+)'", html)[1]
@@ -382,7 +383,7 @@ class WorkflowTests(unittest.TestCase):
                     self.assertIn("Interrupted", monitors)
                     self.assertEqual(monitors.count(">Stop worker</button>"), 1)
                     with urlopen(url, timeout=5) as response:
-                        self.assertIn("Input 5", response.read().decode())
+                        self.assertIn("2 output", response.read().decode())
                 finally:
                     board.terminate()
         finally:
@@ -570,6 +571,107 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse(worktree.exists())
         self.run_cli("git", "-C", self.project, "show-ref", "--verify", "--quiet", "refs/heads/bb/T-1/H-1", status=1)
 
+    def test_cleanup_discards_ignored_files_only_on_request(self):
+        self.new_ticket("T-1")
+        worker = (
+            "import os, subprocess\n"
+            "from pathlib import Path\n"
+            "Path('.gitignore').write_text('build/\\n')\n"
+            "subprocess.run(['git', 'add', '.gitignore'], check=True)\n"
+            "subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', "
+            "'commit', '-qm', 'Worker change'], check=True)\n"
+            "Path('build').mkdir()\n"
+            "Path('build/output').write_text('generated')\n"
+            "subprocess.run([os.environ['BB_CLI_PATH'], 'report', 'PASS', '--summary', 'Checked', "
+            "'--check', 'Verified', '--reference', 'fixture', '--evidence', 'https://example.invalid/evidence'], check=True)\n"
+        )
+        run = self.run_cli(self.cli, "run", "T-1", "worker", "--", sys.executable, "-c", worker)
+        self.assertNotIn("Review warning", run.stderr)
+        self.run_cli("git", "-C", self.project, "merge", "-q", "--ff-only", "bb/T-1/H-1")
+        worktree = self.workflow / ".worktrees/T-1/H-1"
+        blocked = self.run_cli(self.cli, "done", "T-1", "--merge-ref", "HEAD", status=1)
+        self.assertIn("build/", blocked.stderr)
+        self.assertIn("--discard-ignored", blocked.stderr)
+        self.assertTrue((worktree / "build/output").is_file())
+        (worktree / "notes.txt").write_text("unsaved")
+        blocked = self.run_cli(self.cli, "done", "T-1", "--merge-ref", "HEAD", "--discard-ignored", status=1)
+        self.assertIn("contains local changes or files", blocked.stderr)
+        (worktree / "notes.txt").unlink()
+        self.run_cli(self.cli, "done", "T-1", "--merge-ref", "HEAD", "--discard-ignored")
+        self.assertFalse(worktree.exists())
+
+    def test_passing_report_warns_about_missing_commits_and_failed_process(self):
+        self.new_ticket("T-1")
+        worker = (
+            "import os, subprocess, sys\n"
+            "subprocess.run([os.environ['BB_CLI_PATH'], 'report', 'PASS', '--summary', 'Checked', "
+            "'--check', 'Verified', '--reference', 'fixture', '--evidence', 'https://example.invalid/evidence'], check=True)\n"
+            "sys.exit(3)\n"
+        )
+        run = self.run_cli(self.cli, "run", "T-1", "worker", "--", sys.executable, "-c", worker, status=3)
+        self.assertIn("made no commits", run.stderr)
+        record = json.loads((self.workflow / "handoffs/T-1/H-1.md").read_text().splitlines()[1])
+        self.assertEqual(record["result"], "PASS")
+        self.assertEqual(len(record["warnings"]), 2)
+        self.run_cli(self.cli, "board")
+        self.assertIn("ended with exit code 3", (self.workflow / "board.html").read_text())
+
+    def test_worker_does_not_inherit_an_open_stdin(self):
+        self.new_ticket("T-1")
+        with subprocess.Popen([self.cli, "run", "T-1", "worker", "--", sys.executable, "-c",
+                               "import sys; assert sys.stdin.read() == ''"],
+                              stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as monitor:
+            try:
+                self.assertEqual(monitor.wait(timeout=10), 0)
+            finally:
+                if monitor.poll() is None:
+                    monitor.terminate()
+
+    def test_prune_previews_then_removes_only_done_ticket_logs(self):
+        for name in ("T-1", "T-2"):
+            self.new_ticket(name)
+            self.run_cli(self.cli, "assign", name, "worker")
+            for kind in ("streams", "traces"):
+                folder = self.workflow / ".telemetry" / kind / name / "H-1"
+                folder.mkdir(parents=True)
+                (folder / "log").write_text("output")
+        self.record_pass("T-1")
+        self.run_cli(self.cli, "done", "T-1", "--merge-ref", "commit")
+        telemetry = self.workflow / ".telemetry"
+        self.assertIn("Would remove 0 bytes", self.run_cli(self.cli, "prune").stdout)
+        self.assertIn("streams/T-1", self.run_cli(self.cli, "prune", "--days", "0").stdout)
+        self.assertTrue((telemetry / "streams/T-1").is_dir())
+        self.run_cli(self.cli, "prune", "--days", "0", "--apply")
+        self.assertFalse((telemetry / "streams/T-1").exists())
+        self.assertTrue((telemetry / "traces/T-1").is_dir())
+        self.run_cli(self.cli, "prune", "--days", "0", "--traces", "--apply")
+        self.assertFalse((telemetry / "traces/T-1").exists())
+        for kind in ("streams", "traces"):
+            self.assertTrue((telemetry / kind / "T-2/H-1/log").is_file())
+        self.assertIn("is not done", self.run_cli(self.cli, "prune", "T-2", "--apply", status=1).stderr)
+
+    def test_command_names_and_version_are_consistent(self):
+        self.assertIn("bb assign", self.run_cli(self.cli, "assign", "--help").stdout)
+        self.assertIn("bb result", self.run_cli(self.cli, "result", "--help").stdout)
+        self.assertRegex(self.run_cli(self.cli, "--version").stdout, r"^bb_mini \d+\.\d+\.\d+\n$")
+        self.new_ticket("T-1")
+        self.run_cli(self.cli, "--root", self.workflow, "assign", "T-1", "worker")
+
+    def test_board_shows_the_next_step_and_review_feedback(self):
+        self.new_ticket("T-1")
+        self.run_cli(self.cli, "assign", "T-1", "worker")
+        self.record_pass("T-1")
+        board = self.workflow / "board.html"
+        self.run_cli(self.cli, "board")
+        self.assertIn("bb done T-1 --merge-ref COMMIT", board.read_text())
+        self.run_cli(self.cli, "request-changes", "T-1", "--attempt", "1", "--notes", "Handle <empty> input")
+        self.run_cli(self.cli, "board")
+        html = board.read_text()
+        self.assertIn("<p class='card-note'>Handle &lt;empty&gt; input</p>", html)
+        self.assertIn("<strong>Your feedback</strong> Handle &lt;empty&gt; input", html)
+        self.assertIn("bb run T-1 WORKER", html)
+        self.assertNotIn("bb done T-1", html)
+
     def test_malformed_records_do_not_block_other_tickets(self):
         for name in ("T-1", "T-2", "T-3"):
             self.new_ticket(name)
@@ -618,8 +720,8 @@ def refresh(name):
     return {'models': [{'id': name}], 'source': 'fixture'}
 
 sync_models.refresh = refresh
-sys.argv = ['sync_models.py', '--provider', provider, '--output', str(output)]
-sys.exit(sync_models.main())
+sync_models.fetch_prices = lambda name: {'models': {name: {}}, 'source': 'fixture'}
+sys.exit(sync_models.sync([provider], output))
 """
         processes = [
             subprocess.Popen([sys.executable, "-B", "-c", fixture, output, provider],
@@ -635,19 +737,21 @@ sys.exit(sync_models.main())
                 if process.poll() is None:
                     process.kill()
                 process.communicate()
-        self.assertEqual(set(json.loads(output.read_text())["providers"]), set(providers))
+        for field in ("providers", "prices"):
+            self.assertEqual(set(json.loads(output.read_text())[field]), set(providers))
 
     def test_partial_model_refresh_preserves_failed_provider(self):
         output = self.project / "provider_models.json"
         previous = {"models": [{"id": "prior-codex"}], "source": "fixture"}
-        output.write_text(json.dumps({"providers": {"codex": previous}}))
+        output.write_text(json.dumps({"providers": {"codex": previous}, "prices": {"claude-code": {"models": {"kept": {}}}}}))
         updated = {"models": [{"id": "new-claude"}], "source": "fixture"}
-        argv = ["sync_models.py", "--provider", "codex", "--provider", "claude-code", "--output", str(output)]
-        with patch.object(sys, "argv", argv), patch.object(
+        with patch.object(
             sync_models, "refresh", side_effect=[RuntimeError("unavailable"), updated],
-        ):
-            self.assertEqual(sync_models.main(), 1)
+        ), patch.object(sync_models, "fetch_prices", side_effect=[{"models": {"new": {}}, "source": "page"}, RuntimeError("offline")]):
+            self.assertEqual(sync_models.sync(["codex", "claude-code"], output), 1)
         self.assertEqual(json.loads(output.read_text())["providers"], {"codex": previous, "claude-code": updated})
+        self.assertEqual({key: list(value["models"]) for key, value in json.loads(output.read_text())["prices"].items()},
+                         {"codex": ["new"], "claude-code": ["kept"]})
 
     def test_local_manifest_requires_unique_files_and_entry_point(self):
         manifest = self.project / "install-manifest.txt"

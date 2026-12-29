@@ -5,7 +5,7 @@ import json
 from pathlib import PurePosixPath
 import re
 
-from bb_mini.workers.telemetry import amount, codex_turn_ended, mapping, normalized_usage
+from bb_mini.workers.telemetry import agy_exit_code, claude_usage, codex_turn_ended, mapping, normalized_usage
 
 
 LONG_SECONDS = 30
@@ -89,10 +89,7 @@ def analyze_trace(trace, run, allowed_files=None, workspace=None):
         elif kind == "result":
             agy = event.get("event") == "result"
             result = mapping(event.get("result")) if agy else event
-            usage = normalized_usage(mapping(result.get("usage")), "agy" if agy else "claude")
-            cost = amount(result.get("total_cost_usd"))
-            if cost is not None:
-                usage["reported_cost_usd"] = cost
+            usage = normalized_usage(mapping(result.get("usage")), "agy") if agy else claude_usage(result)
             session_usage.append((index, usage))
 
     activities.sort(key=lambda item: item.start if item.start is not None else item.end)
@@ -161,7 +158,7 @@ def finish(activity, index, when, duration=None):
 def read_codex_item(event, index, when, activities, active, turn):
     item = mapping(event.get("item"))
     category = item.get("type")
-    if category not in ("command_execution", "mcp_tool_call", "dynamic_tool_call", "web_search", "file_change"):
+    if category not in ("command_execution", "mcp_tool_call", "dynamic_tool_call", "collab_tool_call", "web_search", "file_change"):
         return
     identity = item.get("id")
     key = ("codex", turn.start if turn else None, identity) if isinstance(identity, str) else None
@@ -216,13 +213,13 @@ def read_agy_step(event, index, when, activities, active):
     if step.get("step_type") != "tool":
         return
     tool = mapping(step.get("tool_info"))
-    identity = step.get("step_id") or step.get("id")
-    key = ("agy", identity) if isinstance(identity, str) else None
+    identity = next((step[name] for name in ("step_index", "step_id", "id") if step.get(name) is not None), None)
+    key = ("agy", identity) if isinstance(identity, (str, int)) else None
     payload = mapping(tool.get("parameters"))
     details = {"label": str(step.get("tool_name") or tool.get("name") or "Tool"),
                "command": command_input(payload), "target": tool_target(payload)}
     state = step.get("state")
-    if state in ("RUNNING", "STARTED") and key is not None:
+    if state in ("ACTIVE", "RUNNING", "STARTED") and key is not None:
         open_activity(activities, active, key, index, when, **details)
     elif state in ("DONE", "FAILED", "ERROR", "CANCELED"):
         activity = close_activity(activities, active, key, index, when, **details)
@@ -232,6 +229,11 @@ def read_agy_step(event, index, when, activities, active):
             finish(activity, index, when, duration)
         activity.outcome = state.lower()
         activity.failure = failure_output(tool.get("error") or step.get("error"))
+        code = agy_exit_code(tool)
+        if code is not None:
+            activity.outcome = f"exit {code}"
+            if code != 0 and not activity.failure:
+                activity.failure = failure_output(tool.get("output"))
 
 
 def relative_path(value, workspace=None):
