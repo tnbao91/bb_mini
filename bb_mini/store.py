@@ -83,7 +83,7 @@ def write_lock(root):
 
 
 @contextmanager
-def monitor_lock(root, identifier, *, blocking=False):
+def monitor_lock(root, identifier, *, blocking=False, busy=None):
     directory = root / ".monitor-locks"
     ignore = directory / ".gitignore"
     if not ignore.exists():
@@ -92,7 +92,7 @@ def monitor_lock(root, identifier, *, blocking=False):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
-            raise WorkflowError(f"Ticket {identifier} still has a worker monitor or process running.") from error
+            raise WorkflowError(busy or f"Ticket {identifier} still has a worker monitor or process running.") from error
         yield lock.fileno()
 
 

@@ -1,17 +1,19 @@
 """Render ticket records and serve the local HTML board."""
 
 from datetime import datetime, timezone
+import errno
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from socketserver import TCPServer
 import json
 import os
 import re
+import signal
 from secrets import compare_digest, token_urlsafe
 import sqlite3
 import stat
 import subprocess
-from time import time
+from time import monotonic, sleep, time
 from threading import Event, Thread
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -536,6 +538,9 @@ def render_board(root, *, live=False, activity=True, control_token=None):
     return re.sub(r"\{\{([A-Z_]+)\}\}", lambda match: values[match[1]], template).replace("<pre>", "<pre tabindex='0'>")
 
 
+DEFAULT_PORT = 8765
+
+
 class BoardServer(ThreadingHTTPServer):
     def server_bind(self):
         # HTTPServer also looks up the machine's name, which can hang for 30 seconds or more on slow DNS.
@@ -543,7 +548,52 @@ class BoardServer(ThreadingHTTPServer):
         self.server_name, self.server_port = self.server_address[:2]
 
 
-def serve_board(root, port):
+def board_record(root):
+    """The process and port of the Board that holds, or last held, this project's lock."""
+    try:
+        record = json.loads((root / ".monitor-locks/board-server.json").read_text(encoding="utf-8"))
+        return record if type(record["pid"]) is int and type(record["port"]) is int and record["marker"] else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def open_board_server(port, handler):
+    """Bind the requested port, or the first free one from the default."""
+    for candidate in range(DEFAULT_PORT, DEFAULT_PORT + 50) if port is None else (port,):
+        try:
+            return BoardServer(("127.0.0.1", candidate), handler)
+        except OSError as error:
+            if error.errno != errno.EADDRINUSE:
+                raise
+    if port is None:
+        raise WorkflowError(f"Ports {DEFAULT_PORT} to {DEFAULT_PORT + 49} are in use. Choose another with --port.")
+    raise WorkflowError(f"Port {port} is in use. Choose another, or leave out --port to use a free one.")
+
+
+def stop_board(root):
+    """Stop this project's Board and return what happened. The lock, not the record, says whether one is running."""
+    def running():
+        try:
+            with monitor_lock(root, "board-server"):
+                return False
+        except WorkflowError:
+            return True
+
+    if not running():
+        return "The Board is not running."
+    record = board_record(root)
+    if not record or process_start_marker(record["pid"]) != record["marker"]:
+        raise WorkflowError("Cannot identify the Board's process. Press Ctrl+C in the terminal that runs it.")
+    os.kill(record["pid"], signal.SIGTERM)
+    deadline = monotonic() + 10
+    while running():
+        if monotonic() > deadline:
+            raise WorkflowError("The Board did not stop within 10 seconds. Press Ctrl+C in the terminal that runs it.")
+        sleep(0.1)
+    return "Board stopped."
+
+
+def serve_board(root, port=None):
     control_token = token_urlsafe(32)
     recovery_closed = Event()
 
@@ -781,7 +831,16 @@ def serve_board(root, port):
                 status = 500
             self.send_content(content, status)
 
-    with monitor_lock(root, "board-server"), BoardServer(("127.0.0.1", port), BoardHandler) as server:
+    def stop(_signal, _frame):
+        raise KeyboardInterrupt
+
+    record = board_record(root)
+    address = f" at http://127.0.0.1:{record['port']}" if record else ""
+    busy = f"This project's Board is already open{address}. To stop it, run bb serve --stop."
+    with monitor_lock(root, "board-server", busy=busy), open_board_server(port, BoardHandler) as server:
+        signal.signal(signal.SIGTERM, stop)
+        atomic_write(root / ".monitor-locks/board-server.json", json.dumps(
+            {"pid": os.getpid(), "marker": process_start_marker(os.getpid()), "port": server.server_port}) + "\n")
         recovery_thread = Thread(target=recover_offline_monitors, daemon=True)
         recovery_thread.start()
         print(f"Board available at http://127.0.0.1:{server.server_port}", flush=True)

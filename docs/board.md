@@ -6,7 +6,15 @@ Run the live board from the root of an installed project:
 ./.bb/bb serve
 ```
 
-Open [http://127.0.0.1:8765](http://127.0.0.1:8765), or add `--port 8766` to use another port. The Board shows the work and answers workers. You create tickets, start workers, and record merges with the CLI or an AI session.
+Open the address it prints. It is [http://127.0.0.1:8765](http://127.0.0.1:8765), or the next free port when another project's Board has that one. Add `--port 9000` to choose a port yourself.
+
+To stop the Board, press Ctrl+C, or run this from any terminal in the project. Workers keep running:
+
+```sh
+./.bb/bb serve --stop
+```
+
+The Board shows the work and answers workers. You create tickets, start workers, and record merges with the CLI or an AI session.
 
 The Board has three tabs: **Tickets**, **Workers**, and **Performance**. The number beside **Workers**, repeated in the browser tab title, counts the workers that need you.
 
@@ -93,7 +101,7 @@ Times use your browser's time zone. Direct edits to a ticket file count as an up
 
 If a ticket cannot be read, the Board lists its ID above the columns. Fix its Markdown to bring it back.
 
-The Board opens in dark theme. The sun button switches to light, and the browser remembers it.
+The Board opens in dark theme. The sun button at the top right switches to light, and the moon button back to dark. The browser remembers the choice for each address, so Boards on different ports keep their own.
 
 ## Export a snapshot
 

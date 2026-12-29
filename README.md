@@ -29,7 +29,8 @@ curl -fsSL https://raw.githubusercontent.com/tnbao91/bb_mini/main/install.sh | s
   --description "Check a save before loading it." \
   --acceptance "An invalid save leaves the active game intact."
 
-# 2. Open the Board at http://127.0.0.1:8765 (in another terminal)
+# 2. Open the Board in another terminal, at the address it prints
+#    Stop it with Ctrl+C, or with ./.bb/bb serve --stop from any terminal
 ./.bb/bb serve
 
 # 3. Run a worker
@@ -40,7 +41,9 @@ curl -fsSL https://raw.githubusercontent.com/tnbao91/bb_mini/main/install.sh | s
 ./.bb/bb done T-1 --merge-ref MERGE_COMMIT_SHA
 ```
 
-This worker command gives Codex full permission. Read about [worker permissions](docs/worker-monitor.md#worker-permissions) first, or choose a narrower mode.
+The example commands for all three CLIs give the worker full permission, which is not limited to your project. Read about [worker permissions](docs/worker-monitor.md#worker-permissions) first, or choose a narrower mode.
+
+**Several projects:** install bb_mini in each one. Their tickets, workers, and Boards are separate, and each Board takes the next free port.
 
 ## The Board
 
@@ -55,6 +58,12 @@ This worker command gives Codex full permission. Read about [worker permissions]
 **Performance** compares the time, context, tokens, and cost of each model on your own tickets.
 
 ![The Performance tab with totals, models, and runs](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/performance.png)
+
+**Dark or light:** the Board opens in dark theme. Select the sun button at the top right for light; your browser remembers the choice.
+
+| Dark (default) | Light |
+| --- | --- |
+| ![The Tickets tab in dark theme](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/board.png) | ![The Tickets tab in light theme](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/board-light.png) |
 
 The screenshots show sample data.
 

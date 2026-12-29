@@ -19,7 +19,7 @@ from bb_mini.workers.audit import audit_summary, collect, load_audit, report_tex
 from bb_mini.workers.telemetry import PROVIDERS, flush_recording, load_telemetry, record_audit, start_recording
 from bb_mini.workers.trace import follow_recovery, recover_trace, snapshot
 from bb_mini.evidence import cleanup_evidence, evidence_dir, normalize_evidence
-from bb_mini.board.server import render_board, serve_board
+from bb_mini.board.server import render_board, serve_board, stop_board
 from bb_mini.github import verify_github_pr
 from bb_mini.install import init_project, update_project
 from bb_mini.workers.investigation import allowed_paths
@@ -53,7 +53,7 @@ Tickets and workers
   prune [TICKET] [OPTIONS]                Remove old raw worker logs of done tickets.
 
 Board and model data
-  serve [--port PORT]                     Open the local Board server.
+  serve [--port PORT] [--stop]            Open or stop the local Board server.
   board [--output PATH]                   Export an offline Board snapshot.
   recover-trace TICKET ATTEMPT            Recover available output without restarting.
   performance [OPTIONS]                   Compare model configurations by ticket.
@@ -671,7 +671,8 @@ def main():
     board.add_argument("--output", type=Path, help="Destination. Defaults to board.html under the workflow root.")
     board.add_argument("--no-activity", action="store_true", help="Leave out worker traces for a much smaller file.")
     serve = commands.add_parser("serve", help="Serve the board on localhost.")
-    serve.add_argument("--port", type=port_number, default=8765)
+    serve.add_argument("--port", type=port_number, help="Use exactly this port. The default is the first free one from 8765.")
+    serve.add_argument("--stop", action="store_true", help="Stop this project's Board. Workers keep running.")
 
     performance = commands.add_parser("performance", help="Report ticket-level model performance and a conservative recommendation as JSON.")
     performance.add_argument("--type", dest="task_type", type=lambda value: nonempty(value).casefold())
@@ -765,7 +766,7 @@ def main():
                     decision["selection"].pop("tickets", None)
             print(json.dumps({"metrics": metrics, "recommendation": decision}, ensure_ascii=False, indent=2))
         else:
-            serve_board(root, args.port)
+            print(stop_board(root)) if args.stop else serve_board(root, args.port)
     except (OSError, WorkflowError, KeyError, TypeError, sqlite3.Error) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1

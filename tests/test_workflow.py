@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -15,7 +16,7 @@ from urllib.request import Request, urlopen
 
 from bb_mini import models as sync_models
 from bb_mini import install as workflow_install
-from bb_mini.board.server import BoardServer
+from bb_mini.board.server import BoardServer, open_board_server
 from bb_mini.store import WorkflowError
 from tests.support import stub_provider_clis
 
@@ -70,6 +71,36 @@ class WorkflowTests(unittest.TestCase):
         with patch("socket.getfqdn", side_effect=AssertionError("DNS lookup")):
             with BoardServer(("127.0.0.1", 0), None) as server:
                 self.assertGreater(server.server_port, 0)
+
+    def test_board_takes_a_free_port_and_stops_by_command(self):
+        def serve(*arguments):
+            return subprocess.run([self.cli, "serve", *arguments], capture_output=True, text=True, timeout=20)
+        self.assertEqual(serve("--stop").stdout.strip(), "The Board is not running.")
+        with socket.socket() as taken:
+            taken.bind(("127.0.0.1", 0))
+            taken.listen()
+            port = taken.getsockname()[1]
+            busy = serve("--port", str(port))
+            self.assertEqual(busy.returncode, 1)
+            self.assertIn(f"Port {port} is in use", busy.stderr)
+            with patch("bb_mini.board.server.DEFAULT_PORT", port), open_board_server(None, None) as server:
+                self.assertGreater(server.server_port, port)
+        with subprocess.Popen([self.cli, "serve", "--port", "0"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as board:
+            try:
+                url = board.stdout.readline().strip().split()[-1]
+                second = serve()
+                self.assertEqual(second.returncode, 1)
+                self.assertIn(f"already open at {url}. To stop it, run bb serve --stop.", second.stderr)
+                stopped = serve("--stop")
+                self.assertEqual((stopped.returncode, stopped.stdout.strip()), (0, "Board stopped."), stopped.stderr)
+                self.assertEqual(board.wait(timeout=5), 0)
+                self.assertEqual(board.stderr.read(), "")
+            finally:
+                if board.poll() is None:
+                    board.terminate()
+        # A record left by a Board that is gone must not lead to stopping whatever process has its number now.
+        self.assertTrue((self.workflow / ".monitor-locks/board-server.json").exists())
+        self.assertEqual(serve("--stop").stdout.strip(), "The Board is not running.")
 
     def test_worker_question_waits_for_board_answer_and_keeps_attempt(self):
         self.new_ticket("T-1")
