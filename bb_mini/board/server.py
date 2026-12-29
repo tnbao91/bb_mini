@@ -1,7 +1,7 @@
 """Render ticket records and serve the local HTML board."""
 
 from contextlib import suppress
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import errno
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import signal
 from secrets import compare_digest, token_urlsafe
+from statistics import median
 import sqlite3
 import stat
 import subprocess
@@ -42,7 +43,7 @@ from bb_mini.performance import load_policy
 from bb_mini.workers.telemetry import database_path, load_telemetry, read_connection
 from bb_mini.board.views import (
     activity_placeholder, evidence_link, markdown_html, render_activity, render_comparison, render_run, render_ticket_totals,
-    render_timeline, syntax_text, highlight_script, design_css, theme_script, HIGHLIGHT_CSS, SYNTAX_CSS, THEME_CONTROL,
+    render_timeline, short_time, syntax_text, highlight_script, design_css, theme_script, HIGHLIGHT_CSS, SYNTAX_CSS, THEME_CONTROL,
 )
 
 BOARD_REFRESH_SECONDS = 60
@@ -221,9 +222,45 @@ def live_worker(identifier, sequence, handoff, runtime, control_token):
     return stopping, question, alive, question_html, stop
 
 
+def worker_times(root, attempts):
+    """When each monitored attempt started, how long it ran, and if it still runs: {(ticket, attempt): (started, seconds, active)}."""
+    times = {}
+    for identifier, handoffs in attempts.items():
+        for attempt, _ in handoffs:
+            with suppress(OSError, ValueError, KeyError, TypeError, WorkflowError):
+                runtime = read_runtime(attempt_path(root, identifier, attempt["attempt"])) or {}
+                started, finished = runtime.get("started_at"), runtime.get("finished_at")
+                active = finished is None and attempt["result"] is None and runtime["phase"] not in TERMINAL_HEALTH and monitor_active(runtime)
+                # A monitor that stopped without a record was last seen at its heartbeat.
+                ended = time() if active else finished if finished is not None else runtime.get("last_heartbeat_at")
+                if type(started) in (int, float) and type(ended) in (int, float) and ended >= started:
+                    times[identifier, attempt["attempt"]] = started, ended - started, active
+    return times
+
+
+def worked(seconds):
+    """A duration in whole minutes, so that the text of a running worker does not change at each update."""
+    return "< 1 min" if seconds < 60 else f"{int(seconds // 60)} min" if seconds < 5400 else short_time(seconds)
+
+
+def times_overview(times):
+    """How long the workers worked today and this week, by the clock of this computer."""
+    midnight = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+    ended = [seconds for _, seconds, active in times.values() if not active]
+    tiles = [("Running now", str(sum(active for *_, active in times.values())), "")]
+    for label, days in (("Today", 0), ("Last 7 days", 6)):
+        since = (midnight - timedelta(days=days)).timestamp()
+        recent = [seconds for started, seconds, _ in times.values() if started >= since]
+        tiles.append((label, worked(sum(recent)) if recent else "—", f"{len(recent)} run{'' if len(recent) == 1 else 's'}"))
+    tiles.append(("Usual run", worked(median(ended)) if ended else "—", "median"))
+    return "<dl class='perf-totals worker-totals'>" + "".join(
+        f"<div><dt>{label}</dt><dd>{html_text(value)}{f' <small>{note}</small>' if note else ''}</dd></div>" for label, value, note in tiles) + "</dl>"
+
+
 def render_monitors(root, attempts, control_token=None, tickets=None):
     """Workers that need the user, workers that are running, then finished ones."""
     waiting, running, finished = [], [], []
+    times = worker_times(root, attempts)
     for identifier, handoffs in attempts.items():
         if not handoffs:
             continue
@@ -233,7 +270,7 @@ def render_monitors(root, attempts, control_token=None, tickets=None):
         ticket = (tickets or {}).get(identifier) or {}
         hidden = {"ticket": identifier, "attempt": sequence}
         detail = question_html = controls = ""
-        runtime, active, attention = None, False, False
+        runtime, active, attention, asked = None, False, False, None
         try:
             runtime = read_runtime(handoff)
             active = runtime is not None and runtime["phase"] not in TERMINAL_HEALTH and monitor_active(runtime)
@@ -244,6 +281,7 @@ def render_monitors(root, attempts, control_token=None, tickets=None):
                     label, detail, attention = "Question interrupted", "The worker does not wait for an answer now. Make sure that it continues to work.", True
                 elif question and not stopping:
                     attention = question["status"] == "waiting"
+                    asked = question.get("asked_at") if attention else None
                     label = "Waiting for your answer" if attention else "Answer sent"
                 elif not stopping:
                     notices = [item for item in health_notices(attempt, runtime) if item[0] != "Long-running session"]
@@ -276,7 +314,8 @@ def render_monitors(root, attempts, control_token=None, tickets=None):
         except (OSError, ValueError, KeyError, TypeError, WorkflowError):
             label, detail, attention = "Monitoring data unavailable", "The Board could not read this attempt's monitoring data.", True
         row = {"id": identifier, "attempt": attempt, "title": ticket.get("title", ""), "label": label, "detail": detail, "controls": controls,
-               "question": question_html, "runtime": runtime or {}, "active": active}
+               "question": question_html, "runtime": runtime or {}, "active": active, "asked": asked,
+               "runs": [times[key] for item, _ in handoffs if (key := (identifier, item["attempt"])) in times]}
         (waiting if attention else running if active else finished).append(row)
 
     try:
@@ -288,12 +327,24 @@ def render_monitors(root, attempts, control_token=None, tickets=None):
         return (f"<a href='#attempt-{html_text(row['id'])}-{row['attempt']['attempt']}'>"
                 f"<span class='ticket-id'>{html_text(row['id'])}</span> {html_text(row['title'] or 'Open ticket')}</a>")
 
+    def all_runs(row):
+        """The time of all attempts together, if there is more than one."""
+        return f"{len(row['runs'])} runs: {worked(sum(seconds for _, seconds, _ in row['runs']))}" if len(row["runs"]) > 1 else ""
+
     def card(row, group):
         model, at, kind, step = steps.get((row["id"], row["attempt"]["attempt"])) or (None,) * 4
         who = [html_text(row["attempt"]["worker"]), html_text(model) if model else "", f"H-{row['attempt']['attempt']}"]
         started = row["runtime"].get("started_at")
+        if type(started) in (int, float):
+            who.append(f"started {epoch_html(started, 'data-short')}")
+        own = times.get((row["id"], row["attempt"]["attempt"]))
         if row["active"] and type(started) in (int, float):
             who.append(f"running for {epoch_html(started, 'data-elapsed')}")
+        elif own:
+            who.append(f"ran for {html_text(worked(own[1]))}")
+        who.append(all_runs(row))
+        if type(row["asked"]) in (int, float):
+            who.append(f"<strong>waiting for you for {epoch_html(row['asked'], 'data-elapsed')}</strong>")
         latest = (f"<p class='worker-now'>{html_text(kind)}{f' <code>{html_text(step)}</code>' if step else ''} · {epoch_html(at, 'data-relative')}</p>"
                   if kind and row["active"] and not row["question"] else "")
         detail = f"<p>{html_text(row['detail'])}</p>" if row["detail"] else ""
@@ -311,18 +362,25 @@ def render_monitors(root, attempts, control_token=None, tickets=None):
 
     def line(row):
         tone = "done" if row["label"] == "Merged" else "needs-work" if row["label"] == "Changes requested" else STATE_STYLES[RESULT_STATES[row["attempt"]["result"]]]
+        started, seconds, _ = times.get((row["id"], row["attempt"]["attempt"])) or (None,) * 3
+        together = all_runs(row)
         return (f"<li>{link(row)}<span class='panel-note'>{html_text(row['attempt']['worker'])} · H-{row['attempt']['attempt']}</span>"
-                f"<span class='badge {tone}'>{html_text(row['label'])}</span><span class='panel-note'>{epoch_html(ended(row), 'data-relative') if ended(row) else ''}</span></li>")
+                f"<span class='badge {tone}'>{html_text(row['label'])}</span>"
+                f"<span class='panel-note'>{epoch_html(started, 'data-short') if started else '—'}</span>"
+                f"<span class='worker-time'>{html_text(worked(seconds)) if started else '—'}{f'<small>{html_text(together)}</small>' if together else ''}</span>"
+                f"<span class='panel-note'>{epoch_html(ended(row), 'data-relative') if ended(row) else ''}</span></li>")
 
     if not (waiting or running or finished):
         return "<p class='empty-message'>There are no workers. Open a ticket and select Run, or use <code>bb run</code>.</p>"
     finished.sort(key=ended, reverse=True)
-    output = "".join(f"<h2>{title}</h2><div class='worker-cards'>{''.join(card(row, group) for row in rows)}</div>"
+    heads = "<li class='worker-list-head' aria-hidden='true'>" + "".join(
+        f"<span>{name}</span>" for name in ("Ticket", "Worker", "Result", "Started", "Time", "Finished")) + "</li>"
+    output = times_overview(times) + "".join(f"<h2>{title}</h2><div class='worker-cards'>{''.join(card(row, group) for row in rows)}</div>"
                      for title, group, rows in (("Needs attention", "attention", waiting), ("Running", "live", running)) if rows)
     if not (waiting or running):
         output += "<p class='empty-message'>No worker is running.</p>"
     if finished:
-        output += f"<h2>Finished</h2><ul class='worker-list surface'>{''.join(map(line, finished[:8]))}</ul>"
+        output += f"<h2>Finished</h2><ul class='worker-list surface'>{heads}{''.join(map(line, finished[:8]))}</ul>"
         if len(finished) > 8:
             output += (f"<details data-detail='finished'><summary>Show {len(finished) - 8} more</summary>"
                        f"<ul class='worker-list surface'>{''.join(map(line, finished[8:]))}</ul></details>")

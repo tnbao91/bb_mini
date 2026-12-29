@@ -73,14 +73,18 @@ function initPerformance() {
     const name = node('span', label, 'cell-label');
     name.setAttribute('aria-hidden', 'true');
     item.append(name, value);
-    if (note) item.append(node('small', note));
+    // In a comparison, each cell has the value, then its bar, then the note, so that all bars of a row are level.
+    if (note && share === undefined) item.append(node('small', note));
+    if (share !== undefined) item.classList.add('perf-compare');
     if (share != null) {
       const bar = node('span', null, 'perf-bar'), fill = node('span');
       bar.setAttribute('aria-hidden', 'true');
       fill.style.width = `${100 * share}%`;
+      if (!share) fill.style.minWidth = 0;
       bar.append(fill);
       item.append(bar);
     }
+    if (note && share !== undefined) item.append(node('small', note));
     return item;
   };
   const nameOf = row => {
@@ -92,7 +96,7 @@ function initPerformance() {
   };
   const tokenCell = (all, cache, output, share) => {
     const item = cell('Tokens', tokens(all), all == null ? '' : `${tokens(cache)} cache · ${tokens(output)} output`, share);
-    item.className = 'perf-tokens';
+    item.classList.add('perf-tokens');
     return item;
   };
   const filled = row => row.window && row.context != null ? percent(row.context, row.window) : '';
@@ -100,7 +104,8 @@ function initPerformance() {
   find('models').replaceChildren(...models.map(model => {
     const row = node('tr');
     row.append(nameOf(model),
-      cell('Completed', model.judged ? percent(model.completed, model.judged) : '—', model.judged ? `${model.completed} of ${model.judged}` : ''),
+      cell('Completed', model.judged ? percent(model.completed, model.judged) : '—', model.judged ? `${model.completed} of ${model.judged}` : '',
+        model.judged ? model.completed / model.judged : null),
       cell('Time', time(model.time), '', share(model, 'time')),
       cell('Context', tokens(model.context), filled(model), share(model, 'context')),
       tokenCell(model.tokens, model.cache, model.output, share(model, 'tokens')),

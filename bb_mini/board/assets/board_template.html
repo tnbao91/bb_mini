@@ -81,6 +81,7 @@
   const live = {{LIVE}};
   const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
   const shortDate = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+  const shortTime = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
   const clock = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
   const DONE_LIMIT = 5;
   const board = byId("ticket-board");
@@ -137,6 +138,7 @@
       const seconds = Math.max(0, ((live ? new Date() : updated) - value) / 1000);
       item.title = dateTime.format(value);
       item.textContent = "elapsed" in item.dataset ? duration(seconds)
+        : "short" in item.dataset ? shortTime.format(value)
         : !("relative" in item.dataset) ? dateTime.format(value)
         : !live || seconds >= 30 * 86400 ? shortDate.format(value)
         : seconds < 60 ? "just now" : `${duration(seconds)} ago`;

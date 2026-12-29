@@ -144,6 +144,8 @@ class BrowserTests(unittest.TestCase):
         card = page.locator(".worker-card[data-attention]")
         expect(card).to_contain_text("Keep the old field?", timeout=20_000)
         expect(page.locator("#worker-count")).to_have_text("1")
+        expect(card).to_contain_text(re.compile(r"started .+ · running for .+ · waiting for you for "))
+        expect(page.locator(".worker-totals div").first).to_contain_text("Running now1")
         # A half-written answer survives a refresh that redraws the list, here because another worker appears.
         card.get_by_label("Answer", exact=True).fill("Let me think")
         page.get_by_role("heading", name="Workers", exact=True).click()
@@ -168,6 +170,28 @@ class BrowserTests(unittest.TestCase):
         stop.click()
         page.locator("[data-confirm-accept]").click()
         worker.wait(timeout=20)
+
+    def test_bars_of_a_model_are_level(self):
+        self.assertEqual(self.work(self.cli, "T-1", "pass").wait(timeout=20), 0)
+        page = self.page
+        page.goto(self.serve(self.cli) + "/#performance")
+        for width in (1360, 1000):
+            page.set_viewport_size({"width": width, "height": 900})
+            boxes = page.evaluate("""() => {
+                const root = document.getElementById('ticket-performance'), data = JSON.parse(root.dataset.performance);
+                const audit = {context_tokens: 20000, context_window: 200000};
+                data.runs = ['first', 'second'].map((model, index) => ({...data.runs[0], model, seconds: 60 + index, audit: index ? audit : {context_tokens: 9},
+                    input_tokens: 1000, output_tokens: 10, cache_read_tokens: 5, cost: 0.1 + index, cost_estimated: Boolean(index)}));
+                root.dataset.performance = JSON.stringify(data);
+                initPerformance();
+                return [...root.querySelectorAll('[data-perf-models] tr')].map(row => [...row.querySelectorAll('.perf-bar')].map(bar => {
+                    const {top, width} = bar.getBoundingClientRect();
+                    return [Math.round(top), Math.round(width)];
+                }));
+            }""")
+            self.assertEqual([len(row) for row in boxes], [4, 4])
+            for row in boxes:
+                self.assertEqual(len({tuple(bar) for bar in row}), 1, f"The bars are not level at {width} px: {row}")
 
     def test_run_a_ready_ticket_and_show_local_times(self):
         (self.cli.parent / "provider_models.json").write_text(json.dumps({"providers": {

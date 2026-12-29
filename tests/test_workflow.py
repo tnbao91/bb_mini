@@ -20,10 +20,10 @@ from bb_mini import install as workflow_install
 from bb_mini import __version__
 from bb_mini.blockers import merge_refusals, record_merges
 from bb_mini.board.registry import ask_board, board_id, registry_dir
-from bb_mini.board.server import BoardServer, open_board_server, render_board
+from bb_mini.board.server import BoardServer, open_board_server, render_board, render_monitors, times_overview, worker_times
 from bb_mini.github import merge_options
 from bb_mini.start import main_branch, main_sides, refresh, start_options
-from bb_mini.store import WorkflowError, monitor_lock
+from bb_mini.store import WorkflowError, load_attempts, monitor_lock
 from bb_mini.workers.launch import change_ticket, worker_choices, worker_command
 from bb_mini.workers.monitor import process_start_marker
 from bb_mini.worktree import branch_name, project_git
@@ -1272,6 +1272,32 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
         self.assertTrue(link.is_symlink())
         self.assertEqual(shared.read_text(), "Shared instructions\n")
         self.assertIn(".bb/AI.md", (project / "CLAUDE.md").read_text())
+
+    def test_workers_show_when_and_how_long_they_ran(self):
+        self.new_ticket("T-1")
+        self.work("T-1", "one", verdict="BLOCKED")
+        self.work("T-1", "two")
+        root, now = self.workflow.resolve(), time.time()
+        for sequence, started, seconds in ((1, now - 3 * 86400, 1500), (2, now - 1, 0.5)):
+            path = root / f"handoffs/T-1/H-{sequence}.runtime.json"
+            path.write_text(json.dumps({**json.loads(path.read_text()), "started_at": started, "finished_at": started + seconds}))
+        attempts = {"T-1": load_attempts(root, "T-1")}
+        times = worker_times(root, attempts)
+        self.assertEqual([(key, round(seconds, 1), active) for key, (_, seconds, active) in times.items()],
+                         [(("T-1", 1), 1500, False), (("T-1", 2), 0.5, False)])
+        overview = times_overview(times)
+        self.assertIn("<dt>Running now</dt><dd>0</dd>", overview)
+        self.assertIn("<dt>Last 7 days</dt><dd>25 min <small>2 runs</small></dd>", overview)
+        self.assertIn("<dt>Usual run</dt><dd>12 min", overview)
+        html = render_monitors(root, attempts)
+        self.assertIn("<span class='worker-time'>&lt; 1 min<small>2 runs: 25 min</small></span>", html)
+        self.assertIn("data-short", html)
+
+        # A record without times, or that cannot be read, must not hide the other workers.
+        for text in ("{}", "broken"):
+            (root / "handoffs/T-1/H-1.runtime.json").write_text(text)
+            self.assertEqual(list(worker_times(root, attempts)), [("T-1", 2)])
+        self.assertIn("<dt>Usual run</dt><dd>—", times_overview({}))
 
     def test_result_waits_for_monitored_command_and_board_stops_asking_for_it(self):
         self.new_ticket("T-1")

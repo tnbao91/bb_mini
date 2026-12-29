@@ -151,7 +151,15 @@ If a ticket waits for a cancelled ticket, open it and select **Stop waiting**. [
 
 ## Workers
 
-**Workers** shows the last handoff of each ticket in three groups: **Needs attention**, **Running**, and **Finished**.
+The top of **Workers** shows the time that your workers used:
+
+| Value | Meaning |
+| --- | --- |
+| **Running now** | The number of workers that run |
+| **Today**, **Last 7 days** | The time and the number of the runs that started in this period. If two workers run together, bb_mini adds the time of both |
+| **Usual run** | The median time of all completed runs |
+
+Below that, **Workers** shows the last handoff of each ticket in three groups: **Needs attention**, **Running**, and **Finished**. Each worker shows when it started and how long it ran. If a ticket has more than one run, you also see the time of all its runs. A question shows how long it has waited for you.
 
 - **A question:** select an option to send it immediately, or write an answer and select **Send answer**.
 - **Stop worker:** the monitor records the last telemetry. If the worker does not stop in ten seconds, the monitor forces it to stop.
@@ -176,7 +184,7 @@ If a finish event is missing, the time of that step is unknown. Limits on size a
 
 Performance shows the totals of a period, one row for each model, and the last runs. Select a type of work to compare models on similar tickets.
 
-- **Models** shows the completed tickets, and the median time, context, tokens, and cost of one run.
+- **Models** shows the completed tickets, and the median time, context, tokens, and cost of one run. The bars compare the models in a column.
 - **Runs** shows each monitored attempt. **Notes** tells you about failed tool calls, a full context, or incomplete usage.
 
 **Context** is the size of the main session at its end. **Tokens** is the total input and output of all requests. The same context counts again in each request. A dash means that the CLI did not give the value.
