@@ -9,3 +9,5 @@ __pycache__/
 /provider_models.json
 /tickets/
 /handoffs/
+/.coverage*
+!/.coveragerc

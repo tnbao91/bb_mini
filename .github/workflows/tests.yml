@@ -1,6 +1,14 @@
 name: Tests
 
-on: [push, pull_request]
+# main only receives commits that passed on a branch, and a release runs the suite again, so neither repeats it here.
+on:
+  push:
+    branches-ignore: [main]
+  pull_request:
+
+concurrency:
+  group: tests-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -8,13 +16,31 @@ permissions:
 jobs:
   lint:
     runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.changes.outputs.code }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - run: sh -n bb && sh -n install.sh
       - run: shellcheck bb install.sh
       - run: pipx run ruff==0.17.8 check .
+      - name: Check that every installed file exists
+        run: while read -r file; do test -f "$file" || { echo "Missing $file"; exit 1; }; done < install-manifest.txt
+      - name: Skip the tests when only documentation changed
+        id: changes
+        run: |
+          files=$(git diff --name-only origin/main...HEAD)
+          printf '%s\n' "$files"
+          if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -qvE '^(docs/.*|[^/]+\.md|LICENSE)$'; then
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          fi
 
   workflow:
+    needs: lint
+    if: needs.lint.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -27,3 +53,43 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python -B -m tests.run_parallel
+
+  browser:
+    needs: lint
+    if: needs.lint.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install playwright==1.66.1
+      - run: python -B -m unittest tests.browser_board
+
+  coverage:
+    needs: lint
+    if: needs.lint.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install coverage==7.18.1
+      - run: python -m coverage run -m tests.run_parallel
+        env:
+          COVERAGE_FILE: ${{ runner.temp }}/coverage/data
+      - run: python -m coverage combine -q "$RUNNER_TEMP/coverage" && python -m coverage report | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+        env:
+          COVERAGE_FILE: ${{ runner.temp }}/coverage/data
+
+  # The one check to require before a merge. Tests skipped for documentation count as passed.
+  ready:
+    needs: [lint, workflow, browser, coverage]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "$RESULT" = "false"
+        env:
+          RESULT: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}

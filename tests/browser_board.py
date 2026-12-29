@@ -1,0 +1,190 @@
+"""Use the Board in a real Chrome. Kept out of the default suite, because it needs Chrome and Playwright:
+
+uvx --python 3.12 --with playwright python -B -m unittest tests.browser_board
+"""
+
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from playwright.sync_api import expect, sync_playwright
+
+from bb_mini import __version__
+from tests.support import stub_provider_clis
+
+setUpModule = stub_provider_clis
+
+ROOT = Path(__file__).resolve().parents[1]
+ASK = """
+import os, subprocess, sys
+answer = subprocess.check_output([os.environ['BB_CLI_PATH'], 'ask', 'Keep the old field?',
+    '--option', 'Keep it: No data is lost', '--option', 'Drop it'], text=True).strip()
+open(sys.argv[1], 'w').write(answer)
+subprocess.run([os.environ['BB_CLI_PATH'], 'report', 'BLOCKED', '--summary', 'Asked', '--blocker', answer], check=True)
+"""
+
+
+class BrowserTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        playwright = sync_playwright().start()
+        cls.addClassCleanup(playwright.stop)
+        cls.browser = playwright.chromium.launch(channel="chrome")
+        cls.addClassCleanup(cls.browser.close)
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.home = Path(directory.name)
+        self.context = self.browser.new_context(viewport={"width": 1360, "height": 900})
+        self.addCleanup(self.context.close)
+        self.context.set_default_timeout(10_000)
+        self.problems = []
+        self.page = self.context.new_page()
+        self.page.on("pageerror", lambda error: self.problems.append(str(error)))
+        self.page.on("console", lambda message: self.problems.append(message.text)
+                     if message.type == "error" and "favicon" not in str(message.location) else None)
+        self.cli = self.project("my-app")
+        for number, title in enumerate(("Export <b>reports</b>", "Fix the login"), 1):
+            self.ticket(self.cli, f"T-{number}", title)
+
+    def tearDown(self):
+        self.assertEqual(self.problems, [], "The page reported errors.")
+
+    def run_command(self, *command):
+        result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def project(self, name):
+        path = self.home / name
+        self.run_command("git", "init", "-q", path)
+        self.run_command("git", "-C", path, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                         "commit", "--allow-empty", "-qm", "Initial commit")
+        self.run_command(ROOT / "bb", "init", path)
+        return path / ".bb/bb"
+
+    def ticket(self, cli, identifier, title):
+        self.run_command(cli, "new", identifier, "--title", title, "--description", "Example", "--acceptance", "It works")
+
+    def start(self, *command, **options):
+        process = subprocess.Popen(command, text=True, **options)
+
+        def stop():
+            if process.poll() is None:
+                process.send_signal(signal.SIGTERM)
+                try:
+                    process.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+            if process.stdout:
+                process.stdout.close()
+        self.addCleanup(stop)
+        return process
+
+    def serve(self, cli):
+        board = self.start(cli, "serve", "--port", "0", stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        return board.stdout.readline().split()[-1]
+
+    def work(self, cli, identifier, script, *arguments):
+        return self.start(cli, "run", identifier, "worker", "--", sys.executable, "-c", script, *arguments,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def test_tabs_search_and_ticket_details(self):
+        page = self.page
+        page.goto(self.serve(self.cli))
+        expect(page.locator(".version").first).to_have_text(f"bb_mini {__version__}")
+        cards = page.locator("#ticket-board .ticket-card:visible")
+        expect(cards).to_have_count(2)
+        page.get_by_label("Search tickets").fill("login")
+        expect(cards).to_have_count(1)
+        page.get_by_label("Search tickets").fill("nothing like this")
+        expect(page.locator("#no-matches")).to_be_visible()
+        page.get_by_label("Search tickets").fill("")
+        page.get_by_role("button", name="List", exact=True).click()
+        expect(page.locator("#ticket-board")).to_have_class(re.compile(r"\blist\b"))
+        cards.filter(has_text="reports").get_by_role("link").first.click()
+        # Ticket text is shown as written, never as markup.
+        expect(page.locator("#drawer-title")).to_have_text("Export <b>reports</b>")
+        expect(page.locator("#ticket-drawer")).to_contain_text("It works")
+        page.keyboard.press("Escape")
+        expect(page.locator("#ticket-drawer")).to_be_hidden()
+        for name, section in (("Workers", "#monitors"), ("Performance", "#performance"), ("Tickets", "#tickets")):
+            page.get_by_role("navigation").get_by_role("link", name=name).click()
+            expect(page.locator(section)).to_be_visible()
+            expect(page.locator("main > section:visible")).to_have_count(1)
+
+    def test_answer_a_worker_with_an_option(self):
+        answer = self.home / "answer.txt"
+        worker = self.work(self.cli, "T-1", ASK, str(answer))
+        page = self.page
+        page.goto(self.serve(self.cli) + "/#monitors")
+        card = page.locator(".worker-card[data-attention]")
+        expect(card).to_contain_text("Keep the old field?", timeout=20_000)
+        expect(page.locator("#worker-count")).to_have_text("1")
+        # A half-written answer survives a refresh that redraws the list, here because another worker appears.
+        card.get_by_label("Answer", exact=True).fill("Let me think")
+        page.get_by_role("heading", name="Workers", exact=True).click()
+        self.work(self.cli, "T-2", "import time; time.sleep(120)")
+        expect(page.locator(".worker-card")).to_have_count(2, timeout=20_000)
+        expect(card.get_by_label("Answer", exact=True)).to_have_value("Let me think")
+        card.get_by_role("button", name="Keep it").click()
+        expect(page.locator("#monitor-status")).to_have_text("Answer sent.")
+        self.assertEqual(worker.wait(timeout=20), 0)
+        self.assertEqual(answer.read_text(), "Keep it: No data is lost")
+
+    def test_stop_a_worker_only_after_confirmation(self):
+        worker = self.work(self.cli, "T-1", "import time; print('working', flush=True); time.sleep(120)")
+        page = self.page
+        page.goto(self.serve(self.cli) + "/#monitors")
+        stop = page.locator(".worker-card").get_by_role("button", name="Stop worker")
+        expect(stop).to_be_visible(timeout=20_000)
+        stop.click()
+        page.get_by_role("button", name="Cancel").click()
+        expect(page.locator("#confirm-dialog")).to_be_hidden()
+        self.assertIsNone(worker.poll())
+        stop.click()
+        page.locator("[data-confirm-accept]").click()
+        worker.wait(timeout=20)
+
+    def test_switch_boards_and_share_the_theme(self):
+        other = self.project("other-app")
+        self.ticket(other, "T-9", "Elsewhere")
+        self.run_command(other, "assign", "T-9", "worker")
+        first, second = self.serve(self.cli), self.serve(other)
+        page, root = self.page, self.page.locator("html")
+        page.goto(first)
+        expect(root).to_have_attribute("data-theme", "dark")
+        page.locator("[data-theme-toggle]").click()
+        expect(root).to_have_attribute("data-theme", "light")
+        expect(page.locator("#boards-count")).to_have_text("1")
+        page.locator("#board-switch").click()
+        page.locator("#board-menu").get_by_role("link", name="other-app").click()
+        expect(page).to_have_url(second + "/#monitors")
+        expect(page.locator("#board-switch .project")).to_have_text("other-app")
+        expect(root).to_have_attribute("data-theme", "light")
+
+    def test_snapshot_works_offline_and_phone_layout_fits(self):
+        snapshot = self.home / "board.html"
+        self.run_command(self.cli, "board", "--output", snapshot)
+        self.context.set_offline(True)
+        self.page.goto(snapshot.as_uri())
+        expect(self.page.locator("#ticket-board .ticket-card:visible")).to_have_count(2)
+        expect(self.page.locator(".mode")).to_contain_text("Snapshot")
+        self.assertEqual(self.page.locator("#board-switch, #refresh-board").count(), 0)
+        self.page.set_viewport_size({"width": 390, "height": 800})
+        for view in ("tickets", "monitors", "performance"):
+            self.page.goto(f"{snapshot.as_uri()}#{view}")
+            with self.subTest(view=view):
+                self.assertLessEqual(self.page.evaluate("document.documentElement.scrollWidth - innerWidth"), 0)
+
+
+if __name__ == "__main__":
+    os.chdir(ROOT)
+    unittest.main()

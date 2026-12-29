@@ -71,4 +71,13 @@ shellcheck bb install.sh
 
 Tests replace the provider CLIs with stubs, so they need no login or network access.
 
+Two more checks need extra tools, which are for development only. The first uses the Board in your installed Chrome; the second measures how much of the code the tests run:
+
+```sh
+uvx --python 3.12 --with playwright python -B -m unittest tests.browser_board
+uvx --python 3.12 coverage run -m tests.run_parallel; uvx coverage combine -q; uvx coverage report
+```
+
+Push changes to a branch first. The **Tests** workflow runs everything there, or only the lint checks when nothing but documentation changed. Move the branch to `main` after its **ready** check passes; `main` does not run the tests again.
+
 To publish a release, update `__version__` in `bb_mini/__init__.py`, then push a matching tag such as `v1.0.0`. The release workflow runs the tests and uploads the archive with its checksum.

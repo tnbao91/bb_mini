@@ -1,0 +1,17 @@
+# Tests run bb in separate processes, often from a copy installed in a temporary project.
+[run]
+branch = true
+parallel = true
+patch = subprocess
+source_pkgs = bb_mini
+
+[paths]
+source =
+    bb_mini
+    */bb_mini
+
+[report]
+skip_covered = true
+show_missing = true
+# Raise this as coverage grows. It is a floor against untested code, not a goal.
+fail_under = 82
