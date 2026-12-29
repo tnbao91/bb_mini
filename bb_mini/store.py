@@ -119,6 +119,9 @@ def load_ticket(root, identifier):
         not isinstance(item, str) or not TICKET_ID.fullmatch(item) for item in dependencies
     ):
         raise WorkflowError(f"Invalid dependencies in {path}.")
+    base = ticket.get("starts_from")
+    if base is not None and (not isinstance(base, str) or not TICKET_ID.fullmatch(base) or base == identifier):
+        raise WorkflowError(f"Invalid starts_from in {path}.")
     return ticket, body
 
 
@@ -149,13 +152,29 @@ def pending_dependencies(ticket, tickets):
     ]
 
 
-def ticket_state(ticket, attempts, tickets):
+def passed_attempt(attempts):
+    """The latest attempt if it passed and nobody asked for changes."""
+    latest = attempts[-1][0] if attempts else None
+    return latest if latest and latest["result"] == "PASS" and not latest.get("review") else None
+
+
+def pending_start(ticket, tickets, attempts):
+    """The ticket this one starts from, while that one has neither passed nor merged."""
+    base = ticket.get("starts_from")
+    return base if base and not tickets.get(base, {}).get("merge") and not passed_attempt(attempts.get(base)) else None
+
+
+def ticket_state(ticket, attempts, tickets, all_attempts=None):
     if ticket.get("merge"):
         return "Done"
     latest = attempts[-1][0] if attempts else None
     if latest and latest["result"] is None:
         return "In Progress"
     if pending_dependencies(ticket, tickets):
+        return "Blocked"
+    if passed_attempt(attempts):
+        return "In Review"
+    if all_attempts is not None and pending_start(ticket, tickets, all_attempts):
         return "Blocked"
     if latest:
         if latest.get("review"):

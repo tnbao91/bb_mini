@@ -5,7 +5,7 @@ import shutil
 import subprocess
 from time import monotonic, sleep
 
-from bb_mini.store import ROOT, WorkflowError, attempt_path, load_project_records, ticket_state
+from bb_mini.store import ROOT, WorkflowError, attempt_path, load_project_records, pending_dependencies, pending_start, ticket_state
 from bb_mini.workers.monitor import read_runtime, worktree_setup_failed
 
 START_SECONDS = 20
@@ -50,15 +50,20 @@ def worker_command(catalog, provider, model, effort):
     return ["agy", "-p", PROMPT, "--output-format", "stream-json", "--dangerously-skip-permissions", "--model", slug]
 
 
-def launch_worker(root, identifier, catalog, provider, model, effort):
-    """Assign a Ready ticket and start its monitored worker in a session that outlives the Board."""
+STARTABLE = ("Ready", "Needs Work", "Blocked")
+
+
+def launch_worker(root, identifier, catalog, provider, model, effort, start_from, *, clean_previous=False):
+    """Assign a ticket that can start and start its monitored worker in a session that outlives the Board."""
     command = worker_command(catalog, provider, model, effort)
     records, attempts, _ = load_project_records(root)
-    if identifier not in records or ticket_state(records[identifier][0], attempts[identifier],
-                                                 {key: ticket for key, (ticket, _) in records.items()}) != "Ready":
+    tickets = {key: ticket for key, (ticket, _) in records.items()}
+    if (identifier not in records or ticket_state(tickets[identifier], attempts[identifier], tickets, attempts) not in STARTABLE
+            or pending_dependencies(tickets[identifier], tickets) or pending_start(tickets[identifier], tickets, attempts)):
         raise WorkflowError(f"Ticket {identifier} is no longer ready to start.")
     cli = [ROOT / "bb", "--root", root]
-    options = ["--provider", provider, "--model", model, *(["--effort", effort] if effort else [])]
+    options = ["--provider", provider, "--model", model, *(["--effort", effort] if effort else []),
+               "--start-from", start_from, *(["--clean-previous"] if clean_previous else [])]
     # The assignment refuses a second launch, so two clicks cannot start two workers.
     assigned = subprocess.run([*cli, "assign", *options, identifier, CLIS[provider][0]], stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, timeout=30, check=False)

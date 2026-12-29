@@ -498,6 +498,52 @@
       const preferred = efforts.includes(effort.value) ? effort.value : saved.model === model.value ? saved.effort : selected?.default;
       fillSelect(effort, efforts.map((level) => [level, level]), preferred, selected && !efforts.length ? "Not adjustable" : "Choose an effort");
     }
+    let runStart = null;
+    const fileSize = (bytes) => bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`;
+    function noteStart() {
+      const note = byId("run-start-note");
+      const value = runForm.elements.start.value;
+      note.hidden = !runStart?.needs || value === runStart.needs || value === "previous";
+      note.textContent = note.hidden ? "" : `This ticket builds on ${runStart.needs}, whose work is not in this starting point.`;
+    }
+    // Where to start depends on Git, so it is read when the dialog opens.
+    async function loadStart(ticket) {
+      const { start, clean } = runForm.elements;
+      const submit = runForm.querySelector("[type=submit]");
+      const cleanup = byId("run-cleanup");
+      runStart = null;
+      fillSelect(start, [], "", "Loading…");
+      clean.checked = false;
+      cleanup.hidden = true;
+      noteStart();
+      submit.disabled = true;
+      try {
+        const response = await fetch(`/run-options?ticket=${encodeURIComponent(ticket)}`, { cache: "no-store" });
+        const text = await response.text();
+        if (runForm.elements.ticket.value !== ticket) return;
+        if (!response.ok) throw new Error(response.status === 409 ? text : "Could not read where this ticket can start.");
+        runStart = JSON.parse(text);
+        fillSelect(start, runStart.options.map((item) => [item.value, item.label]), runStart.options[0].value, "");
+        noteStart();
+        const old = runStart.cleanup;
+        if (old) {
+          cleanup.hidden = false;
+          clean.checked = !old.private;
+          cleanup.querySelector("span").textContent = `Delete the old ${old.names.length === 1 ? "worktree" : "worktrees"} of ${old.names.join(", ")}`
+            + (old.bytes ? ` (${fileSize(old.bytes)})` : "");
+          const shown = old.ignored.slice(0, 8).join(", ") + (old.ignored.length > 8 ? `, and ${old.ignored.length - 8} more` : "");
+          cleanup.querySelector("p").textContent = (old.private ? "Check first: some files look private. " : "")
+            + (shown ? `Also deletes files ignored by Git: ${shown}. ` : "") + "Records and unmerged commits are kept.";
+        }
+        submit.disabled = false;
+        if (runForm.checkValidity()) submit.focus();
+      } catch (error) {
+        if (runForm.elements.ticket.value !== ticket) return;
+        fillSelect(start, [], "", "Not available");
+        byId("run-error").textContent = error instanceof TypeError ? "Could not reach the Board. Check that it is still running." : error.message;
+        byId("run-error").hidden = false;
+      }
+    }
     document.addEventListener("click", (event) => {
       const button = event.target.closest("[data-run]");
       if (!button) return;
@@ -512,10 +558,16 @@
         fillRunForm();
       }
       runDialog.showModal();
-      if (runForm) runForm.querySelector(runForm.checkValidity() ? "[type=submit]" : "select:invalid").focus();
+      if (runForm) {
+        loadStart(button.dataset.run);
+        runForm.querySelector("select:invalid")?.focus();
+      }
     });
     runDialog.querySelector("[data-run-cancel]").addEventListener("click", () => runDialog.close());
-    runForm?.addEventListener("change", fillRunForm);
+    runForm?.addEventListener("change", () => {
+      fillRunForm();
+      noteStart();
+    });
     runForm?.addEventListener("submit", async (event) => {
       event.preventDefault();
       const submit = runForm.querySelector("[type=submit]");

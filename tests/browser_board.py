@@ -12,6 +12,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+from time import monotonic, sleep
 import unittest
 
 from playwright.sync_api import expect, sync_playwright
@@ -187,6 +188,8 @@ class BrowserTests(unittest.TestCase):
         expect(dialog.get_by_label("Model")).to_have_value("")
         dialog.get_by_label("Model").select_option("claude-x")
         dialog.get_by_label("Effort").select_option("high")
+        expect(dialog.get_by_label("Start from")).to_have_value("current")
+        expect(dialog.locator("#run-cleanup")).to_be_hidden()
         dialog.get_by_role("button", name="Run worker").click()
         expect(dialog).to_be_hidden(timeout=25_000)
         expect(ready).to_have_count(1)
@@ -203,6 +206,11 @@ class BrowserTests(unittest.TestCase):
         page.keyboard.press("Escape")
         expect(page.locator("#ticket-drawer")).to_be_hidden()
 
+        # Raw events are read once, when opened, so the worker has to be finished by then.
+        runtime = self.cli.parent / "handoffs/T-1/H-1.runtime.json"
+        deadline = monotonic() + 20
+        while json.loads(runtime.read_text())["phase"] == "running" and monotonic() < deadline:
+            sleep(.1)
         page.locator("[data-lane=in-progress] h3 a").click()
         page.locator("#ticket-drawer").get_by_text("Worker activity", exact=True).click()
         page.locator("#ticket-drawer").get_by_text("Raw events", exact=True).click()
@@ -211,6 +219,37 @@ class BrowserTests(unittest.TestCase):
         utc = datetime.fromisoformat(moment.get_attribute("datetime"))
         self.assertEqual(moment.text_content(), f"{utc + timedelta(hours=7):%H:%M:%S}")
         self.assertNotIn(" UTC", page.locator("#ticket-drawer").inner_text())
+
+    def test_run_again_on_the_work_of_another_ticket(self):
+        commit = ["git", "-c", "user.name=F", "-c", "user.email=f@example.invalid", "commit", "--allow-empty", "-qm", "Work"]
+        report = "import os, subprocess, sys; subprocess.run(sys.argv[2:], check=True) if sys.argv[1] == 'PASS' else None; " \
+                 "cli = os.environ['BB_CLI_PATH']; subprocess.run([cli, 'check', 'Tests', '--', 'true'], check=True); " \
+                 "subprocess.run([cli, 'report', sys.argv[1], '--summary', 'Done', *(['--blocker', 'Stuck'] if sys.argv[1] == 'BLOCKED' else " \
+                 "['--criterion', '1', 'Tests cover it', '--reference', 'commit', '--evidence', 'https://example.invalid/e'])], check=True)"
+        self.run_command(self.cli, "run", "T-1", "worker", "--", sys.executable, "-c", report, "PASS", *commit)
+        self.run_command(self.cli, "touch", "T-2", "--starts-from", "T-1")
+        self.run_command(self.cli, "run", "--start-from", "current", "T-2", "worker", "--", sys.executable, "-c", report, "BLOCKED")
+        (self.cli.parent / "provider_models.json").write_text(json.dumps({"providers": {
+            "claude-code": {"models": [{"id": "claude-x", "effort_levels": ["low"]}]}}}), encoding="utf-8")
+        page = self.page
+        page.goto(self.serve(self.cli))
+        page.get_by_role("link", name="Fix the login").click()
+        page.locator("#ticket-drawer [data-run]").click()
+        dialog = page.locator("#run-dialog")
+        start, note = dialog.get_by_label("Start from"), dialog.locator("#run-start-note")
+        expect(start).to_have_value("T-1")
+        expect(note).to_be_hidden()
+        start.select_option("current")
+        expect(note).to_contain_text("This ticket builds on T-1")
+        start.select_option("T-1")
+        expect(dialog.get_by_label("Delete the old worktree of H-1")).to_be_checked()
+        dialog.get_by_label("CLI").select_option("Claude Code")
+        dialog.get_by_label("Model").select_option("claude-x")
+        dialog.get_by_label("Effort").select_option("low")
+        dialog.get_by_role("button", name="Run worker").click()
+        expect(dialog).to_be_hidden(timeout=25_000)
+        record = json.loads((self.cli.parent / "handoffs/T-2/H-2.md").read_text().splitlines()[1])
+        self.assertEqual((record["start_from"], record["clean_previous"]), ("T-1", True))
 
     def test_switch_boards_and_share_the_theme(self):
         other = self.project("other-app")

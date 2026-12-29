@@ -20,6 +20,7 @@ from bb_mini import install as workflow_install
 from bb_mini import __version__
 from bb_mini.board.registry import ask_board, board_id, registry_dir
 from bb_mini.board.server import BoardServer, open_board_server
+from bb_mini.start import start_options
 from bb_mini.store import WorkflowError, monitor_lock
 from bb_mini.workers.launch import worker_choices, worker_command
 from tests.support import stub_provider_clis
@@ -424,12 +425,14 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
                     self.assertIn("data-run='T-1'", html)
                     self.assertNotIn("data-run='T-3'", html)
                     token = re.search(r"name='token' value='([^']+)'", html)[1]
-                    fields = {"token": token, "ticket": "T-1", "provider": "claude-code", "model": "claude-x", "effort": "high"}
+                    fields = {"token": token, "ticket": "T-1", "provider": "claude-code", "model": "claude-x", "effort": "high",
+                              "start": "current"}
 
                     def run(values):
                         return urlopen(Request(url + "/workers/run", data=urlencode(values).encode()), timeout=30)
                     for change, status in (({"token": "wrong"}, 403), ({"model": "--settings"}, 409), ({"effort": "max"}, 409),
-                                           ({"effort": ""}, 409), ({"provider": "codex"}, 409), ({"ticket": "T-3"}, 409), ({"ticket": "T-9"}, 409)):
+                                           ({"effort": ""}, 409), ({"provider": "codex"}, 409), ({"start": "--help"}, 409), ({"start": "previous"}, 409),
+                                           ({"ticket": "T-3"}, 409), ({"ticket": "T-9"}, 409)):
                         with self.subTest(change=change), self.assertRaises(HTTPError) as refused:
                             run({**fields, **change})
                         self.assertEqual(refused.exception.code, status)
@@ -466,6 +469,156 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
                             sleep(.1)
                         with monitor_lock(self.workflow, "T-1", blocking=True):
                             pass
+
+    def attempt(self, identifier, number):
+        return json.loads((self.workflow / f"handoffs/{identifier}/H-{number}.md").read_text().splitlines()[1])
+
+    def ticket_data(self, identifier):
+        return json.loads((self.workflow / f"tickets/{identifier}.md").read_text().splitlines()[1])
+
+    def work(self, identifier, file, *options, verdict="PASS", ignored=None):
+        """Run a worker that commits one file, or nothing, and submits a verdict."""
+        script = (
+            "import os, subprocess, sys\nfrom pathlib import Path\n"
+            "file, verdict, ignored = sys.argv[1:]\n"
+            "if ignored: Path(ignored).write_text('local')\n"
+            "if file:\n"
+            "    Path(file).write_text(file)\n"
+            "    subprocess.run(['git', 'add', '--', file], check=True)\n"
+            "    subprocess.run(['git', '-c', 'user.name=F', '-c', 'user.email=f@example.invalid', 'commit', '-qm', file], check=True)\n"
+            "cli = os.environ['BB_CLI_PATH']\n"
+            "if verdict == 'PASS':\n"
+            "    subprocess.run([cli, 'check', 'Tests', '--', 'true'], check=True)\n"
+            "    more = ['--criterion', '1', 'Tests cover it', '--reference', 'commit', '--evidence', 'https://example.invalid/e']\n"
+            "else:\n"
+            "    more = ['--blocker', 'Stuck']\n"
+            "subprocess.run([cli, 'report', verdict, '--summary', 'Done', *more], check=True)\n")
+        self.run_cli(self.cli, "run", *options, identifier, "worker", "--", sys.executable, "-c", script, file or "", verdict, ignored or "")
+
+    def commit_of(self, ref):
+        return self.run_cli("git", "-C", self.project, "rev-parse", ref).stdout.strip()
+
+    def test_ticket_starts_from_passed_unmerged_work(self):
+        self.new_ticket("T-1")
+        self.run_cli(self.cli, "new", "T-2", "--title", "Next", "--description", "Build on it", "--acceptance", "Works", "--starts-from", "T-1")
+        refused = self.run_cli(self.cli, "run", "T-2", "worker", "--", "true", status=1)
+        self.assertIn("Waiting for T-1 to pass", refused.stderr)
+        self.run_cli(self.cli, "board")
+        self.assertIn("to pass. This ticket builds on its work.", (self.workflow / "board.html").read_text())
+        self.assertIn("depends on it", self.run_cli(self.cli, "touch", "T-1", "--starts-from", "T-2", status=1).stderr)
+
+        self.work("T-1", "one")
+        options = start_options(self.workflow.resolve(), "T-2")
+        self.assertEqual([item["value"] for item in options["options"]], ["T-1", "current"])
+        self.assertEqual((options["needs"], options["cleanup"]), ("T-1", None))
+        self.work("T-2", "two")
+        record = self.attempt("T-2", 1)
+        self.assertEqual(record["base_commit"], self.commit_of("bb/T-1/H-1"))
+        self.assertEqual(record["built_on"], {"ticket": "T-1", "attempt": 1})
+        self.assertTrue((self.workflow / ".worktrees/T-2/H-1/one").exists())
+
+        # Later changes to T-1 are pointed out on T-2.
+        self.run_cli(self.cli, "board")
+        self.assertNotIn("which has changed since", (self.workflow / "board.html").read_text())
+        self.run_cli(self.cli, "request-changes", "T-1", "--attempt", "1", "--notes", "Again")
+        self.run_cli(self.cli, "board")
+        self.assertIn("built on T-1 H-1, which has changed since", (self.workflow / "board.html").read_text())
+
+    def test_starting_point_does_not_depend_on_the_checked_out_branch(self):
+        target = self.run_cli("git", "-C", self.project, "symbolic-ref", "HEAD").stdout.strip()
+        self.new_ticket("T-1")
+        self.work("T-1", "one")
+        self.run_cli(self.cli, "new", "T-2", "--title", "Next", "--description", "Build on it", "--acceptance", "Works", "--starts-from", "T-1")
+        self.run_cli("git", "-C", self.project, "checkout", "-qb", "elsewhere")
+        self.run_cli("git", "-C", self.project, "-c", "user.name=F", "-c", "user.email=f@example.invalid", "commit", "--allow-empty", "-qm", "Other")
+        self.work("T-2", "two", verdict="BLOCKED")
+        self.work("T-2", "three")
+        for number, start in ((1, "bb/T-1/H-1"), (2, "bb/T-2/H-1")):
+            record = self.attempt("T-2", number)
+            self.assertEqual((record["base_commit"], record["base_ref"]), (self.commit_of(start), target))
+
+    def test_close_a_ticket_without_commits(self):
+        self.new_ticket("T-1")
+        self.work("T-1", "one")
+        self.assertIn("without commits", self.run_cli(self.cli, "done", "T-1", "--no-merge", status=1).stderr)
+        self.run_cli(self.cli, "new", "T-2", "--title", "Try it", "--description", "Test only", "--acceptance", "Works", "--starts-from", "T-1")
+        self.work("T-2", None)
+        self.run_cli(self.cli, "board")
+        self.assertIn("done T-2 --no-merge", (self.workflow / "board.html").read_text())
+        self.run_cli(self.cli, "done", "T-2", "--no-merge")  # T-1 is still not merged.
+        self.assertEqual(self.ticket_data("T-2")["merge"]["cleanup"], "complete")
+        self.assertFalse((self.workflow / ".worktrees/T-2/H-1").exists())
+        self.assertTrue((self.workflow / ".worktrees/T-1/H-1").exists())
+        self.run_cli(self.cli, "board")
+        self.assertIn("Closed without a merge", (self.workflow / "board.html").read_text())
+
+        # Continuing earlier commits without adding any still leaves work to merge.
+        self.new_ticket("T-3")
+        self.work("T-3", "three", verdict="BLOCKED")
+        self.work("T-3", None)
+        self.assertIn("without commits", self.run_cli(self.cli, "done", "T-3", "--no-merge", status=1).stderr)
+
+    def test_merged_base_must_be_in_the_current_branch(self):
+        self.new_ticket("T-1")
+        self.work("T-1", "one")
+        self.run_cli(self.cli, "new", "T-2", "--title", "Next", "--description", "Build on it", "--acceptance", "Works", "--starts-from", "T-1")
+        before = self.commit_of("HEAD")
+        self.run_cli("git", "-C", self.project, "merge", "-q", "--ff-only", "bb/T-1/H-1")
+        self.run_cli(self.cli, "done", "T-1", "--merge-ref", "HEAD")
+        self.run_cli("git", "-C", self.project, "checkout", "-qb", "old", before)
+        with self.assertRaisesRegex(WorkflowError, "does not contain the merge of T-1"):
+            start_options(self.workflow.resolve(), "T-2")
+        self.run_cli("git", "-C", self.project, "checkout", "-q", "-")
+        self.assertEqual(start_options(self.workflow.resolve(), "T-2")["options"][0]["value"], "current")
+        self.work("T-2", None, verdict="BLOCKED")
+        self.assertTrue((self.workflow / ".worktrees/T-2/H-1/one").exists())
+
+    def test_rerun_continues_the_work_and_cleans_up(self):
+        (self.project / ".gitignore").write_text(".env\nbuild\n")
+        self.run_cli("git", "-C", self.project, "add", ".gitignore")
+        self.run_cli("git", "-C", self.project, "-c", "user.name=F", "-c", "user.email=f@example.invalid", "commit", "-qm", "Ignore")
+        trees = self.workflow / ".worktrees/T-1"
+
+        def branches():
+            return self.run_cli("git", "-C", self.project, "branch", "--list", "bb/*", "--format=%(refname:short)").stdout.split()
+
+        self.new_ticket("T-1")
+        self.work("T-1", None, verdict="BLOCKED", ignored=".env")
+        options = start_options(self.workflow.resolve(), "T-1")
+        self.assertEqual([item["value"] for item in options["options"]], ["current"])
+        self.assertEqual((options["cleanup"]["names"], options["cleanup"]["ignored"], options["cleanup"]["private"]), (["H-1"], [".env"], True))
+
+        # Nothing was committed, so H-1 goes completely. Its handoff stays.
+        self.work("T-1", "two", "--clean-previous", verdict="BLOCKED", ignored="build")
+        self.assertFalse((trees / "H-1").exists())
+        self.assertEqual(branches(), ["bb/T-1/H-2"])
+        self.assertEqual((self.attempt("T-1", 1)["result"], self.attempt("T-1", 1)["worktree_removed"]), ("BLOCKED", True))
+        self.assertFalse(start_options(self.workflow.resolve(), "T-1")["cleanup"]["private"])
+
+        # The next attempt continues from the commits of H-2.
+        self.work("T-1", "three", "--clean-previous", verdict="BLOCKED")
+        self.assertTrue((trees / "H-3/two").exists())
+        self.assertEqual(self.attempt("T-1", 3)["start_from"], "previous")
+        self.assertEqual(branches(), ["bb/T-1/H-3"])
+
+        # Starting over keeps the branch with the unused commits, and a worktree with uncommitted work.
+        (trees / "H-3/draft").write_text("unsaved")
+        self.work("T-1", "four", "--start-from", "current", "--clean-previous", verdict="BLOCKED")
+        self.assertFalse((trees / "H-4/two").exists())
+        self.assertTrue((trees / "H-3/draft").exists())
+        self.assertIn("uncommitted changes", self.attempt("T-1", 3)["cleanup_note"])
+        (trees / "H-3/draft").unlink()
+        self.work("T-1", "five", "--clean-previous")
+        self.assertEqual([path.name for path in trees.iterdir()], ["H-5"])
+        self.assertEqual(self.attempt("T-1", 3)["kept_branch"], "bb/T-1/H-3")
+        self.assertNotIn("cleanup_note", self.attempt("T-1", 3))
+        self.assertEqual(branches(), ["bb/T-1/H-3", "bb/T-1/H-5"])
+
+        self.run_cli("git", "-C", self.project, "merge", "-q", "--ff-only", "bb/T-1/H-5")
+        done = self.run_cli(self.cli, "done", "T-1", "--merge-ref", "HEAD")
+        self.assertIn("Kept branch bb/T-1/H-3", done.stdout)
+        self.assertEqual(self.ticket_data("T-1")["merge"]["cleanup"], "complete")
+        self.assertEqual(branches(), ["bb/T-1/H-3"])
 
     def test_worker_commands_follow_each_cli(self):
         catalog = {"providers": {

@@ -27,11 +27,12 @@ from bb_mini.workers.questions import answer_worker, question_alive, read_questi
 from bb_mini.workers.trace import recover_trace, redact, trace_dir
 from bb_mini.evidence import PREFIX, local_evidence, open_evidence
 from bb_mini.store import (
-    RESULT_STATES, ROOT, STATES, TICKET_ID, WorkflowError, atomic_write, attempt_path, load_attempts, load_project_records, monitor_lock, pending_dependencies,
+    RESULT_STATES, ROOT, STATES, TICKET_ID, WorkflowError, atomic_write, attempt_path, load_attempts, load_project_records, monitor_lock, pending_dependencies, pending_start,
     ticket_id, ticket_label, ticket_paths, ticket_state, timestamp,
 )
 from bb_mini import __version__
 from bb_mini.board import ASSETS
+from bb_mini.start import made_no_commits, outdated_start, start_options
 from bb_mini.checks import check_line, check_passed, read_checks
 from bb_mini.board.registry import board_id, other_boards, register, unregister
 from bb_mini.performance import load_policy
@@ -236,7 +237,7 @@ def render_monitors(root, attempts, control_token=None, tickets=None):
                 if control_token and monitor_id and not stopping and attempt["result"] is None:
                     controls = control_form("stop", control_token, "Stop worker", hidden)
             elif attempt["result"] is not None:
-                label = "Merged" if ticket.get("merge") else "Changes requested" if attempt.get("review") else attempt["result"]
+                label = ("Closed" if ticket["merge"].get("no_changes") else "Merged") if ticket.get("merge") else "Changes requested" if attempt.get("review") else attempt["result"]
             elif runtime is None:
                 label, detail, attention = "Not monitored", "This assignment has no worker monitor.", True
             elif runtime["phase"] in TERMINAL_HEALTH:
@@ -322,7 +323,7 @@ def run_button(identifier):
     return f"<button type='button' class='run-button' data-run='{html_text(identifier)}' aria-label='Run {html_text(identifier)}'>Run</button>"
 
 
-def next_step(root, identifier, state, latest, waiting, notices, *, live=False):
+def next_step(root, identifier, state, latest, waiting, notices, *, live=False, waiting_start=None):
     """What the user can do now, with the command for it."""
     cli = "./.bb/bb" if root.name == ".bb" else "./bb"
     start = command_html(f"{cli} run {identifier} WORKER -- COMMAND")
@@ -339,19 +340,24 @@ def next_step(root, identifier, state, latest, waiting, notices, *, live=False):
         return content
     if waiting:
         return "<p>Waiting for " + ", ".join(f"<a href='#ticket-{html_text(item)}'>{html_text(item)}</a>" for item in waiting) + " to be merged.</p>"
+    if waiting_start and state == "Blocked":
+        return f"<p>Waiting for <a href='#ticket-{html_text(waiting_start)}'>{html_text(waiting_start)}</a> to pass. This ticket builds on its work.</p>"
     if state == "In Review":
-        return ("<p>Review the checks and evidence. After you merge the change, record it:</p>"
-                + command_html(f"{cli} done {identifier} --merge-ref COMMIT")
+        accept = (("<p>Review the checks and evidence. The worker made no commits, so there is nothing to merge. Close the ticket:</p>",
+                   "--no-merge") if made_no_commits(latest) else
+                  ("<p>Review the checks and evidence. After you merge the change, record it:</p>", "--merge-ref COMMIT"))
+        return (accept[0] + command_html(f"{cli} done {identifier} {accept[1]}")
                 + "<p>Or send it back with your feedback:</p>"
                 + command_html(f"{cli} request-changes {identifier} --attempt {latest['attempt']} --notes \"FEEDBACK\""))
     if state == "Ready":
         if live:
             return f"<p>Ready to start. Choose a model and run a worker:</p>{run_button(identifier)}<p>Or use the command:</p>{start}"
         return "<p>Ready to start. Ask your AI agent to work on it, or run a worker:</p>" + start
-    return ("<p>Resolve the blocker, then start another attempt:</p>" if state == "Blocked" else "<p>Start another attempt:</p>") + start
+    again = "<p>Resolve the blocker, then start another attempt:</p>" if state == "Blocked" else "<p>Start another attempt:</p>"
+    return again + (f"{run_button(identifier)}<p>Or use the command:</p>" if live else "") + start
 
 
-def render_attempt(root, ticket, attempt, handoff_body, run, *, live, activity, newest):
+def render_attempt(root, ticket, attempt, handoff_body, run, *, live, activity, newest, outdated=None):
     """One attempt, from its outcome down to its raw record. Returns the HTML and its open notices."""
     identifier = html_text(ticket["id"])
     handoff = attempt_path(root, ticket["id"], attempt["attempt"])
@@ -378,7 +384,7 @@ def render_attempt(root, ticket, attempt, handoff_body, run, *, live, activity, 
         parts.append(f"<p class='callout needs-work'><strong>Your feedback</strong> {html_text(review['notes'])}</p>")
     if attempt.get("blocker"):
         parts.append(f"<p class='callout blocked'><strong>Blocker</strong> {html_text(attempt['blocker'])}</p>")
-    parts += [f"<p class='callout needs-work'><strong>Review warning</strong> {html_text(item)}</p>" for item in attempt.get("warnings") or []]
+    parts += [f"<p class='callout needs-work'><strong>Review warning</strong> {html_text(item)}</p>" for item in [*(attempt.get("warnings") or []), *filter(None, (outdated, attempt.get("cleanup_note")))]]
     if not newest:  # The newest attempt's notices are in the next step.
         parts += [f"<p class='callout needs-work'><strong>{html_text(title)}</strong> {html_text(detail)}</p>" for title, detail in notices]
     if attempt.get("result") is None:
@@ -433,8 +439,14 @@ def render_attempt(root, ticket, attempt, handoff_body, run, *, live, activity, 
         content = render_activity(root, ticket["id"], attempt, run, runtime)
         if content:
             parts.append(f"<details class='worker-activity' data-detail='{key}-activity'><summary>Worker activity</summary>{content}</details>")
-    checkout = (f"<p>Branch <code>{html_text(attempt.get('branch'))}</code><br>Worktree <code>{html_text(root / attempt['worktree'])}</code></p>"
-                if attempt.get("worktree") else "")
+    checkout = ""
+    if attempt.get("worktree"):
+        built_on = attempt.get("built_on")
+        origin = "the previous attempt" if attempt.get("start_from") == "previous" else f"{built_on['ticket']} H-{built_on['attempt']}" if built_on else ""
+        removed = attempt.get("worktree_removed")
+        branch = "" if removed and not attempt.get("kept_branch") else f"Branch <code>{html_text(attempt.get('branch'))}</code><br>"
+        place = "Worktree removed when a later attempt started" if removed else f"Worktree <code>{html_text(root / attempt['worktree'])}</code>"
+        checkout = f"<p>{f'Started from {html_text(origin)}<br>' if origin else ''}{branch}{place}</p>"
     parts.append(f"<details data-detail='{key}-record'><summary>Handoff record</summary>{checkout}{markdown_html(handoff_body)}</details>")
     return (
         f"<details class='handoff' id='attempt-{identifier}-{attempt['attempt']}' data-detail='{key}'{' open' if newest else ''}>"
@@ -443,25 +455,28 @@ def render_attempt(root, ticket, attempt, handoff_body, run, *, live, activity, 
     ), notices
 
 
-def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False, activity=True):
+def render_ticket(root, ticket, body, attempts, tickets, runs, all_attempts, *, live=False, activity=True):
     identifier = html_text(ticket["id"])
     created, updated, completed = ticket_times(ticket, attempts)
-    state = ticket_state(ticket, attempts, tickets)
+    state = ticket_state(ticket, attempts, tickets, all_attempts)
     waiting = pending_dependencies(ticket, tickets)
+    waiting_start = pending_start(ticket, tickets, all_attempts)
     rendered = [render_attempt(root, ticket, attempt, handoff_body, runs.get((ticket["id"], attempt["attempt"])),
-                               live=live, activity=activity, newest=index == 0)
+                               live=live, activity=activity, newest=index == 0,
+                               outdated=outdated_start(attempt, tickets, all_attempts) if index == 0 and not ticket.get("merge") else None)
                 for index, (attempt, handoff_body) in enumerate(reversed(attempts))]
     latest = attempts[-1][0] if attempts else {}
     notices = rendered[0][1] if rendered else []
     review = latest.get("review")
     notes = {
         "In Progress": notices[0][0] if notices else "",
-        "Blocked": f"Waiting for {', '.join(waiting)}" if waiting else latest.get("blocker"),
+        "Blocked": f"Waiting for {', '.join(waiting)}" if waiting else f"Waiting for {waiting_start} to pass" if waiting_start else latest.get("blocker"),
         "Needs Work": review.get("notes") if isinstance(review, dict) else latest.get("summary"),
     }
     note = f"<p class='card-note'>{html_text(notes[state])}</p>" if notes.get(state) else ""
     merge = ticket.get("merge")
-    merge_html = f"<p>Merged · {evidence_link(merge['reference'])}</p>" if merge else ""
+    merge_html = ("" if not merge else "<p>Closed without a merge · no code changes</p>" if merge.get("no_changes")
+                  else f"<p>Merged · {evidence_link(merge['reference'])}</p>")
     if merge and merge.get("github"):
         proof = merge["github"]
         checks = ", ".join(f"{check['name']} ({check['outcome']})" for check in proof["checks"])
@@ -478,7 +493,7 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, *, live=False, ac
     title = html_text(ticket["title"])
     dates = "".join(f"<dt>{label}</dt><dd>{time_html(value)}</dd>" for label, value in
                     (("Created", created), ("Updated", updated), ("Completed", completed)) if value or label != "Completed")
-    step = next_step(root, ticket["id"], state, latest, waiting, notices, live=live)
+    step = next_step(root, ticket["id"], state, latest, waiting, notices, live=live, waiting_start=waiting_start)
     totals = render_ticket_totals([runs[key] for attempt, _ in attempts if (key := (ticket["id"], attempt["attempt"])) in runs], attempts)
     # The drawer already shows the title, which bb writes as the first heading.
     description = markdown_html(re.sub(r"\A\s*# [^\n]*\n", "", body))
@@ -509,6 +524,10 @@ def run_form(root, control_token):
             f"<input type='hidden' name='token' value='{html_text(control_token)}'><input type='hidden' name='ticket'>"
             "<label>CLI <select name='provider' required></select></label><label>Model <select name='model' required></select></label>"
             "<label>Effort <select name='effort' required></select></label>"
+            "<label>Start from <select name='start' required></select></label>"
+            "<p id='run-start-note' class='callout needs-work' hidden></p>"
+            "<div id='run-cleanup' hidden><label class='run-check'><input type='checkbox' name='clean' value='1'> <span></span></label>"
+            "<p class='panel-note'></p></div>"
             "<p class='panel-note'>The worker gets full permission, which is not limited to this project. It uses your CLI account.</p>"
             "<p id='run-error' class='notice' role='alert' hidden></p>"
             f"<div class='confirm-actions'>{close}<button type='submit' class='primary'>Run worker</button></div></form>")
@@ -548,7 +567,7 @@ def render_board(root, *, live=False, activity=True, control_token=None):
     for identifier, handoffs in attempts.items():
         ticket, body = records[identifier]
         try:
-            state, updated, card = render_ticket(root, ticket, body, handoffs, tickets, runs, live=live, activity=activity)
+            state, updated, card = render_ticket(root, ticket, body, handoffs, tickets, runs, attempts, live=live, activity=activity)
         except (OSError, WorkflowError, KeyError, TypeError, ValueError):
             skipped.append(identifier)
             continue
@@ -857,7 +876,7 @@ def serve_board(root, port=None):
                 limit = 65536 if self.path == "/worker-monitors/answer" else 4096
                 if not 0 < length <= limit or self.headers.get_content_type() != "application/x-www-form-urlencoded":
                     raise ValueError
-                fields = parse_qs(self.rfile.read(length).decode("ascii"), max_num_fields=512 if self.path == "/worker-monitors/answer" else 5)
+                fields = parse_qs(self.rfile.read(length).decode("ascii"), max_num_fields=512 if self.path == "/worker-monitors/answer" else 7)
                 token = fields["token"][0].encode("ascii")
                 if not compare_digest(token, control_token.encode("ascii")):
                     self.send_error(403)
@@ -865,7 +884,7 @@ def serve_board(root, port=None):
                 identifier = ticket_id(fields["ticket"][0])
                 if self.path == "/workers/run":
                     sequence = launch_worker(root, identifier, load_catalog(root), fields["provider"][0], fields["model"][0],
-                                             fields.get("effort", [""])[0])
+                                             fields.get("effort", [""])[0], fields["start"][0], clean_previous="clean" in fields)
                     self.send_content(f"Started {identifier} H-{sequence}.", 202, "text/plain")
                     return
                 sequence = int(fields["attempt"][0])
@@ -914,7 +933,7 @@ def serve_board(root, port=None):
                 return
             url = urlsplit(self.path)
             params = parse_qs(url.query)
-            if url.path not in ("/", "/worker-events", "/worker-monitors", "/worker-evidence", "/worker-activity", "/boards", "/board-status"):
+            if url.path not in ("/", "/worker-events", "/worker-monitors", "/worker-evidence", "/worker-activity", "/boards", "/board-status", "/run-options"):
                 self.send_error(404)
                 return
             try:
@@ -923,6 +942,12 @@ def serve_board(root, port=None):
                     return
                 if url.path == "/board-status":
                     self.send_content(json.dumps(board_status(root)), mime="application/json")
+                    return
+                if url.path == "/run-options":
+                    try:
+                        self.send_content(json.dumps(start_options(root, ticket_id(params["ticket"][0]))), mime="application/json")
+                    except WorkflowError as error:
+                        self.send_content(str(error), 409, "text/plain")
                     return
                 if url.path == "/boards":
                     content = render_board_list(root, self.server.server_port)

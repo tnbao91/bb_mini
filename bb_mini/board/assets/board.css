@@ -247,6 +247,10 @@ body.drawer-open { overflow: hidden; }
 .next-step .run-button { margin: 6px 0 10px; padding-inline: 22px; }
 #run-form { display: grid; gap: 12px; margin-top: 14px; }
 #run-form label { display: grid; gap: 4px; color: var(--muted); font-size: 13px; }
+#run-form .run-check { display: flex; align-items: baseline; gap: 8px; color: var(--ink); font-size: 14px; }
+#run-form .run-check input { flex: none; width: 16px; min-height: 0; height: 16px; margin: 0; align-self: center; accent-color: var(--accent); }
+#run-form .callout { margin: 0; font-size: 13px; }
+#run-cleanup .panel-note { margin: 4px 0 0 24px; overflow-wrap: anywhere; }
 #run-form select { color: var(--ink); font-size: 15px; }
 #run-form .confirm-actions { margin-top: 6px; }
 

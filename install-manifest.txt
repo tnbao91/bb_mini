@@ -24,6 +24,7 @@ bb_mini/models.py
 bb_mini/performance.py
 bb_mini/prices.py
 bb_mini/prune.py
+bb_mini/start.py
 bb_mini/store.py
 bb_mini/workers/__init__.py
 bb_mini/workers/audit.py

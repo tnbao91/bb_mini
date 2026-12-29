@@ -8,10 +8,10 @@ import subprocess
 from bb_mini.store import WorkflowError, atomic_write, attempt_path, write_record
 
 
-def git(project, env, *args, accepted=(0,)):
+def git(project, env, *args, accepted=(0,), start_new_session=False):
     result = subprocess.run(
         ["git", "-C", project, *args], env=env, stdin=subprocess.DEVNULL,
-        capture_output=True, text=True, errors="replace",
+        capture_output=True, text=True, errors="replace", start_new_session=start_new_session,
     )
     if result.returncode not in accepted:
         detail = result.stderr.strip() or result.stdout.strip()
@@ -131,6 +131,22 @@ def verify_committed_work(project, path, branch, env):
     return resolve_commit(path, env, "HEAD")
 
 
+def preserve_evidence(root, attempt, path):
+    """Copy evidence that is inside a worktree next to its handoff. Returns what to record."""
+    handoff = attempt_path(root, attempt["ticket_id"], attempt["attempt"])
+    preserved = []
+    for number, entry in enumerate(attempt.get("evidence") or [], 1):
+        source = (path / entry).resolve()
+        if source.is_relative_to(path) and source.is_file():
+            target = handoff.parent / f"{handoff.stem}.evidence" / f"{number}-{source.name}"
+            if target.parent.is_symlink() or target.is_symlink():
+                raise WorkflowError(f"Expected a local evidence archive at {target}.")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+            preserved.append(target.relative_to(root).as_posix())
+    return {"preserved_evidence": preserved} if preserved else {}
+
+
 def clean_merged_worktrees(root, project, env, attempts, merged, reviewed_head, *, discard_ignored=False):
     cleanup = []
     for attempt, body in attempts:
@@ -141,8 +157,11 @@ def clean_merged_worktrees(root, project, env, attempts, merged, reviewed_head, 
         path = managed_worktree_path(root, attempt)
         result = git(project, env, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", accepted=(0, 1))
         tip = result.stdout.strip()
-        if tip and not (ancestor(project, env, tip, merged) or (tip == reviewed_head
-                        and merged_content(project, env, tip, merged))):
+        if tip and attempt.get("kept_branch") == branch and not path.exists():
+            print(f"Kept branch {branch}: attempt {attempt['attempt']} has commits that a later attempt did not use.")
+            continue
+        if tip and not (ancestor(project, env, tip, merged) or ((tip == reviewed_head or ancestor(project, env, tip, reviewed_head))
+                        and merged_content(project, env, reviewed_head, merged))):
             raise WorkflowError(f"Worker branch {branch} contains changes outside the verified merge.")
         if path.exists():
             verify_worktree(project, path, branch, env)
@@ -158,16 +177,7 @@ def clean_merged_worktrees(root, project, env, attempts, merged, reviewed_head, 
     for attempt, body, ref, path, tip in cleanup:
         if path.exists():
             handoff = attempt_path(root, attempt["ticket_id"], attempt["attempt"])
-            preserved = []
-            for number, entry in enumerate(attempt.get("evidence") or [], 1):
-                source = (path / entry).resolve()
-                if source.is_relative_to(path) and source.is_file():
-                    target = handoff.parent / f"{handoff.stem}.evidence" / f"{number}-{source.name}"
-                    if target.parent.is_symlink() or target.is_symlink():
-                        raise WorkflowError(f"Expected a local evidence archive at {target}.")
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(source, target)
-                    preserved.append(target.relative_to(root).as_posix())
+            preserved = preserve_evidence(root, attempt, path).get("preserved_evidence")
             if preserved and attempt.get("preserved_evidence") != preserved:
                 attempt["preserved_evidence"] = preserved
                 body += "\n\n## Preserved Evidence\n\n" + "\n".join(f"- {entry}" for entry in preserved)

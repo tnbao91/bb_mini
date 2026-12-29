@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import sqlite3
 import sys
+from threading import Thread
 from time import time
 
 from bb_mini import __version__, models
@@ -25,6 +26,7 @@ from bb_mini.checks import (
 )
 from bb_mini.github import verify_github_pr
 from bb_mini.install import init_project, update_project
+from bb_mini.start import clean_earlier_worktrees, made_no_commits, resolve_start
 from bb_mini.workers.investigation import allowed_paths
 from bb_mini.worktree import (
     clean_merged_worktrees, managed_worktree_path, prepare_worktree, project_git, resolve_commit,
@@ -32,7 +34,7 @@ from bb_mini.worktree import (
 )
 from bb_mini.store import (
     HANDOFF_FILE, ROOT, RESULT_STATES, WorkflowError, atomic_write, attempt_path, load_attempts,
-    load_ticket, monitor_lock, ticket_id, ticket_path, ticket_state, timestamp,
+    load_ticket, monitor_lock, pending_start, ticket_id, ticket_path, ticket_state, timestamp,
     write_lock, write_record,
 )
 
@@ -52,7 +54,7 @@ Tickets and workers
   evidence-dir TICKET ATTEMPT             Locate temporary evidence for an attempt.
   result TICKET ATTEMPT RESULT [OPTIONS]  Record a verdict manually.
   request-changes TICKET [OPTIONS]        Return a passing handoff for changes.
-  done TICKET --merge-ref REF             Record a reviewed merge.
+  done TICKET --merge-ref REF             Record a reviewed merge, or --no-merge without commits.
   audit TICKET [ATTEMPT] [--json]         Show what a worker CLI did, with evidence.
   prune [TICKET] [OPTIONS]                Remove old raw worker logs of done tickets.
 
@@ -84,6 +86,8 @@ def create_ticket(root, args):
     dependencies = list(dict.fromkeys(args.depends_on))
     for dependency in dependencies:
         load_ticket(root, dependency)
+    if args.starts_from:
+        load_ticket(root, args.starts_from)
     created_at = timestamp()
     ticket = {
         "id": args.ticket,
@@ -93,6 +97,8 @@ def create_ticket(root, args):
         "dependencies": dependencies,
         "merge": None,
     }
+    if args.starts_from:
+        ticket["starts_from"] = args.starts_from
     if args.type:
         ticket["type"] = args.type
     if args.domain:
@@ -111,6 +117,15 @@ def create_ticket(root, args):
 
 def touch_ticket(root, args):
     ticket, body = load_ticket(root, args.ticket)
+    if args.starts_from == "none":
+        ticket.pop("starts_from", None)
+    elif args.starts_from:
+        base = args.starts_from
+        while base:  # A ticket cannot wait for itself, directly or through others.
+            if base == args.ticket:
+                raise WorkflowError(f"{args.ticket} cannot start from {args.starts_from}, which depends on it.")
+            base = load_ticket(root, base)[0].get("starts_from")
+        ticket["starts_from"] = args.starts_from
     ticket["updated_at"] = timestamp()
     write_record(ticket_path(root, args.ticket), ticket, body)
     print(f"Recorded update for {args.ticket}.")
@@ -131,6 +146,14 @@ def start_attempt(root, args):
     ]
     if waiting:
         raise WorkflowError(f"Waiting for dependencies: {', '.join(waiting)}.")
+    base = ticket.get("starts_from")
+    if getattr(args, "base_commit", None):
+        if args.start_from:
+            raise WorkflowError("Use either --start-from or --base-commit, not both.")
+    elif args.start_from:
+        resolve_start(root, ticket, [attempt for attempt, _ in attempts], args.start_from)
+    elif base and pending_start(ticket, {base: load_ticket(root, base)[0]}, {base: load_attempts(root, base)}):
+        raise WorkflowError(f"Waiting for {base} to pass. To start without it, use --start-from current.")
     previous = attempts[-1][0]["attempt"] if attempts else None
     sequence = previous + 1 if previous is not None else 1
     data = {
@@ -148,6 +171,8 @@ def start_attempt(root, args):
         "branch": args.branch,
         "reference": None,
         "blocker": None,
+        **({"start_from": args.start_from} if args.start_from else {}),
+        **({"clean_previous": True} if args.clean_previous else {}),
     }
     path = attempt_path(root, args.ticket, sequence)
     body = f"# {args.ticket} Handoff {path.stem}\n\n"
@@ -370,7 +395,9 @@ def mark_done(root, args):
             if merge.get("cleanup") not in ("pending", "blocked", "complete"):
                 raise WorkflowError(f"Ticket {args.ticket} is already done.")
             project, env = project_git(root)
-            if resolve_commit(project, env, args.merge_ref) != merge["commit"]:
+            if args.no_merge != bool(merge.get("no_changes")):
+                raise WorkflowError(f"This ticket was closed {'without' if merge.get('no_changes') else 'with'} a merge. Repeat that command to retry cleanup.")
+            if not args.no_merge and resolve_commit(project, env, args.merge_ref) != merge["commit"]:
                 raise WorkflowError("Use the recorded merge commit to retry cleanup.")
             if merge["cleanup"] == "complete":
                 print(f"Ticket {args.ticket} is done and cleanup is complete.")
@@ -382,7 +409,12 @@ def mark_done(root, args):
             latest = attempts[-1][0]
             if args.attempt is not None and latest["attempt"] != args.attempt:
                 raise WorkflowError("The reviewed handoff has changed.")
-            merge = {"reference": args.merge_ref, "attempt": latest["attempt"], "recorded_at": timestamp()}
+            reference = "No code changes" if args.no_merge else args.merge_ref
+            merge = {"reference": reference, "attempt": latest["attempt"], "recorded_at": timestamp()}
+            if args.no_merge:
+                if not made_no_commits(latest):
+                    raise WorkflowError("--no-merge is only for a monitored attempt without commits. Merge this work and use --merge-ref.")
+                merge["no_changes"] = True
             if managed:
                 if not latest.get("worktree"):
                     raise WorkflowError("The passing handoff must identify the worker checkout to verify this merge.")
@@ -393,8 +425,11 @@ def mark_done(root, args):
                 reviewed_head = latest.get("worker_head") or resolve_commit(
                     project, env, f"refs/heads/{latest['branch']}",
                 )
-                commit = verify_merge(project, env, latest, args.merge_ref)
-                github = verify_github_pr(project, env, latest, reviewed_head, commit)
+                if args.no_merge:
+                    commit, github = reviewed_head, None
+                else:
+                    commit = verify_merge(project, env, latest, args.merge_ref)
+                    github = verify_github_pr(project, env, latest, reviewed_head, commit)
                 merge.update(commit=commit, worker_head=reviewed_head, cleanup="pending")
                 if github:
                     merge["github"] = github
@@ -402,7 +437,7 @@ def mark_done(root, args):
                 if load_ticket(root, args.ticket) != (ticket, body) or load_attempts(root, args.ticket) != attempts:
                     raise WorkflowError("The reviewed ticket changed during merge verification. Try again.")
                 ticket["merge"] = merge
-                body += f"\n\n## Merge\n\n{args.merge_ref}"
+                body += f"\n\n## Merge\n\n{reference}"
                 write_record(path, ticket, body)
             print(f"Marked {args.ticket} done.", flush=True)
         if managed:
@@ -450,7 +485,13 @@ def monitor_attempt(root, args, *, assign=False):
                 raise WorkflowError(f"Attempt {attempt} already has a monitor record. Use a new attempt to rerun.")
             state = new_runtime()
             try:
-                project, worktree, branch, worker_env, base_ref = prepare_worktree(root, latest, args.base_commit)
+                start, started = args.base_commit, {}
+                if not start:
+                    ticket = load_ticket(root, args.ticket)[0]
+                    earlier = [item for item, _ in load_attempts(root, args.ticket) if item["attempt"] < attempt]
+                    if latest.get("start_from") or ticket.get("starts_from") or earlier:
+                        start, started = resolve_start(root, ticket, earlier, latest.get("start_from"), branch=latest.get("branch"))
+                project, worktree, branch, worker_env, base_ref = prepare_worktree(root, latest, start)
                 evidence_path = evidence_dir(root, args.ticket, attempt, create=True)
             except (OSError, WorkflowError) as error:
                 state.update(phase="launch_failed", finished_at=time(), worktree_error=str(error))
@@ -459,10 +500,15 @@ def monitor_attempt(root, args, *, assign=False):
             latest, body = active_attempt(root, args.ticket, attempt)
             trace_base = resolve_commit(worktree, worker_env, "HEAD")
             _, ticket_body = load_ticket(root, args.ticket)
-            latest.update(base_commit=trace_base, branch=branch, worktree=worktree.relative_to(root).as_posix(), base_ref=base_ref,
+            latest.update(base_commit=trace_base, branch=branch, worktree=worktree.relative_to(root).as_posix(), **{"base_ref": base_ref, **started},
                           allowed_files_at_launch=allowed_paths(ticket_body), acceptance_at_launch=acceptance_criteria(ticket_body))
             write_record(handoff, latest, body)
             save(state)
+        cleaning = None
+        if latest.get("clean_previous"):
+            # Large build folders take a while to delete, so the worker does not wait for it.
+            cleaning = Thread(target=clean_earlier_worktrees, args=(root, args.ticket, attempt))
+            cleaning.start()
         recorder = start_recording(root, latest, args.argv, state, workspace=worktree)
         if recorder is not None and recorder.trace_error:
             state["telemetry_error"] = True
@@ -493,6 +539,8 @@ def monitor_attempt(root, args, *, assign=False):
                 return status or 1
             return status
         finally:
+            if cleaning is not None:
+                cleaning.join()
             try:
                 cli = Path(args.argv[0]).name
                 collect(root, args.ticket, attempt, cli if cli in PROVIDERS else None)
@@ -566,6 +614,13 @@ def nonempty(value):
     return value.strip()
 
 
+def ticket_argument(value):
+    try:
+        return ticket_id(value)
+    except WorkflowError as error:
+        raise argparse.ArgumentTypeError(str(error)) from error
+
+
 def port_number(value):
     try:
         port = int(value)
@@ -597,6 +652,11 @@ def assignment_options(command):
     for option in ("provider", "model", "effort", "branch", "note"):
         command.add_argument(f"--{option}", type=nonempty)
     command.add_argument("--attach", action="append", default=[], type=nonempty)
+    command.add_argument("--start-from", type=nonempty, metavar="START",
+                         help="Start from 'current' (the project's current commit), 'previous' (the last attempt's work), "
+                              "or a ticket that passed. The default follows the ticket.")
+    command.add_argument("--clean-previous", action="store_true",
+                         help="Delete the worktrees of earlier attempts, with files ignored by Git, once the new one exists.")
 
 
 def result_options(command):
@@ -629,6 +689,8 @@ def main():
     new.add_argument("--acceptance", action="append", required=True, type=nonempty)
     new.add_argument("--check", action="append", default=[], type=nonempty)
     new.add_argument("--depends-on", action="append", default=[])
+    new.add_argument("--starts-from", type=ticket_argument, metavar="TICKET",
+                     help="Build on this ticket's work as soon as it passes, without waiting for its merge.")
     new.add_argument("--allowed-file", action="append", default=[], type=nonempty)
     new.add_argument("--attach", action="append", default=[], type=nonempty)
     new.add_argument("--spec", type=nonempty)
@@ -641,6 +703,8 @@ def main():
 
     touch = commands.add_parser("touch", help="Record a manual ticket content update.")
     touch.add_argument("ticket")
+    touch.add_argument("--starts-from", type=lambda value: value if value == "none" else ticket_argument(value), metavar="TICKET",
+                       help="Set the ticket whose work this one builds on, or none.")
 
     assign = commands.add_parser("assign", help="Record an assignment and create its handoff.")
     assign.add_argument("ticket")
@@ -702,7 +766,9 @@ def main():
 
     done = commands.add_parser("done", help="Record that a reviewed ticket has been merged.")
     done.add_argument("ticket")
-    done.add_argument("--merge-ref", required=True, type=nonempty)
+    outcome = done.add_mutually_exclusive_group(required=True)
+    outcome.add_argument("--merge-ref", type=nonempty)
+    outcome.add_argument("--no-merge", action="store_true", help="Close a reviewed ticket whose worker made no commits.")
     done.add_argument("--attempt", type=int, help="Require the exact reviewed handoff.")
     done.add_argument("--discard-ignored", action="store_true",
                       help="Delete files ignored by Git, such as build output, along with the merged worktree.")

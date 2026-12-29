@@ -4,7 +4,7 @@ bb_mini launches a worker CLI in its own worktree, follows its output, and recor
 
 ## Launch a worker
 
-For a **Ready** ticket, you can open it on the Board and [select **Run**](board.md#run-a-ticket). It uses the same commands.
+For a ticket that can start, you can open it on the Board and [select **Run**](board.md#run-a-ticket). It uses the same commands.
 
 To launch from the terminal, put one of these commands after `--` in `bb run`:
 
@@ -38,9 +38,35 @@ Before it exits, the worker submits its verdict with `bb report`. The monitor ve
 
 ## Worker worktrees
 
-Each attempt gets a checkout at `.bb/.worktrees/T-1/H-1` on the branch `bb/T-1/H-1`, starting from the project's current commit. `--branch` selects another branch, and `--base-commit` another starting commit. The worktree stays until [the merge is recorded](tickets.md#review-and-merge).
+Each attempt gets a checkout at `.bb/.worktrees/T-1/H-1` on the branch `bb/T-1/H-1`, from the [starting point](#starting-point) below. `--branch` selects another branch. The worktree stays until [the merge is recorded](tickets.md#review-and-merge) or a later attempt [cleans it up](#old-worktrees).
 
 If the worktree cannot be created, the worker does not start. Fix the cause, then run `bb monitor` with the same attempt.
+
+### Starting point
+
+| Situation | Starts from |
+| --- | --- |
+| First attempt | The passed ticket in [`--starts-from`](tickets.md), or the project's current commit |
+| Another attempt, and the last one made commits | The last attempt's commit, to continue its work |
+| Another attempt, and the last one made no commits | The same as a first attempt |
+
+Once the `--starts-from` ticket is merged, workers start from the current commit, which must contain that merge.
+
+Only the project's current commit depends on the branch that is checked out. Work that starts from another ticket or attempt also keeps its target branch, which `bb done` checks.
+
+To choose yourself, add `--start-from current`, `--start-from previous`, or `--start-from T-2` to `bb run`. `--base-commit` takes any commit. If the ticket an attempt was built on changes later, the Board shows a warning; bb_mini does not rebase.
+
+### Old worktrees
+
+`--clean-previous` deletes the worktrees of earlier attempts after the new one is created, including files ignored by Git, such as build folders and `.env`.
+
+| Earlier attempt | What happens |
+| --- | --- |
+| All its commits are in another branch, or it has none | Worktree and branch deleted |
+| Has commits found nowhere else | Worktree deleted, branch kept, also after `bb done` |
+| Has uncommitted changes | Everything kept, with a note on the Board |
+
+Handoffs, telemetry, and submitted evidence always stay.
 
 ## Worker permissions
 

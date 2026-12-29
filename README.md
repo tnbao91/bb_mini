@@ -51,7 +51,7 @@ The example commands for all three CLIs give the worker full permission, which i
 
 ![A ticket in review with the proof of each acceptance criterion, the recorded checks, a picture, and a video](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/ticket.png)
 
-**Run** starts a worker. Open a ticket that is ready, select **Run**, and choose the CLI, model, and effort; your browser remembers them. [How this works](docs/board.md#run-a-ticket)
+**Run** starts a worker. Open a ticket that can start, select **Run**, and choose the CLI, model, and effort; your browser remembers them. bb_mini picks the right branch to start from. [How this works](docs/board.md#run-a-ticket)
 
 ![The Run dialog with a CLI, model, and effort selected](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/run.png)
 

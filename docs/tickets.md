@@ -27,6 +27,7 @@ A ticket describes the work. Each attempt at it is a handoff, numbered `H-1`, `H
 - A title, a description, and an acceptance criterion are required.
 - Repeat `--acceptance`, `--check`, `--allowed-file`, or `--attach` for more entries.
 - `--depends-on T-2` blocks the ticket until T-2 is done.
+- `--starts-from T-2` blocks the ticket only until T-2 passes. Its workers then start from T-2's commit, before T-2 is merged. Set it on an existing ticket with `bb touch T-1 --starts-from T-2`, or remove it with `none`. A ticket can start from one ticket only. Merge T-2 first, because the later pull request also contains its changes.
 - `--type`, `--domain`, and `--difficulty` group similar work in [Performance](board.md#performance). Domains are `frontend`, `backend`, `full-stack`, `infrastructure`, `data`, and `general`. Difficulties are `easy`, `medium`, and `hard`.
 - An ID is uppercase letters or digits, starting with a letter, then a hyphen and a number: `T-1`, `UI-2`.
 
@@ -86,7 +87,15 @@ To accept it, merge the change with Git, fetch the target branch if needed, and 
 
 For a monitored ticket, `done` first verifies that the reviewed changes are in the integration branch, including exact squash merges. For a GitHub.com project, the passing report must reference the pull request; `done` then uses `gh` to match the pull request and requires passing CI on the reviewed commit.
 
-After the merge is recorded, `done` removes the attempt's worktree, branch, and submitted evidence files. Handoffs and telemetry stay.
+If the worker made no commits, as in a test or research ticket, there is nothing to merge. Close the ticket after your review:
+
+```sh
+./.bb/bb done T-1 --no-merge
+```
+
+bb_mini refuses this when the attempt has commits, including those continued from an earlier attempt.
+
+After the ticket is closed, `done` removes the attempt's worktree, branch, and submitted evidence files. Handoffs and telemetry stay.
 
 - Local changes, unmerged commits, or unreported evidence files stop the cleanup. Save what you need and run the same command again.
 - If only files ignored by Git remain, add `--discard-ignored` to delete them. Check for files such as `.env` first.
