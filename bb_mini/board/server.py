@@ -7,12 +7,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from socketserver import TCPServer
 import json
 import os
+from pathlib import Path
 import re
 import signal
 from secrets import compare_digest, token_urlsafe
 import sqlite3
 import stat
 import subprocess
+import sys
 from time import monotonic, sleep, time
 from threading import Event, Thread
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -27,7 +29,9 @@ from bb_mini.store import (
     RESULT_STATES, ROOT, STATES, TICKET_ID, WorkflowError, atomic_write, attempt_path, load_attempts, load_project_records, monitor_lock, pending_dependencies,
     ticket_id, ticket_label, ticket_paths, ticket_state, timestamp,
 )
+from bb_mini import __version__
 from bb_mini.board import ASSETS
+from bb_mini.board.registry import board_id, other_boards, register, unregister
 from bb_mini.performance import load_policy
 from bb_mini.workers.telemetry import database_path, load_telemetry, read_connection
 from bb_mini.board.views import (
@@ -528,7 +532,8 @@ def render_board(root, *, live=False, activity=True, control_token=None):
         "BOARD_CSS": (ASSETS / "board.css").read_text(encoding="utf-8"),
         "SYNTAX_CSS": SYNTAX_CSS + HIGHLIGHT_CSS,
         "PERFORMANCE_SCRIPT": (ASSETS / "board_performance.js").read_text(encoding="utf-8"),
-        "PROJECT": html_text(root.parent.name if root.name == ".bb" else root.name),
+        "PROJECT": html_text(project_name(root)),
+        "BRAND": board_brand(root, live),
         "REFRESH_INTERVAL_MS": str(BOARD_REFRESH_SECONDS * 1000),
         "EMPTY": empty,
         "COMPARISON": comparison,
@@ -536,6 +541,50 @@ def render_board(root, *, live=False, activity=True, control_token=None):
         "COLUMNS": "".join(columns),
     }
     return re.sub(r"\{\{([A-Z_]+)\}\}", lambda match: values[match[1]], template).replace("<pre>", "<pre tabindex='0'>")
+
+
+def project_name(root):
+    return root.parent.name if root.name == ".bb" else root.name
+
+
+def board_brand(root, live):
+    name = (f"<span class='brand-text'><span class='project'>{html_text(project_name(root))}</span>"
+            f"<span class='version'>bb_mini {__version__}</span></span>")
+    if not live:
+        return f"<span class='board-switch'>{name}</span>"
+    return (f"<button type='button' id='board-switch' class='board-switch' popovertarget='board-menu' title='Switch project'>{name}"
+            "<span id='boards-count' class='count' hidden></span><span class='chevron' aria-hidden='true'>▾</span></button>"
+            "<div id='board-menu' class='surface' popover><h2>Open Boards</h2><div id='board-list'><p class='panel-note'>Loading…</p></div></div>")
+
+
+def attention_count(root):
+    records, attempts, _ = load_project_records(root)
+    # Text from records is escaped, so only the cards themselves can contain this markup.
+    return render_monitors(root, attempts, None, {key: ticket for key, (ticket, _) in records.items()}).count("<article class='worker-card surface' data-attention>")
+
+
+def board_status(root):
+    return {"id": board_id(root), "project": project_name(root), "version": __version__, "attention": attention_count(root)}
+
+
+def render_board_list(root, port):
+    current = {**board_status(root), "root": str(root.resolve()), "port": port}
+    others = other_boards(root)
+    rows = []
+    for board in (current, *others):
+        path = Path(board["root"])
+        folder = str(path.parent if path.name == ".bb" else path)
+        home = str(Path.home())
+        folder = "~" + folder[len(home):] if folder.startswith(home + os.sep) else folder
+        count = board["attention"]
+        waiting = f"<span class='count'>{count} need{'s' if count == 1 else ''} you</span>" if count else ""
+        body = (f"<span class='brand-text'><span class='project'>{html_text(board['project'])}</span>"
+                f"<span class='version'>bb_mini {html_text(board['version'])} · {html_text(folder)}</span></span>{waiting}")
+        view = "#monitors" if count else ""
+        rows.append(f"<li><span class='board-row' aria-current='true'>{body}</span></li>" if board is current else
+                    f"<li><a class='board-row' href='http://127.0.0.1:{board['port']}/{view}' data-attention-count='{count}'>{body}</a></li>")
+    hint = "" if others else "<p class='panel-note'>Other projects appear here while their Board is open.</p>"
+    return f"<ul>{''.join(rows)}</ul>{hint}"
 
 
 DEFAULT_PORT = 8765
@@ -791,14 +840,19 @@ def serve_board(root, port=None):
                 return
             url = urlsplit(self.path)
             params = parse_qs(url.query)
-            if url.path not in ("/", "/worker-events", "/worker-monitors", "/worker-evidence", "/worker-activity"):
+            if url.path not in ("/", "/worker-events", "/worker-monitors", "/worker-evidence", "/worker-activity", "/boards", "/board-status"):
                 self.send_error(404)
                 return
             try:
                 if url.path == "/worker-evidence":
                     self.send_evidence(params)
                     return
-                if url.path == "/worker-events":
+                if url.path == "/board-status":
+                    self.send_content(json.dumps(board_status(root)), mime="application/json")
+                    return
+                if url.path == "/boards":
+                    content = render_board_list(root, self.server.server_port)
+                elif url.path == "/worker-events":
                     run = int(params["run"][0])
                     page = int(params.get("page", ["1"])[0])
                     if not 0 < run < 2**63 or not 0 < page < 2**50:
@@ -843,6 +897,10 @@ def serve_board(root, port=None):
             {"pid": os.getpid(), "marker": process_start_marker(os.getpid()), "port": server.server_port}) + "\n")
         recovery_thread = Thread(target=recover_offline_monitors, daemon=True)
         recovery_thread.start()
+        try:
+            register(root, server.server_port)
+        except OSError as error:
+            print(f"Other Boards cannot list this one: {error}", file=sys.stderr)
         print(f"Board available at http://127.0.0.1:{server.server_port}", flush=True)
         try:
             server.serve_forever()
@@ -850,3 +908,7 @@ def serve_board(root, port=None):
             pass
         finally:
             recovery_closed.set()
+            try:
+                unregister(root)
+            except OSError:
+                pass  # A closed Board does not answer, so its entry is ignored.

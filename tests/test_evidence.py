@@ -9,6 +9,9 @@ from urllib.request import Request, urlopen
 from bb_mini.board.server import render_board
 from bb_mini.evidence import cleanup_evidence
 from bb_mini.store import WorkflowError, load_attempts
+from tests.support import stub_provider_clis
+
+setUpModule = stub_provider_clis
 
 CLI = Path(__file__).resolve().parents[1] / 'bb'
 

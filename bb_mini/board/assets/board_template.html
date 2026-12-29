@@ -16,7 +16,7 @@
 <a class="skip" href="#board-main">Skip to content</a>
 <header class="masthead">
   <div class="shell">
-    <div class="brand"><span class="mark" aria-hidden="true">bb</span><span>{{PROJECT}}</span></div>
+    <div class="brand"><span class="mark" aria-hidden="true">bb</span>{{BRAND}}</div>
     <nav class="navigation" aria-label="Board views">
       <a href="#tickets" data-view="tickets" aria-current="page">Tickets</a>
       <a href="#monitors" data-view="monitors">Workers <span id="worker-count" class="count" hidden></span></a>
@@ -459,7 +459,46 @@
         refreshMonitors(true);
       }
     });
+    const boardList = byId("board-list");
+    const boardMenu = byId("board-menu");
+    let boardsPending = false;
+    async function refreshBoards() {
+      if (boardsPending) return;
+      boardsPending = true;
+      try {
+        const html = await fetchFragment("/boards");
+        if (html !== boardList.dataset.html && !boardList.contains(document.activeElement)) {
+          boardList.innerHTML = html;
+          boardList.dataset.html = html;
+        }
+        const waiting = [...boardList.querySelectorAll("[data-attention-count]")]
+          .reduce((total, link) => total + Number(link.dataset.attentionCount), 0);
+        const badge = byId("boards-count");
+        badge.hidden = waiting === 0;
+        badge.textContent = waiting;
+        badge.title = `${waiting} ${waiting === 1 ? "worker needs" : "workers need"} you in other projects`;
+        badge.setAttribute("aria-label", badge.title);
+      } catch {
+        if (!boardList.dataset.html) boardList.textContent = "Could not list the open Boards.";
+      } finally {
+        boardsPending = false;
+      }
+    }
+    const boardMenuWidth = () => Math.min(360, document.documentElement.clientWidth - 16);
+    boardMenu.addEventListener("beforetoggle", (event) => {
+      if (event.newState !== "open") return;
+      const switcher = byId("board-switch").getBoundingClientRect();
+      boardMenu.style.left = `${Math.max(8, Math.min(switcher.left, document.documentElement.clientWidth - boardMenuWidth() - 8))}px`;
+      boardMenu.style.width = `${boardMenuWidth()}px`;
+      boardMenu.style.top = `${switcher.bottom + 6}px`;
+      refreshBoards();
+    });
+    refreshBoards();
+    setInterval(() => {
+      if (!document.hidden) refreshBoards();
+    }, 30000);
     refreshButton.addEventListener("click", () => {
+      refreshBoards();
       refreshBoard();
       refreshMonitors(true);
     });

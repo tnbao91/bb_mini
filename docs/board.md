@@ -18,6 +18,12 @@ The Board shows the work and answers workers. You create tickets, start workers,
 
 The Board has three tabs: **Tickets**, **Workers**, and **Performance**. The number beside **Workers**, repeated in the browser tab title, counts the workers that need you.
 
+### Switch between projects
+
+Select the project name at the top left to list your open Boards, with each one's bb_mini version and the number of workers that need you. Select a project to go to its Board; it opens on **Workers** when one needs you. A number beside the project name counts the workers that need you in the other projects.
+
+Only running Boards from bb_mini 1.2.0 or later are listed. To find each other, they keep a small file with the project's path and port in `~/.local/state/bb_mini/boards/`, or under `XDG_STATE_HOME`. It is removed when the Board stops.
+
 ## Tickets
 
 Tickets are grouped by status. A colored line on a card says why it needs attention, such as review feedback, a blocker, an unfinished dependency, or a worker question. **Ready** follows ticket order; the other groups show the most recently updated ticket first. **Done** shows the latest five until you select **Show all**.
@@ -101,7 +107,7 @@ Times use your browser's time zone. Direct edits to a ticket file count as an up
 
 If a ticket cannot be read, the Board lists its ID above the columns. Fix its Markdown to bring it back.
 
-The Board opens in dark theme. The sun button at the top right switches to light, and the moon button back to dark. The browser remembers the choice for each address, so Boards on different ports keep their own.
+The Board opens in dark theme. The sun button at the top right switches to light, and the moon button back to dark. The browser remembers the choice for all your Boards.
 
 ## Export a snapshot
 

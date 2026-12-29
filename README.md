@@ -43,7 +43,7 @@ curl -fsSL https://raw.githubusercontent.com/tnbao91/bb_mini/main/install.sh | s
 
 The example commands for all three CLIs give the worker full permission, which is not limited to your project. Read about [worker permissions](docs/worker-monitor.md#worker-permissions) first, or choose a narrower mode.
 
-**Several projects:** install bb_mini in each one. Their tickets, workers, and Boards are separate, and each Board takes the next free port.
+**Several projects:** install bb_mini in each one. Their tickets, workers, and Boards are separate, and each Board takes the next free port. Select the project name on a Board to switch to another one.
 
 ## The Board
 
@@ -58,6 +58,10 @@ The example commands for all three CLIs give the worker full permission, which i
 **Performance** compares the time, context, tokens, and cost of each model on your own tickets.
 
 ![The Performance tab with totals, models, and runs](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/performance.png)
+
+**Switch projects** from the project name. The list shows every open Board and where a worker needs you.
+
+![The list of open Boards with their versions and waiting workers](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/switch-board.png)
 
 **Dark or light:** the Board opens in dark theme. Select the sun button at the top right for light; your browser remembers the choice.
 

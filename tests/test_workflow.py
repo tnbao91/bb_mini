@@ -16,6 +16,8 @@ from urllib.request import Request, urlopen
 
 from bb_mini import models as sync_models
 from bb_mini import install as workflow_install
+from bb_mini import __version__
+from bb_mini.board.registry import ask_board, board_id, registry_dir
 from bb_mini.board.server import BoardServer, open_board_server
 from bb_mini.store import WorkflowError
 from tests.support import stub_provider_clis
@@ -101,6 +103,46 @@ class WorkflowTests(unittest.TestCase):
         # A record left by a Board that is gone must not lead to stopping whatever process has its number now.
         self.assertTrue((self.workflow / ".monitor-locks/board-server.json").exists())
         self.assertEqual(serve("--stop").stdout.strip(), "The Board is not running.")
+
+    def test_open_boards_list_each_other(self):
+        self.new_ticket("T-1")
+        self.run_cli(self.cli, "assign", "T-1", "worker")
+        with tempfile.TemporaryDirectory(prefix="other<b>") as directory:
+            other = Path(directory)
+            self.run_cli("git", "-C", other, "init", "-q")
+            self.run_cli(ROOT / "bb", "init", other)
+            boards = []
+            def read(url, path):
+                with urlopen(url + path, timeout=10) as response:
+                    return response.read().decode()
+            try:
+                for cli in (self.cli, other / ".bb/bb"):
+                    boards.append(subprocess.Popen([cli, "serve", "--port", "0"], stdout=subprocess.PIPE,
+                                                   stderr=subprocess.DEVNULL, text=True))
+                first, second = (board.stdout.readline().strip().split()[-1] for board in boards)
+                self.assertIn(f"bb_mini {__version__}", read(first, "/"))
+                self.assertEqual(json.loads(read(first, "/board-status"))["attention"], 1)
+                listing = read(second, "/boards")
+                self.assertIn(f"href='{first}/#monitors' data-attention-count='1'", listing)
+                self.assertIn("1 needs you", listing)
+                listing = read(first, "/boards")
+                self.assertIn(f"href='{second}/' data-attention-count='0'", listing)
+                self.assertIn("other&lt;b&gt;", listing)
+                self.assertNotIn("other<b>", listing)
+                # A killed Board leaves its entry behind; it must not be listed, even when another Board gets its port.
+                boards[1].kill()
+                boards[1].wait(timeout=5)
+                self.assertNotIn(second, read(first, "/boards"))
+                entry = registry_dir() / f"{board_id(other / '.bb')}.json"
+                entry.write_text(json.dumps({"root": str((other / ".bb").resolve()), "port": int(first.rsplit(":", 1)[1])}))
+                self.assertIsNone(ask_board(entry))
+                self.run_cli(self.cli, "serve", "--stop")
+                self.assertFalse((registry_dir() / f"{board_id(self.workflow)}.json").exists())
+            finally:
+                for board in boards:
+                    board.kill()
+                    board.wait(timeout=5)
+                    board.stdout.close()
 
     def test_worker_question_waits_for_board_answer_and_keeps_attempt(self):
         self.new_ticket("T-1")

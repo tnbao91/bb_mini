@@ -4,7 +4,22 @@
 .masthead { position: sticky; top: 0; z-index: 3; background: var(--surface); border-bottom: 1px solid var(--line); }
 .masthead .shell { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: clamp(12px, 3vw, 42px); }
 .brand { display: flex; align-items: center; gap: 10px; min-width: 0; font-size: 16px; font-weight: 720; }
-.brand > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 24ch; }
+.board-switch { display: flex; align-items: center; gap: 8px; min-width: 0; margin-left: -6px; padding: 4px 6px; border-color: transparent; background: transparent; text-align: left; }
+button.board-switch:hover { background: var(--raised); }
+.brand-text { display: grid; min-width: 0; }
+.brand-text > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-switch .project { max-width: 24ch; font-size: 15px; font-weight: 720; line-height: 1.25; }
+.version { color: var(--muted); font-size: 11px; font-weight: 500; line-height: 1.35; }
+.chevron { color: var(--muted); font-size: 12px; }
+#board-menu { position: fixed; inset: auto; max-height: 70vh; margin: 0; padding: 12px; overflow: auto; color: var(--ink); box-shadow: var(--shadow-dialog); }
+#board-menu h2 { margin: 2px 8px 8px; color: var(--muted); font-size: 12px; font-weight: 640; }
+#board-menu ul { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+#board-menu .panel-note { margin: 8px; }
+.board-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; padding: 6px 8px; border-radius: 8px; color: var(--ink); text-decoration: none; }
+.board-row .project { font-size: 14px; font-weight: 640; }
+.board-row .count { flex: none; }
+a.board-row:hover, a.board-row:focus-visible { background: var(--raised); }
+.board-row[aria-current] { background: var(--accent-soft); }
 .mark {
   display: grid; place-items: center; width: 30px; height: 30px; flex: none;
   border-radius: 8px; background: var(--accent); color: var(--accent-on);

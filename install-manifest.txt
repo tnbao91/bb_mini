@@ -12,6 +12,7 @@ bb_mini/board/assets/board_theme.js
 bb_mini/board/assets/board_viewer.js
 bb_mini/board/assets/vendor/highlight-LICENSE
 bb_mini/board/assets/vendor/highlight.min.js
+bb_mini/board/registry.py
 bb_mini/board/server.py
 bb_mini/board/views.py
 bb_mini/cli.py

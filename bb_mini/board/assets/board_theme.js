@@ -1,8 +1,13 @@
 (() => {
   const root = document.documentElement;
   const storageKey = 'bb-mini-theme';
+  // Boards on other ports share cookies but not storage; an exported snapshot has only storage.
+  const saved = () => {
+    const cookie = /(?:^|; )bb-mini-theme=(light|dark)/.exec(document.cookie);
+    return cookie ? cookie[1] : localStorage.getItem(storageKey);
+  };
   try {
-    if (localStorage.getItem(storageKey) === 'light') root.dataset.theme = 'light';
+    if (saved() === 'light') root.dataset.theme = 'light';
   } catch {
     // The theme still works for this page when browser storage is unavailable.
   }
@@ -21,6 +26,7 @@
       const theme = root.dataset.theme === 'dark' ? 'light' : 'dark';
       apply(theme);
       try {
+        document.cookie = `${storageKey}=${theme}; path=/; max-age=31536000; samesite=strict`;
         localStorage.setItem(storageKey, theme);
       } catch {
         // Keep the selected theme for the current page.
