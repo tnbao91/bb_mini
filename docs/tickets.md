@@ -26,7 +26,7 @@ A ticket describes the work. Each attempt at it is a handoff, numbered `H-1`, `H
 
 - A title, a description, and an acceptance criterion are required.
 - Repeat `--acceptance`, `--check`, `--allowed-file`, or `--attach` for more entries.
-- `--depends-on T-2` blocks the ticket until T-2 is done.
+- `--depends-on T-2` blocks the ticket until T-2 is done. The worker's starting point must then contain T-2's merge.
 - `--starts-from T-2` blocks the ticket only until T-2 passes. Its workers then start from T-2's commit, before T-2 is merged. Set it on an existing ticket with `bb touch T-1 --starts-from T-2`, or remove it with `none`. A ticket can start from one ticket only. Merge T-2 first, because the later pull request also contains its changes.
 - `--type`, `--domain`, and `--difficulty` group similar work in [Performance](board.md#performance). Domains are `frontend`, `backend`, `full-stack`, `infrastructure`, `data`, and `general`. Difficulties are `easy`, `medium`, and `hard`.
 - An ID is uppercase letters or digits, starting with a letter, then a hyphen and a number: `T-1`, `UI-2`.

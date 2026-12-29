@@ -20,9 +20,10 @@ from bb_mini import install as workflow_install
 from bb_mini import __version__
 from bb_mini.board.registry import ask_board, board_id, registry_dir
 from bb_mini.board.server import BoardServer, open_board_server
-from bb_mini.start import start_options
+from bb_mini.start import main_branch, start_options
 from bb_mini.store import WorkflowError, monitor_lock
 from bb_mini.workers.launch import worker_choices, worker_command
+from bb_mini.worktree import project_git
 from tests.support import stub_provider_clis
 
 
@@ -49,7 +50,7 @@ class WorkflowTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.project = Path(directory.name)
-        self.run_cli("git", "-C", self.project, "init", "-q")
+        self.run_cli("git", "-C", self.project, "init", "-q", "-b", "main")
         self.run_cli("git", "-C", self.project, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
                      "commit", "--allow-empty", "-qm", "Initial commit")
         self.other_workflow = self.project / ".workflow"
@@ -509,7 +510,7 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
 
         self.work("T-1", "one")
         options = start_options(self.workflow.resolve(), "T-2")
-        self.assertEqual([item["value"] for item in options["options"]], ["T-1", "current"])
+        self.assertEqual([item["value"] for item in options["options"]], ["T-1", "main"])
         self.assertEqual((options["needs"], options["cleanup"]), ("T-1", None))
         self.work("T-2", "two")
         record = self.attempt("T-2", 1)
@@ -558,20 +559,41 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
         self.work("T-3", None)
         self.assertIn("without commits", self.run_cli(self.cli, "done", "T-3", "--no-merge", status=1).stderr)
 
-    def test_merged_base_must_be_in_the_current_branch(self):
+    def test_starting_point_must_contain_merged_tickets(self):
         self.new_ticket("T-1")
         self.work("T-1", "one")
         self.run_cli(self.cli, "new", "T-2", "--title", "Next", "--description", "Build on it", "--acceptance", "Works", "--starts-from", "T-1")
         before = self.commit_of("HEAD")
         self.run_cli("git", "-C", self.project, "merge", "-q", "--ff-only", "bb/T-1/H-1")
         self.run_cli(self.cli, "done", "T-1", "--merge-ref", "HEAD")
+        self.run_cli(self.cli, "new", "T-3", "--title", "After", "--description", "Wait", "--acceptance", "Works", "--depends-on", "T-1")
         self.run_cli("git", "-C", self.project, "checkout", "-qb", "old", before)
-        with self.assertRaisesRegex(WorkflowError, "does not contain the merge of T-1"):
-            start_options(self.workflow.resolve(), "T-2")
-        self.run_cli("git", "-C", self.project, "checkout", "-q", "-")
-        self.assertEqual(start_options(self.workflow.resolve(), "T-2")["options"][0]["value"], "current")
-        self.work("T-2", None, verdict="BLOCKED")
-        self.assertTrue((self.workflow / ".worktrees/T-2/H-1/one").exists())
+        for ticket in ("T-2", "T-3"):
+            options = start_options(self.workflow.resolve(), ticket)["options"]
+            self.assertEqual([(item["value"], item["missing"]) for item in options], [("main", []), ("current", ["T-1"])])
+            refused = self.run_cli(self.cli, "run", "--start-from", "current", ticket, "worker", "--", "true", status=1)
+            self.assertIn("does not contain the merge of T-1", refused.stderr)
+            self.assertFalse(list((self.workflow / "handoffs").glob(f"{ticket}/*")))  # Refused before it became an attempt.
+            self.work(ticket, None, verdict="BLOCKED")
+            self.assertTrue((self.workflow / f".worktrees/{ticket}/H-1/one").exists())
+            self.assertEqual(self.attempt(ticket, 1)["base_ref"], "refs/heads/main")
+
+        # An outdated main is refused too.
+        self.run_cli("git", "-C", self.project, "branch", "-f", "main", before)
+        self.assertIn("does not contain the merge of T-1",
+                      self.run_cli(self.cli, "run", "T-3", "worker", "--", "true", status=1).stderr)
+
+    def test_main_branch_follows_the_remote(self):
+        project, env = project_git(self.workflow.resolve())
+        self.assertEqual(main_branch(project, env), "refs/heads/main")
+        self.run_cli("git", "-C", self.project, "branch", "develop")
+        self.run_cli("git", "-C", self.project, "update-ref", "refs/remotes/origin/develop", "HEAD")
+        self.run_cli("git", "-C", self.project, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop")
+        self.assertEqual(main_branch(project, env), "refs/heads/develop")
+        self.run_cli("git", "-C", self.project, "branch", "-D", "develop")
+        self.assertIsNone(main_branch(project, env))
+        self.new_ticket("T-1")
+        self.assertEqual(start_options(self.workflow.resolve(), "T-1")["options"][0]["value"], "current")
 
     def test_rerun_continues_the_work_and_cleans_up(self):
         (self.project / ".gitignore").write_text(".env\nbuild\n")
@@ -585,7 +607,7 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
         self.new_ticket("T-1")
         self.work("T-1", None, verdict="BLOCKED", ignored=".env")
         options = start_options(self.workflow.resolve(), "T-1")
-        self.assertEqual([item["value"] for item in options["options"]], ["current"])
+        self.assertEqual([item["value"] for item in options["options"]], ["main"])
         self.assertEqual((options["cleanup"]["names"], options["cleanup"]["ignored"], options["cleanup"]["private"]), (["H-1"], [".env"], True))
 
         # Nothing was committed, so H-1 goes completely. Its handoff stays.

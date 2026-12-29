@@ -503,8 +503,13 @@
     function noteStart() {
       const note = byId("run-start-note");
       const value = runForm.elements.start.value;
-      note.hidden = !runStart?.needs || value === runStart.needs || value === "previous";
-      note.textContent = note.hidden ? "" : `This ticket builds on ${runStart.needs}, whose work is not in this starting point.`;
+      const missing = runStart?.options.find((item) => item.value === value)?.missing || [];
+      const unused = runStart?.needs && value !== runStart.needs && value !== "previous";
+      note.textContent = missing.length ? `This starting point does not contain the merge of ${missing.join(", ")}. Update that branch or choose another one.`
+        : unused ? `This ticket builds on ${runStart.needs}, whose work is not in this starting point.` : "";
+      note.hidden = !note.textContent;
+      const submit = runForm.querySelector("[type=submit]");
+      if (submit.textContent === "Run worker") submit.disabled = !runStart || missing.length > 0;
     }
     // Where to start depends on Git, so it is read when the dialog opens.
     async function loadStart(ticket) {
@@ -535,8 +540,7 @@
           cleanup.querySelector("p").textContent = (old.private ? "Check first: some files look private. " : "")
             + (shown ? `Also deletes files ignored by Git: ${shown}. ` : "") + "Records and unmerged commits are kept.";
         }
-        submit.disabled = false;
-        if (runForm.checkValidity()) submit.focus();
+        if (runForm.checkValidity() && !submit.disabled) submit.focus();
       } catch (error) {
         if (runForm.elements.ticket.value !== ticket) return;
         fillSelect(start, [], "", "Not available");

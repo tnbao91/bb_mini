@@ -36,7 +36,7 @@ Open a ticket that is **Ready**, **Needs Work**, or **Blocked** by its last atte
 
 - The list shows the installed CLIs and the models from the last [model sync](model-sync.md). After a sync, reload the page.
 - The first time, you choose the model yourself. The browser then remembers your last choice.
-- **Start from** is already set to the [right starting point](worker-monitor.md#starting-point): the ticket this one builds on, the previous attempt's work, or the current branch. The dialog warns you if you pick one without the code that the ticket needs.
+- **Start from** is already set to the [right starting point](worker-monitor.md#starting-point): the ticket this one builds on, the previous attempt's work, or the main branch. The dialog warns you if you pick one without the code that the ticket needs, and does not start without the merge of a ticket it depends on.
 - When you run a ticket again, the dialog offers to delete the old worktrees and shows their size and the ignored files in them. [What is kept](worker-monitor.md#old-worktrees)
 - The worker gets [full permission](worker-monitor.md#worker-permissions), as with the documented commands. For narrower permissions or your own prompt, use `bb run`.
 - If the worker cannot start, the dialog says why. A ticket that waits for another ticket has no **Run** button.

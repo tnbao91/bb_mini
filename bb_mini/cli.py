@@ -150,10 +150,11 @@ def start_attempt(root, args):
     if getattr(args, "base_commit", None):
         if args.start_from:
             raise WorkflowError("Use either --start-from or --base-commit, not both.")
-    elif args.start_from:
-        resolve_start(root, ticket, [attempt for attempt, _ in attempts], args.start_from)
-    elif base and pending_start(ticket, {base: load_ticket(root, base)[0]}, {base: load_attempts(root, base)}):
-        raise WorkflowError(f"Waiting for {base} to pass. To start without it, use --start-from current.")
+    elif not args.start_from and base and pending_start(ticket, {base: load_ticket(root, base)[0]}, {base: load_attempts(root, base)}):
+        raise WorkflowError(f"Waiting for {base} to pass. To start without it, use --start-from main.")
+    elif args.start_from or (args.command == "run" and (base or ticket.get("dependencies"))):
+        # Refuse before there is an attempt to clean up.
+        resolve_start(root, ticket, [attempt for attempt, _ in attempts], args.start_from, branch=args.branch)
     previous = attempts[-1][0]["attempt"] if attempts else None
     sequence = previous + 1 if previous is not None else 1
     data = {
@@ -489,8 +490,7 @@ def monitor_attempt(root, args, *, assign=False):
                 if not start:
                     ticket = load_ticket(root, args.ticket)[0]
                     earlier = [item for item, _ in load_attempts(root, args.ticket) if item["attempt"] < attempt]
-                    if latest.get("start_from") or ticket.get("starts_from") or earlier:
-                        start, started = resolve_start(root, ticket, earlier, latest.get("start_from"), branch=latest.get("branch"))
+                    start, started = resolve_start(root, ticket, earlier, latest.get("start_from"), branch=latest.get("branch"))
                 project, worktree, branch, worker_env, base_ref = prepare_worktree(root, latest, start)
                 evidence_path = evidence_dir(root, args.ticket, attempt, create=True)
             except (OSError, WorkflowError) as error:
@@ -653,8 +653,8 @@ def assignment_options(command):
         command.add_argument(f"--{option}", type=nonempty)
     command.add_argument("--attach", action="append", default=[], type=nonempty)
     command.add_argument("--start-from", type=nonempty, metavar="START",
-                         help="Start from 'current' (the project's current commit), 'previous' (the last attempt's work), "
-                              "or a ticket that passed. The default follows the ticket.")
+                         help="Start from 'main' (the repository's main branch), 'current' (what is checked out now), "
+                              "'previous' (the last attempt's work), or a ticket that passed. The default follows the ticket.")
     command.add_argument("--clean-previous", action="store_true",
                          help="Delete the worktrees of earlier attempts, with files ignored by Git, once the new one exists.")
 

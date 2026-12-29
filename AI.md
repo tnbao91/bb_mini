@@ -78,7 +78,7 @@ Tell the worker to read the three `BB_*_PATH` files, work in `BB_WORKTREE_PATH`,
 | --- | --- |
 | Create a ticket | `./.bb/bb new T-1 --title "Title" --description "Scope" --acceptance "Criterion"`, plus `--type`, `--domain`, and `--difficulty` when known |
 | Create a ticket that needs another ticket's code | Add `--starts-from T-1` to start as soon as T-1 passes, or `--depends-on T-1` to wait for its merge. Never leave this only in the description |
-| Run a ticket again | `./.bb/bb run` continues the last attempt's commits; add `--start-from current` to start over |
+| Run a ticket again | `./.bb/bb run` continues the last attempt's commits; add `--start-from main` to start over |
 | Edit a ticket | Change its Markdown, then `./.bb/bb touch T-1` |
 | Assign without launching | `./.bb/bb assign T-1 worker-1`, then report the handoff path |
 | Request changes | `./.bb/bb request-changes T-1 --attempt 1 --notes "Feedback"` |

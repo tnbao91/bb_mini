@@ -66,7 +66,7 @@ class BrowserTests(unittest.TestCase):
 
     def project(self, name):
         path = self.home / name
-        self.run_command("git", "init", "-q", path)
+        self.run_command("git", "init", "-q", "-b", "main", path)
         self.run_command("git", "-C", path, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
                          "commit", "--allow-empty", "-qm", "Initial commit")
         self.run_command(ROOT / "bb", "init", path)
@@ -188,7 +188,7 @@ class BrowserTests(unittest.TestCase):
         expect(dialog.get_by_label("Model")).to_have_value("")
         dialog.get_by_label("Model").select_option("claude-x")
         dialog.get_by_label("Effort").select_option("high")
-        expect(dialog.get_by_label("Start from")).to_have_value("current")
+        expect(dialog.get_by_label("Start from")).to_have_value("main")
         expect(dialog.locator("#run-cleanup")).to_be_hidden()
         dialog.get_by_role("button", name="Run worker").click()
         expect(dialog).to_be_hidden(timeout=25_000)
@@ -239,7 +239,7 @@ class BrowserTests(unittest.TestCase):
         start, note = dialog.get_by_label("Start from"), dialog.locator("#run-start-note")
         expect(start).to_have_value("T-1")
         expect(note).to_be_hidden()
-        start.select_option("current")
+        start.select_option("main")
         expect(note).to_contain_text("This ticket builds on T-1")
         start.select_option("T-1")
         expect(dialog.get_by_label("Delete the old worktree of H-1")).to_be_checked()

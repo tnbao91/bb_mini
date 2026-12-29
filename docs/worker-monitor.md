@@ -46,15 +46,15 @@ If the worktree cannot be created, the worker does not start. Fix the cause, the
 
 | Situation | Starts from |
 | --- | --- |
-| First attempt | The passed ticket in [`--starts-from`](tickets.md), or the project's current commit |
+| First attempt | The passed ticket in [`--starts-from`](tickets.md), or the repository's main branch |
 | Another attempt, and the last one made commits | The last attempt's commit, to continue its work |
 | Another attempt, and the last one made no commits | The same as a first attempt |
 
-Once the `--starts-from` ticket is merged, workers start from the current commit, which must contain that merge.
+None of these depends on the branch that is checked out. The main branch is the local copy of the remote's default branch, or `main` or `master` without a remote. Only if there is none does a first attempt start from the current commit.
 
-Only the project's current commit depends on the branch that is checked out. Work that starts from another ticket or attempt also keeps its target branch, which `bb done` checks.
+The starting point must contain the merge of every ticket in `--depends-on` and `--starts-from`. Otherwise the worker does not start; update the branch first, for example with `git pull`.
 
-To choose yourself, add `--start-from current`, `--start-from previous`, or `--start-from T-2` to `bb run`. `--base-commit` takes any commit. If the ticket an attempt was built on changes later, the Board shows a warning; bb_mini does not rebase.
+To choose yourself, add `--start-from main`, `--start-from current` for what is checked out now, `--start-from previous`, or `--start-from T-2` to `bb run`. `--base-commit` takes any commit and skips these checks. If the ticket an attempt was built on changes later, the Board shows a warning; bb_mini does not rebase.
 
 ### Old worktrees
 
