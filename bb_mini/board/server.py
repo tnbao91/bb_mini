@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from socketserver import TCPServer
 import json
 import os
 import re
@@ -535,6 +536,13 @@ def render_board(root, *, live=False, activity=True, control_token=None):
     return re.sub(r"\{\{([A-Z_]+)\}\}", lambda match: values[match[1]], template).replace("<pre>", "<pre tabindex='0'>")
 
 
+class BoardServer(ThreadingHTTPServer):
+    def server_bind(self):
+        # HTTPServer also looks up the machine's name, which can hang for 30 seconds or more on slow DNS.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 def serve_board(root, port):
     control_token = token_urlsafe(32)
     recovery_closed = Event()
@@ -773,7 +781,7 @@ def serve_board(root, port):
                 status = 500
             self.send_content(content, status)
 
-    with monitor_lock(root, "board-server"), ThreadingHTTPServer(("127.0.0.1", port), BoardHandler) as server:
+    with monitor_lock(root, "board-server"), BoardServer(("127.0.0.1", port), BoardHandler) as server:
         recovery_thread = Thread(target=recover_offline_monitors, daemon=True)
         recovery_thread.start()
         print(f"Board available at http://127.0.0.1:{server.server_port}", flush=True)

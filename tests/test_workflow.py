@@ -15,6 +15,7 @@ from urllib.request import Request, urlopen
 
 from bb_mini import models as sync_models
 from bb_mini import install as workflow_install
+from bb_mini.board.server import BoardServer
 from bb_mini.store import WorkflowError
 from tests.support import stub_provider_clis
 
@@ -64,6 +65,11 @@ class WorkflowTests(unittest.TestCase):
     def record_pass(self, identifier):
         self.run_cli(self.cli, "result", identifier, "1", "PASS", "--summary", "Verified",
                      "--check", "Tests passed", "--reference", "commit", "--evidence", "https://example.invalid/evidence")
+
+    def test_board_starts_without_looking_up_the_machine_name(self):
+        with patch("socket.getfqdn", side_effect=AssertionError("DNS lookup")):
+            with BoardServer(("127.0.0.1", 0), None) as server:
+                self.assertGreater(server.server_port, 0)
 
     def test_worker_question_waits_for_board_answer_and_keeps_attempt(self):
         self.new_ticket("T-1")
