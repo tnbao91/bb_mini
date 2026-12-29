@@ -632,7 +632,8 @@ def related_tickets(root, ticket, body, state, tickets, all_attempts, needed_by)
         with suppress(OSError, WorkflowError):  # A different ticket that cannot be read must not hide this one.
             named = undeclared_tickets(root, ticket, body)
     hint = (f"<p class='callout needs-work'>The description names {html_text(', '.join(named))}, but the ticket does not declare it. "
-            "If this ticket needs that work, tell your AI agent to declare it.</p>" if named else "")
+            "If this ticket needs that work, select it in Start from when you run this ticket. "
+            "To wait until that work passes, tell your AI agent to declare it.</p>" if named else "")
     return (f"<dl class='ticket-links'>{rows}</dl>" if rows else "") + hint
 
 

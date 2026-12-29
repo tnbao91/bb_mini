@@ -84,6 +84,7 @@ Tell the worker to read the three `BB_*_PATH` files, work in `BB_WORKTREE_PATH`,
 | --- | --- |
 | Create a ticket | `./.bb/bb new T-1 --title "Title" --description "Scope" --acceptance "Criterion"`. Add `--type`, `--domain`, and `--difficulty` if you know them. The type and title give the name of the branch |
 | Create a ticket that needs the code of another ticket | Add `--starts-from T-1` to start when T-1 passes, or `--depends-on T-1` to wait for its merge. Do not write this only in the description. If `new` tells you that the description names a ticket, declare it or tell the user why it is not necessary |
+| Run a ticket that repairs a blocked ticket | Add `--start-from T-3` to `./.bb/bb run`. Do not declare T-3, because the two tickets would wait for each other |
 | Run a ticket again | `./.bb/bb run` continues from the commits of the last attempt. Add `--start-from main` to start from the main branch |
 | Edit a ticket | Change its Markdown, then run `./.bb/bb touch T-1` |
 | Assign without a start | `./.bb/bb assign T-1 MODEL-EFFORT`, then report the path of the handoff |

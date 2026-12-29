@@ -72,8 +72,10 @@ To select the starting point, add one of these options to `bb run`:
 - `--start-from main`
 - `--start-from current`, for the commit that is checked out now
 - `--start-from previous`, for the last attempt
-- `--start-from T-2`, for the work of a different ticket
+- `--start-from T-2`, for the last commit of a different ticket, also if that ticket did not pass
 - `--base-commit COMMIT`, for a specified commit, without these checks
+
+**To repair a ticket that is blocked,** start from its commits. For example, T-3 cannot pass until T-4 repairs a test, and T-4 needs the code of T-3. Run T-4 with `--start-from T-3`. Do not declare T-3 with `--starts-from`, because T-4 would then wait for T-3 to pass.
 
 If a ticket changes after an attempt used its work, the Board shows a warning. bb_mini does not rebase.
 

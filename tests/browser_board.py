@@ -277,7 +277,12 @@ class BrowserTests(unittest.TestCase):
         page.locator("#ticket-drawer [data-run]").click()
         expect(note).to_contain_text("The description names T-1")
         expect(page.locator("#ticket-drawer .ticket-about")).to_contain_text("The description names T-1")
-        expect(start).to_have_value("main")
+        expect(start).to_have_value("")  # Only the user knows if the ticket needs the work that it names.
+        self.assertFalse(page.evaluate("document.getElementById('run-form').elements.start.checkValidity()"))
+        start.select_option("main")
+        expect(note).to_contain_text("Check that the starting point has the code")
+        start.select_option("T-1")
+        expect(note).to_be_hidden()
         page.keyboard.press("Escape")
         page.keyboard.press("Escape")
         page.get_by_role("link", name="Fix the login").click()

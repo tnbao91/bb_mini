@@ -80,9 +80,13 @@ Open a ticket to see its buttons below **Next step**. The cards on the Board hav
 5. Select **Run worker**. The worker continues to run if you stop the Board.
 
 - The list shows the installed CLIs and the models of the last [sync](model-sync.md). If a model is not in the list, select **Sync models**.
+- **Start from** also shows tickets with commits that are not merged, with their state, such as `T-3 H-1 (blocked, not merged)`.
+- If the description names one of these tickets, bb_mini does not select a starting point. Select the ticket or the main branch.
 - The dialog shows a warning if the starting point does not have code that the ticket needs. You cannot start without the merge of a ticket in `--depends-on`.
 - If you run a ticket again, the dialog can delete the old worktrees. It shows their size and the files that Git ignores. [What bb_mini keeps](worker-monitor.md#old-worktrees)
 - The worker gets [full permission](worker-monitor.md#worker-permissions). To use narrower permissions or your own prompt, use `bb run`.
+
+![The Run dialog with the work of a blocked ticket as the starting point](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/start-from.png)
 
 ### Examine and merge
 

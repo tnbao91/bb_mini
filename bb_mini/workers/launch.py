@@ -12,13 +12,14 @@ from bb_mini.cleanup import clean_up
 from bb_mini.github import merge_pull_request
 from bb_mini.start import refresh
 from bb_mini.store import (
-    ROOT, WorkflowError, attempt_path, load_attempts, load_project_records, load_ticket, passed_attempt, pending_dependencies,
+    ROOT, WorkflowError, attempt_path, load_attempts, load_project_records, load_ticket, monitor_lock, passed_attempt, pending_dependencies,
     pending_start, ticket_state,
 )
 from bb_mini.worktree import project_git
 from bb_mini.workers.monitor import process_start_marker, read_runtime, worktree_setup_failed
 
 START_SECONDS = 20
+LOCK_SECONDS = 5
 SYNC_SECONDS = 180
 CLIS = {"claude-code": ("claude", "Claude Code"), "codex": ("codex", "Codex"), "antigravity": ("agy", "Antigravity")}
 PROMPT = ("Read the guide, ticket, and handoff at BB_GUIDE_PATH, BB_TICKET_PATH, and BB_HANDOFF_PATH. Work in BB_WORKTREE_PATH, "
@@ -115,6 +116,12 @@ def change_ticket(root, identifier, action, *, reason="", needed="", clean=False
         pid, marker = (runtime or {}).get("worker_pid"), (runtime or {}).get("worker_start_marker")
         if marker and type(pid) is int and process_start_marker(pid) == marker:
             raise WorkflowError(f"The worker process {pid} continues to run. Stop it before you record a result.")
+        # A monitor shows that its worker stopped a moment before it lets go of the ticket.
+        deadline = monotonic() + LOCK_SECONDS
+        while monotonic() < deadline:
+            with suppress(WorkflowError), monitor_lock(root, identifier):
+                break
+            sleep(0.1)
         options = [action, identifier, needed, choice, f"--summary={reason}", *([f"--blocker={reason}"] if choice == "BLOCKED" else [])]
     elif action == "close":
         options = ["done", identifier, "--no-merge", "--attempt", needed]

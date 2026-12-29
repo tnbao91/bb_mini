@@ -728,8 +728,10 @@
       const unused = runStart?.needs && value !== runStart.needs && value !== "previous";
       note.textContent = missing.length ? `This starting point does not contain the merge of ${missing.join(", ")}. Update that branch or choose another one.`
         : unused ? `This ticket builds on ${runStart.needs}, whose work is not in this starting point.` : "";
-      const hints = [runStart?.warning, runStart?.undeclared.length
-        ? `The description names ${runStart.undeclared.join(", ")}, but the ticket does not declare it. Check that the starting point has the code it needs.` : ""];
+      const names = runStart?.undeclared || [];
+      const hints = [runStart?.warning, runStart?.unproven.includes(value) ? `${value} did not pass, so its problems are also in this starting point.` : "",
+        names.length && !names.includes(value)
+          ? `The description names ${names.join(", ")}, but the ticket does not declare it. ${value ? "Check that the starting point has the code it needs." : "Select where this ticket starts."}` : ""];
       note.textContent = [note.textContent, ...hints].filter(Boolean).join(" ");
       note.hidden = !note.textContent;
       const submit = runForm.querySelector("[type=submit]");

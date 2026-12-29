@@ -117,8 +117,8 @@ def create_ticket(root, args):
     write_record(path, ticket, body)
     print(f"Created {path.relative_to(root)}")
     for name in undeclared_tickets(root, ticket, body):
-        print(f"The description names {name}, but the ticket does not declare it. If it needs {name}'s code, run: "
-              f"bb touch {args.ticket} --starts-from {name}", file=sys.stderr)
+        print(f"The description names {name}, but the ticket does not declare it. If it needs {name}'s code after {name} passes, run: "
+              f"bb touch {args.ticket} --starts-from {name}. If it must start before that, run it with --start-from {name}.", file=sys.stderr)
 
 
 def touch_ticket(root, args):
@@ -733,7 +733,7 @@ def assignment_options(command):
     command.add_argument("--attach", action="append", default=[], type=nonempty)
     command.add_argument("--start-from", type=nonempty, metavar="START",
                          help="Start from 'main' (the latest main branch), 'local' or 'remote' (one side of a main branch that has diverged), 'current' (what is checked out now), "
-                              "'previous' (the last attempt's work), or a ticket that passed. The default follows the ticket.")
+                              "'previous' (the last attempt's work), or a ticket with commits that are not merged. The default follows the ticket.")
     command.add_argument("--clean-previous", action="store_true",
                          help="Delete the worktrees of earlier attempts, with files ignored by Git, once the new one exists.")
 

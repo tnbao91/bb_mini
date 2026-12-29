@@ -39,14 +39,20 @@ def own_work(project, env, attempt):
     return tip if tip != attempt["base_commit"] or attempt.get("start_from") == PREVIOUS else None
 
 
-def passed_work(root, project, env, identifier):
-    """The passing attempt of an unmerged ticket and its commit, or None for both."""
-    attempt = passed_attempt(load_attempts(root, identifier))
-    ticket = load_ticket(root, identifier)[0]
-    if not attempt or ticket.get("merge") or ticket.get("cancelled"):
-        return None, None
-    commit = find_commit(project, env, attempt.get("worker_head"), attempt.get("branch") and f"refs/heads/{attempt['branch']}")
-    return (attempt, commit) if commit else (None, None)
+def unmerged_work(root, project, env, identifier):
+    """The last attempt of an open ticket with its commit and state, or None for each. Work that did not pass counts if it has commits:
+    a ticket can repair what keeps another one from passing."""
+    attempts, ticket = load_attempts(root, identifier), load_ticket(root, identifier)[0]
+    if not attempts or attempts[-1][0]["result"] is None or ticket.get("merge") or ticket.get("cancelled"):
+        return None, None, None
+    attempt = attempts[-1][0]
+    if passed_attempt(attempts):
+        commit = find_commit(project, env, attempt.get("worker_head"), attempt.get("branch") and f"refs/heads/{attempt['branch']}")
+        state = "passed"
+    else:
+        commit = own_work(project, env, attempt)
+        state = {"PASS": "changes requested", "FAIL": "failed", "BLOCKED": "blocked"}[attempt["result"]]
+    return (attempt, commit, state) if commit else (None, None, None)
 
 
 def main_branch(project, env):
@@ -168,10 +174,10 @@ def locate_start(root, project, env, ticket, earlier, choice):
         # The work still goes to the same branch, whichever one is checked out now.
         return commit, {**record, **{key: earlier[-1][key] for key in ("built_on", "base_ref") if earlier[-1].get(key)}}
     if not TICKET_ID.fullmatch(choice) or choice == ticket["id"]:
-        raise WorkflowError(f"Start from {MAIN}, {CURRENT}, {PREVIOUS}, or another ticket that has passed.")
-    attempt, commit = passed_work(root, project, env, choice)
+        raise WorkflowError(f"Start from {MAIN}, {CURRENT}, {PREVIOUS}, or another ticket with commits that are not merged.")
+    attempt, commit, _ = unmerged_work(root, project, env, choice)
     if not commit:
-        raise WorkflowError(f"{choice} has no passing, unmerged commit to start from.")
+        raise WorkflowError(f"{choice} has no unmerged commit to start from.")
     record["built_on"] = {"ticket": choice, "attempt": attempt["attempt"]}
     if attempt.get("base_ref"):
         record["base_ref"] = attempt["base_ref"]
@@ -251,7 +257,7 @@ def start_options(root, identifier):
     default = default_start(root, project, env, ticket, earlier)
     name = git(project, env, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
     main = (ref or "").removeprefix("refs/heads/")
-    options = {}
+    options, unproven = {}, []
     if ref:
         options = {MAIN: main} if main_sides(project, env, ref)[2] else {LOCAL: f"{main} (this computer)", REMOTE: f"{main} (remote)"}
         if default == MAIN and MAIN not in options:
@@ -265,22 +271,29 @@ def start_options(root, identifier):
         if path.name == identifier or not TICKET_ID.fullmatch(path.name):
             continue
         try:
-            attempt, _ = passed_work(root, project, env, path.name)
+            attempt, _, state = unmerged_work(root, project, env, path.name)
         except WorkflowError:
             continue  # An unreadable ticket is reported on the Board and cannot be a starting point.
         if attempt:
-            options[path.name] = f"{path.name} H-{attempt['attempt']} (passed, not merged)"
+            options[path.name] = f"{path.name} H-{attempt['attempt']} ({state}, not merged)"
+            if state != "passed":
+                unproven.append(path.name)
     if default and default not in options:
-        raise WorkflowError(f"{default} has no passing, unmerged commit to start from.")
+        raise WorkflowError(f"{default} has no unmerged commit to start from.")
+    undeclared = undeclared_tickets(root, ticket, body)
+    named = [name for name in undeclared if name in options]
+    if named and default in (MAIN, CURRENT):
+        default = None  # The description can mean their work, and only the user knows that.
     missing = {}
     for value in options:
         commit, record = locate_start(root, project, env, ticket, earlier, value)
         missing[value] = missing_merges(root, project, env, ticket, commit, built_on=(record.get("built_on") or {}).get("ticket"))
     base = ticket.get("starts_from")
     cleanup = worktree_cleanup(root, project, env, earlier)
-    return {"options": [{"value": value, "label": options[value], "missing": missing[value]} for value in sorted(options, key=lambda value: value != default)],
+    return {"options": [{"value": value, "label": options[value], "missing": missing[value]}
+                        for value in sorted(options, key=lambda value: (value != default, value not in named))],
             "default": default, "needs": base if base in options else None, "warning": warning,
-            "undeclared": undeclared_tickets(root, ticket, body), "cleanup": cleanup}
+            "undeclared": undeclared, "unproven": unproven, "cleanup": cleanup}
 
 
 def clean_earlier_worktrees(root, identifier, sequence):

@@ -531,6 +531,36 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
         self.run_cli(self.cli, "board")
         self.assertIn("built on T-1 H-1, which has changed since", (self.workflow / "board.html").read_text())
 
+    def test_ticket_starts_from_work_that_did_not_pass(self):
+        """T-2 repairs what blocks T-1, so it cannot wait for T-1 to pass."""
+        root = self.workflow.resolve()
+
+        def labels():
+            options = start_options(root, "T-2")
+            return options["default"], [item["label"] for item in options["options"]], options["unproven"]
+        self.new_ticket("T-1")
+        self.new_ticket("T-3")
+        self.run_cli(self.cli, "new", "T-2", "--title", "Repair", "--description", "Start from bb/T-1/H-1", "--acceptance", "Works")
+        main = labels()[1]
+        self.assertEqual(labels(), ("main", main, []))  # Without commits, there is nothing to choose.
+        self.run_cli(self.cli, "assign", "T-3", "worker")  # A worker still changes this work.
+        self.work("T-1", None, verdict="BLOCKED")
+        self.assertEqual(labels(), ("main", main, []))
+        self.work("T-1", "one", verdict="BLOCKED")
+        self.assertEqual(labels(), (None, ["T-1 H-2 (blocked, not merged)", *main], ["T-1"]))
+        self.work("T-2", "two", "--start-from", "T-1")
+        record = self.attempt("T-2", 1)
+        self.assertEqual((record["base_commit"], record["built_on"]), (self.commit_of("feature/ticket-t-1-T-1-H-2"), {"ticket": "T-1", "attempt": 2}))
+        self.assertEqual(self.board().count("which has changed since"), 0)
+        self.assertEqual(labels()[0], "previous")
+
+        # The blocked ticket then continues from the repair.
+        self.assertIn("T-2 H-1 (passed, not merged)", [item["label"] for item in start_options(root, "T-1")["options"]])
+        self.run_cli(self.cli, "request-changes", "T-2", "--attempt", "1", "--notes", "Again")
+        self.assertIn("T-2 H-1 (changes requested, not merged)", [item["label"] for item in start_options(root, "T-1")["options"]])
+        self.run_cli(self.cli, "cancel", "T-1", "--reason", "Not needed")
+        self.assertNotIn("T-1", [item["value"] for item in start_options(root, "T-2")["options"]])
+
     def test_starting_point_does_not_depend_on_the_checked_out_branch(self):
         target = self.run_cli("git", "-C", self.project, "symbolic-ref", "HEAD").stdout.strip()
         self.new_ticket("T-1")
@@ -675,7 +705,7 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
         self.assertEqual(created.stderr.count("The description names"), 1)
         self.assertEqual(start_options(self.workflow.resolve(), "T-2")["undeclared"], ["T-1"])
         self.run_cli(self.cli, "touch", "T-2", "--starts-from", "T-1")
-        with self.assertRaisesRegex(WorkflowError, "no passing"):
+        with self.assertRaisesRegex(WorkflowError, "no unmerged commit"):
             start_options(self.workflow.resolve(), "T-2")
 
     def board(self):
@@ -863,7 +893,11 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
                     change_ticket(root, "T-1", "result", reason="Lost", needed="1", choice="BLOCKED")
             finally:
                 worker.kill()
-        change_ticket(root, "T-1", "result", reason="Lost", needed="1", choice="BLOCKED")
+        # A monitor holds the ticket for a moment after its worker stopped.
+        with subprocess.Popen([sys.executable, "-c", "import fcntl, sys, time; lock = open(sys.argv[1], 'a'); fcntl.flock(lock, fcntl.LOCK_EX); "
+                               "print('held', flush=True); time.sleep(1)", root / ".monitor-locks/T-1.lock"], stdout=subprocess.PIPE) as monitor:
+            monitor.stdout.readline()
+            change_ticket(root, "T-1", "result", reason="Lost", needed="1", choice="BLOCKED")
         self.assertEqual(self.attempt("T-1", 1)["result"], "BLOCKED")
 
     def test_board_merges_the_reviewed_pull_request(self):
