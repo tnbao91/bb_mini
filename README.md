@@ -98,7 +98,7 @@ The thick line is the usual path. You make the decisions: when to run, what to m
 
 **Merge pull request** merges the work on GitHub after your confirmation. bb_mini makes sure that the pull request has the commit that you examined. If a required check failed, you cannot merge. If a different check failed, you make the decision. [How this works](docs/board.md#examine-and-merge)
 
-![The Merge dialog with the pull request, its target branch, and the merge method](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/merge.png)
+![The Merge dialog with the pull request, its target branch, the merge method, and a failed check to accept](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/merge.png)
 
 **Request changes** sends your text to the next worker. You can start that worker immediately.
 

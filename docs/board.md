@@ -108,11 +108,15 @@ Sometimes a worker stops without a result, for example after a restart of the co
 3. Select **Blocked** or **Failed**, and write what occurred.
 4. Select **Record result**, or **Save and run again**.
 
+![The Record a result dialog with the result, the cause, and the button Save and run again](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/record-result.png)
+
 bb_mini refuses the result if the worker process continues to run. You cannot record `PASS` on the Board. Use [`bb result`](tickets.md#record-a-result) for that.
 
 ### Cancel or release a ticket
 
 Select **Cancel ticket** and write a reason. bb_mini keeps the records. You can also delete the worktrees, but the dialog does not select this for you.
+
+![The Cancel dialog with a reason and an option to delete the old worktree](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/cancel.png)
 
 If a ticket waits for a cancelled ticket, open it and select **Stop waiting**. [What bb_mini keeps](tickets.md#cancel-a-ticket)
 
@@ -133,6 +137,8 @@ If a ticket waits for a cancelled ticket, open it and select **Stop waiting**. [
 - **A question:** select an option to send it immediately, or write an answer and select **Send answer**.
 - **Stop worker:** the monitor records the last telemetry. If the worker does not stop in ten seconds, the monitor forces it to stop.
 - **Recover output:** use this when a monitor is offline. bb_mini reads the available output and continues to follow it. This does not start or stop the worker, and it does not find the result.
+
+![A ticket with a worker question, two choices, and a field for a different answer](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/question.png)
 
 ## Worker activity
 
