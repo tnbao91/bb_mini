@@ -507,6 +507,9 @@
       const unused = runStart?.needs && value !== runStart.needs && value !== "previous";
       note.textContent = missing.length ? `This starting point does not contain the merge of ${missing.join(", ")}. Update that branch or choose another one.`
         : unused ? `This ticket builds on ${runStart.needs}, whose work is not in this starting point.` : "";
+      const hints = [runStart?.warning, runStart?.undeclared.length
+        ? `The description names ${runStart.undeclared.join(", ")}, but the ticket does not declare it. Check that the starting point has the code it needs.` : ""];
+      note.textContent = [note.textContent, ...hints].filter(Boolean).join(" ");
       note.hidden = !note.textContent;
       const submit = runForm.querySelector("[type=submit]");
       if (submit.textContent === "Run worker") submit.disabled = !runStart || missing.length > 0;
@@ -528,7 +531,7 @@
         if (runForm.elements.ticket.value !== ticket) return;
         if (!response.ok) throw new Error(response.status === 409 ? text : "Could not read where this ticket can start.");
         runStart = JSON.parse(text);
-        fillSelect(start, runStart.options.map((item) => [item.value, item.label]), runStart.options[0].value, "");
+        fillSelect(start, runStart.options.map((item) => [item.value, item.label]), runStart.default || "", runStart.default ? "" : "Choose a starting point");
         noteStart();
         const old = runStart.cleanup;
         if (old) {

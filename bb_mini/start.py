@@ -1,12 +1,24 @@
 """Decide which commit a new attempt starts from, and what to do with the worktrees of earlier attempts."""
 
+from contextlib import suppress
+import json
+import os
 import re
+import signal
 import subprocess
+import sys
+from time import time
 
-from bb_mini.store import TICKET_ID, WorkflowError, attempt_path, load_attempts, load_ticket, passed_attempt, write_lock, write_record
+from bb_mini.store import (
+    TICKET_ID, WorkflowError, atomic_write, attempt_path, load_attempts, load_ticket, passed_attempt, ticket_path, write_lock,
+    write_record,
+)
 from bb_mini.worktree import ancestor, git, managed_worktree_path, preserve_evidence, project_git, resolve_commit, verify_worktree
 
 MAIN, CURRENT, PREVIOUS = "main", "current", "previous"
+LOCAL, REMOTE = "local", "remote"  # The two sides of a main branch that has diverged from its remote.
+FETCH_SECONDS, FETCH_AGAIN_SECONDS = 15, 30
+MENTION = re.compile(rf"(?<![A-Za-z0-9-]){TICKET_ID.pattern}(?![A-Za-z0-9])")
 PRIVATE_FILE = re.compile(r"^\.env|\.(?:pem|key|p12|pfx|db|sqlite3?)$|secret|credential", re.IGNORECASE)
 
 
@@ -44,6 +56,67 @@ def main_branch(project, env):
     return next((ref for name in names if find_commit(project, env, ref := f"refs/heads/{name}")), None)
 
 
+def remote_branch(project, env, ref):
+    """The remote-tracking ref of a local branch, its remote, and its name there; or None."""
+    fields = "%(upstream)%09%(upstream:remotename)%09%(upstream:remoteref)"
+    upstream, _, source = git(project, env, "for-each-ref", f"--format={fields}", ref).stdout.strip().partition("\t")
+    remote, _, name = source.partition("\t")
+    if upstream.startswith("refs/remotes/") and name:
+        return upstream, remote, name
+    guess = f"refs/remotes/origin/{ref.removeprefix('refs/heads/')}"
+    return (guess, "origin", ref) if find_commit(project, env, guess) else None
+
+
+def refresh(root, project, env, ref, *, max_age=FETCH_AGAIN_SECONDS):
+    """Fetch a branch without touching the user's branches or files. Returns a warning if that was not possible."""
+    source = remote_branch(project, env, ref) if ref else None
+    if not source:
+        return None
+    # The dialog, the assignment and the monitor each ask within seconds, so they share one answer.
+    marker = root / ".monitor-locks" / "fetched.json"
+    try:
+        last = json.loads(marker.read_text(encoding="utf-8"))
+        if last["ref"] == ref and 0 <= time() - last["at"] < max_age:
+            return last["warning"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    # Without a terminal, Git and SSH fail instead of asking for a password.
+    process = subprocess.Popen(["git", "-C", project, "fetch", "--quiet", "--no-tags", source[1], f"+{source[2]}:{source[0]}"],
+                               env={**env, "GIT_TERMINAL_PROMPT": "0"}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        fetched = process.wait(timeout=FETCH_SECONDS) == 0
+    except subprocess.TimeoutExpired:
+        fetched = False
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+    name = ref.removeprefix("refs/heads/")
+    warning = None if fetched else f"Could not fetch {name} from {source[1]}, so it may be outdated."
+    ignore = marker.parent / ".gitignore"
+    if not ignore.exists():
+        atomic_write(ignore, "*\n")
+    atomic_write(marker, json.dumps({"ref": ref, "at": time(), "warning": warning}))
+    return warning
+
+
+def main_sides(project, env, ref):
+    """The commits of the main branch here and on its remote, and which one has all the work: MAIN's commit, or None."""
+    local, source = resolve_commit(project, env, ref), remote_branch(project, env, ref)
+    remote = find_commit(project, env, source[0]) if source else None
+    if not remote or ancestor(project, env, remote, local):
+        return local, remote, local
+    return local, remote, remote if ancestor(project, env, local, remote) else None
+
+
+def undeclared_tickets(root, ticket, body):
+    """Unfinished tickets that the description names without a declared dependency."""
+    description = re.search(r"^## Description\n(.*?)(?=^## |\Z)", body, re.MULTILINE | re.DOTALL)
+    known = {ticket["id"], ticket.get("starts_from"), *ticket.get("dependencies", [])}
+    named = dict.fromkeys(MENTION.findall(description[1] if description else ""))
+    return [name for name in named if name not in known and ticket_path(root, name).exists() and not load_ticket(root, name)[0].get("merge")]
+
+
 def missing_merges(root, project, env, ticket, commit, *, built_on=None):
     """The merged tickets this one needs whose merge is not in the commit."""
     missing = []
@@ -71,11 +144,17 @@ def locate_start(root, project, env, ticket, earlier, choice):
     record = {"start_from": choice}
     if choice == CURRENT:
         return resolve_commit(project, env, "HEAD"), record
-    if choice == MAIN:
+    if choice in (MAIN, LOCAL, REMOTE):
         ref = main_branch(project, env)
         if not ref:
             raise WorkflowError("Cannot tell which branch is the main one. Use --start-from current.")
-        return resolve_commit(project, env, ref), {**record, "base_ref": ref}
+        local, remote, complete = main_sides(project, env, ref)
+        commit = {MAIN: complete, LOCAL: local, REMOTE: remote}[choice]
+        if not commit:
+            name = ref.removeprefix("refs/heads/")
+            raise WorkflowError(f"{name} here and on its remote each have commits that the other lacks. Combine them, or choose "
+                                f"--start-from {LOCAL} or --start-from {REMOTE}." if choice == MAIN else f"{name} has no remote branch.")
+        return commit, {**record, "base_ref": ref}
     if choice == PREVIOUS:
         commit = own_work(project, env, earlier[-1]) if earlier else None
         if not commit:
@@ -96,6 +175,9 @@ def locate_start(root, project, env, ticket, earlier, choice):
 def resolve_start(root, ticket, earlier, choice=None, *, branch=None):
     """Turn a choice, or the ticket's default, into a starting point that has the code of every merged ticket it needs."""
     project, env = project_git(root)
+    warning = refresh(root, project, env, main_branch(project, env))
+    if warning:
+        print(warning, file=sys.stderr)
     selected = choice or default_start(root, project, env, ticket, earlier, branch=branch)
     commit, record = locate_start(root, project, env, ticket, earlier, selected)
     existing = find_commit(project, env, f"refs/heads/{branch}") if branch and not choice and selected in (MAIN, CURRENT) else None
@@ -141,13 +223,20 @@ def folder_size(paths):
 
 def start_options(root, identifier):
     """What the Run dialog offers for this ticket, with the default first."""
-    ticket, _ = load_ticket(root, identifier)
+    ticket, body = load_ticket(root, identifier)
     earlier = [attempt for attempt, _ in load_attempts(root, identifier)]
     project, env = project_git(root)
+    ref = main_branch(project, env)
+    warning = refresh(root, project, env, ref)
     default = default_start(root, project, env, ticket, earlier)
     name = git(project, env, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
-    main = (main_branch(project, env) or "").removeprefix("refs/heads/")
-    options = {MAIN: main} if main else {}
+    main = (ref or "").removeprefix("refs/heads/")
+    options = {}
+    if ref:
+        options = {MAIN: main} if main_sides(project, env, ref)[2] else {LOCAL: f"{main} (this computer)", REMOTE: f"{main} (remote)"}
+        if default == MAIN and MAIN not in options:
+            default = None
+            warning = f"{main} here and on its remote each have commits that the other lacks. Choose one."
     if name != main:
         options[CURRENT] = "Current commit" if name == "HEAD" else f"{name} (current branch)"
     if earlier and own_work(project, env, earlier[-1]):
@@ -161,7 +250,7 @@ def start_options(root, identifier):
             continue  # An unreadable ticket is reported on the Board and cannot be a starting point.
         if attempt:
             options[path.name] = f"{path.name} H-{attempt['attempt']} (passed, not merged)"
-    if default not in options:
+    if default and default not in options:
         raise WorkflowError(f"{default} has no passing, unmerged commit to start from.")
     missing = {}
     for value in options:
@@ -177,7 +266,8 @@ def start_options(root, identifier):
         cleanup = {"names": [path.name for path in trees], "bytes": folder_size(trees), "ignored": sorted(ignored),
                    "private": any(PRIVATE_FILE.search(name.rstrip("/").rsplit("/", 1)[-1]) for name in ignored)}
     return {"options": [{"value": value, "label": options[value], "missing": missing[value]} for value in sorted(options, key=lambda value: value != default)],
-            "needs": base if base in options else None, "cleanup": cleanup}
+            "default": default, "needs": base if base in options else None, "warning": warning,
+            "undeclared": undeclared_tickets(root, ticket, body), "cleanup": cleanup}
 
 
 def clean_earlier_worktrees(root, identifier, sequence):

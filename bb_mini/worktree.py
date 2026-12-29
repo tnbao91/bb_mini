@@ -1,11 +1,14 @@
 """Prepare a dedicated Git checkout for a worker attempt."""
 
+from itertools import chain, count
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
+import unicodedata
 
-from bb_mini.store import WorkflowError, atomic_write, attempt_path, write_record
+from bb_mini.store import WorkflowError, atomic_write, attempt_path, load_ticket, write_record
 
 
 def git(project, env, *args, accepted=(0,), start_new_session=False):
@@ -48,12 +51,36 @@ def ancestor(project, env, older, newer):
     return git(project, env, "merge-base", "--is-ancestor", older, newer, accepted=(0, 1)).returncode == 0
 
 
+def slug(text, limit=30):
+    """Lowercase ASCII words joined by hyphens, cut between words."""
+    text = unicodedata.normalize("NFKD", text.replace("đ", "d").replace("Đ", "D")).encode("ascii", "ignore").decode()
+    words = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    if len(words) > limit:
+        words = words[:limit + 1].rpartition("-")[0] or words[:limit]
+    return words
+
+
+def branch_name(project, env, ticket, sequence):
+    """A branch named after the ticket's type, title and attempt, such as fix/login-timeout-T-2-H-1, that nothing uses yet."""
+    kind = slug(ticket.get("type") or "", 20) or "feature"
+    kind = {"bug": "fix", "bugfix": "fix", "feat": "feature"}.get(kind, kind)
+    title = slug(ticket["title"])
+    name = f"{kind}/{title + '-' if title else ''}{ticket['id']}-H-{sequence}"
+    used = {ref.casefold() for ref in git(project, env, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes").stdout.splitlines()}
+    return next(item for item in chain((name,), (f"{name}-{number}" for number in count(2)))
+                if not any(ref.split("/", 2 if ref.startswith("refs/heads/") else 3)[-1] == item.casefold() for ref in used))
+
+
 def prepare_worktree(root, attempt, base_commit=None):
     project, env = project_git(root)
     base_ref = git(project, env, "symbolic-ref", "-q", "HEAD", accepted=(0, 1)).stdout.strip()
     commit = resolve_commit(project, env, base_commit or "HEAD")
     identifier, sequence = attempt["ticket_id"], attempt["attempt"]
-    branch = attempt.get("branch") or f"bb/{identifier}/H-{sequence}"
+    path = root / ".worktrees" / identifier / f"H-{sequence}"
+    branch = attempt.get("branch")
+    if not branch and path.is_dir() and not path.is_symlink():  # Left by a launch that stopped halfway.
+        branch = git(path, env, "symbolic-ref", "--short", "HEAD").stdout.strip()
+    branch = branch or branch_name(project, env, load_ticket(root, identifier)[0], sequence)
     if not isinstance(branch, str) or branch.startswith("-"):
         raise WorkflowError("A worker branch must be a valid local Git branch name.")
     if git(project, env, "check-ref-format", "--branch", branch).stdout.strip() != branch:
@@ -61,7 +88,6 @@ def prepare_worktree(root, attempt, base_commit=None):
 
     directory = root / ".worktrees"
     parent = directory / identifier
-    path = parent / f"H-{sequence}"
     if directory.is_symlink() or parent.is_symlink() or path.is_symlink():
         raise WorkflowError(f"Expected a local worktree directory at {path}.")
     parent.mkdir(parents=True, exist_ok=True)
@@ -72,8 +98,6 @@ def prepare_worktree(root, attempt, base_commit=None):
     exists = git(project, env, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}",
                  accepted=(0, 1)).returncode == 0
     if not path.exists():
-        if exists and not attempt.get("branch"):
-            raise WorkflowError(f"Default worker branch {branch} already exists. Inspect it before assigning a branch.")
         if exists:
             if base_commit and not ancestor(project, env, commit, resolve_commit(project, env, f"refs/heads/{branch}")):
                 raise WorkflowError(f"Worker branch {branch} does not include the previous ticket's merge commit.")

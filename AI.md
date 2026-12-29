@@ -10,7 +10,7 @@ Your session coordinates tickets and launches workers. Each worker implements an
 2. Work in `BB_WORKTREE_PATH` on `BB_WORKER_BRANCH`.
 3. Test the change as described below. Save screenshots or recordings in `BB_EVIDENCE_DIR`.
 4. If you need a user decision, run `"$BB_CLI_PATH" ask "Question"` and wait for the printed answer. Do not guess. When the choices are clear, add 2 to 6 of them, recommended first: `--option "Label: what it means"`.
-5. Commit the verified changes, then submit your verdict before you exit:
+5. Commit the verified changes. End every commit subject with the ticket and attempt, such as `Fix the login timeout (T-1 H-1)`. Then submit your verdict before you exit:
 
 ```sh
 "$BB_CLI_PATH" report PASS --summary "Implemented validation" --reference "PR URL or commit SHA" \
@@ -76,8 +76,8 @@ Tell the worker to read the three `BB_*_PATH` files, work in `BB_WORKTREE_PATH`,
 
 | User request | Command |
 | --- | --- |
-| Create a ticket | `./.bb/bb new T-1 --title "Title" --description "Scope" --acceptance "Criterion"`, plus `--type`, `--domain`, and `--difficulty` when known |
-| Create a ticket that needs another ticket's code | Add `--starts-from T-1` to start as soon as T-1 passes, or `--depends-on T-1` to wait for its merge. Never leave this only in the description |
+| Create a ticket | `./.bb/bb new T-1 --title "Title" --description "Scope" --acceptance "Criterion"`, plus `--type`, `--domain`, and `--difficulty` when known. The type and title name the worker's branch |
+| Create a ticket that needs another ticket's code | Add `--starts-from T-1` to start as soon as T-1 passes, or `--depends-on T-1` to wait for its merge. Never leave this only in the description. If `new` says that the description names an undeclared ticket, declare it or tell the user why it is not needed |
 | Run a ticket again | `./.bb/bb run` continues the last attempt's commits; add `--start-from main` to start over |
 | Edit a ticket | Change its Markdown, then `./.bb/bb touch T-1` |
 | Assign without launching | `./.bb/bb assign T-1 worker-1`, then report the handoff path |

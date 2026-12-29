@@ -38,9 +38,11 @@ Before it exits, the worker submits its verdict with `bb report`. The monitor ve
 
 ## Worker worktrees
 
-Each attempt gets a checkout at `.bb/.worktrees/T-1/H-1` on the branch `bb/T-1/H-1`, from the [starting point](#starting-point) below. `--branch` selects another branch. The worktree stays until [the merge is recorded](tickets.md#review-and-merge) or a later attempt [cleans it up](#old-worktrees).
+Each attempt gets a checkout at `.bb/.worktrees/T-1/H-1` on a branch named after the ticket, such as `fix/login-timeout-T-1-H-1`, from the [starting point](#starting-point) below. `--branch` selects another branch. The worktree stays until [the merge is recorded](tickets.md#review-and-merge) or a later attempt [cleans it up](#old-worktrees).
 
 If the worktree cannot be created, the worker does not start. Fix the cause, then run `bb monitor` with the same attempt.
+
+The branch name has the ticket's type, up to 30 characters of its title without accents, the ticket, and the attempt. `bug` becomes `fix`, and a ticket without a type uses `feature`.
 
 ### Starting point
 
@@ -50,9 +52,18 @@ If the worktree cannot be created, the worker does not start. Fix the cause, the
 | Another attempt, and the last one made commits | The last attempt's commit, to continue its work |
 | Another attempt, and the last one made no commits | The same as a first attempt |
 
-None of these depends on the branch that is checked out. The main branch is the local copy of the remote's default branch, or `main` or `master` without a remote. Only if there is none does a first attempt start from the current commit.
+None of these depends on the branch that is checked out. bb_mini fetches the main branch first and starts from its latest commit, without changing your branches or files:
 
-The starting point must contain the merge of every ticket in `--depends-on` and `--starts-from`. Otherwise the worker does not start; update the branch first, for example with `git pull`.
+| Your main branch | Starts from |
+| --- | --- |
+| Same as the remote, or behind it | The remote's latest commit |
+| Has commits you have not pushed | Your main branch |
+| Both sides have commits that the other lacks | You choose, with `--start-from local` or `--start-from remote` |
+| Could not be fetched within 15 seconds | The latest known commit, with a warning |
+
+The main branch is the local copy of the remote's default branch, or `main` or `master` without a remote. Only if there is none does a first attempt start from the current commit.
+
+The starting point must contain the merge of every ticket in `--depends-on` and `--starts-from`. Otherwise the worker does not start.
 
 To choose yourself, add `--start-from main`, `--start-from current` for what is checked out now, `--start-from previous`, or `--start-from T-2` to `bb run`. `--base-commit` takes any commit and skips these checks. If the ticket an attempt was built on changes later, the Board shows a warning; bb_mini does not rebase.
 

@@ -79,7 +79,7 @@ To return a passing attempt:
 
 Then run another attempt. The new handoff links to the previous one.
 
-To accept it, merge the change with Git, fetch the target branch if needed, and record the merge:
+To accept it, merge the change with Git and record the merge. `done` fetches the target branch itself:
 
 ```sh
 ./.bb/bb done T-1 --merge-ref MERGE_COMMIT_SHA

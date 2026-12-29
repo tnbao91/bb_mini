@@ -26,7 +26,7 @@ from bb_mini.checks import (
 )
 from bb_mini.github import verify_github_pr
 from bb_mini.install import init_project, update_project
-from bb_mini.start import clean_earlier_worktrees, made_no_commits, resolve_start
+from bb_mini.start import clean_earlier_worktrees, made_no_commits, refresh, resolve_start, undeclared_tickets
 from bb_mini.workers.investigation import allowed_paths
 from bb_mini.worktree import (
     clean_merged_worktrees, managed_worktree_path, prepare_worktree, project_git, resolve_commit,
@@ -113,6 +113,9 @@ def create_ticket(root, args):
     body += list_section("Specification", [args.spec] if args.spec else [])
     write_record(path, ticket, body)
     print(f"Created {path.relative_to(root)}")
+    for name in undeclared_tickets(root, ticket, body):
+        print(f"The description names {name}, but the ticket does not declare it. If it needs {name}'s code, run: "
+              f"bb touch {args.ticket} --starts-from {name}", file=sys.stderr)
 
 
 def touch_ticket(root, args):
@@ -152,7 +155,7 @@ def start_attempt(root, args):
             raise WorkflowError("Use either --start-from or --base-commit, not both.")
     elif not args.start_from and base and pending_start(ticket, {base: load_ticket(root, base)[0]}, {base: load_attempts(root, base)}):
         raise WorkflowError(f"Waiting for {base} to pass. To start without it, use --start-from main.")
-    elif args.start_from or (args.command == "run" and (base or ticket.get("dependencies"))):
+    elif args.start_from or args.command == "run":
         # Refuse before there is an attempt to clean up.
         resolve_start(root, ticket, [attempt for attempt, _ in attempts], args.start_from, branch=args.branch)
     previous = attempts[-1][0]["attempt"] if attempts else None
@@ -429,6 +432,10 @@ def mark_done(root, args):
                 if args.no_merge:
                     commit, github = reviewed_head, None
                 else:
+                    # A merge made on the remote is found without a pull.
+                    warning = refresh(root, project, env, latest.get("base_ref"), max_age=0)
+                    if warning:
+                        print(warning, file=sys.stderr)
                     commit = verify_merge(project, env, latest, args.merge_ref)
                     github = verify_github_pr(project, env, latest, reviewed_head, commit)
                 merge.update(commit=commit, worker_head=reviewed_head, cleanup="pending")
@@ -653,7 +660,7 @@ def assignment_options(command):
         command.add_argument(f"--{option}", type=nonempty)
     command.add_argument("--attach", action="append", default=[], type=nonempty)
     command.add_argument("--start-from", type=nonempty, metavar="START",
-                         help="Start from 'main' (the repository's main branch), 'current' (what is checked out now), "
+                         help="Start from 'main' (the latest main branch), 'local' or 'remote' (one side of a main branch that has diverged), 'current' (what is checked out now), "
                               "'previous' (the last attempt's work), or a ticket that passed. The default follows the ticket.")
     command.add_argument("--clean-previous", action="store_true",
                          help="Delete the worktrees of earlier attempts, with files ignored by Git, once the new one exists.")
