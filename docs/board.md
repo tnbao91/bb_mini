@@ -1,130 +1,181 @@
 # Board
 
-Run the live board from the root of an installed project:
+Run the live Board from the root of a project:
 
 ```sh
 ./.bb/bb serve
 ```
 
-Open the address it prints. It is [http://127.0.0.1:8765](http://127.0.0.1:8765), or the next free port when another project's Board has that one. Add `--port 9000` to choose a port yourself.
+Open the address that it prints. The usual address is [http://127.0.0.1:8765](http://127.0.0.1:8765). If a different Board uses that port, bb_mini uses the next free port. To select a port, add `--port 9000`.
 
-To stop the Board, press Ctrl+C, or run this from any terminal in the project. Workers keep running:
+To stop the Board, press Ctrl+C, or run this command in the project. Workers continue to run:
 
 ```sh
 ./.bb/bb serve --stop
 ```
 
-The Board shows the work, starts workers on **Ready** tickets, and answers them. You create tickets and record merges with the CLI or an AI session.
+The Board has three tabs: **Tickets**, **Workers**, and **Performance**. The number near **Workers** is the number of workers that need you. The title of the browser tab also shows it.
 
-The Board has three tabs: **Tickets**, **Workers**, and **Performance**. The number beside **Workers**, repeated in the browser tab title, counts the workers that need you.
+You do all steps on the Board, from the start of a worker to the merge. Only the CLI or an AI session can create a ticket or change its text.
 
-### Switch between projects
+### Go to a different project
 
-Select the project name at the top left to list your open Boards, with each one's bb_mini version and the number of workers that need you. Select a project to go to its Board; it opens on **Workers** when one needs you. A number beside the project name counts the workers that need you in the other projects.
+Select the project name at the top left to see your open Boards. The list shows the bb_mini version of each Board and the number of workers that need you. Select a project to open its Board.
 
-Only running Boards from bb_mini 1.2.0 or later are listed. To find each other, they keep a small file with the project's path and port in `~/.local/state/bb_mini/boards/`, or under `XDG_STATE_HOME`. It is removed when the Board stops.
+The list contains only Boards that run bb_mini 1.2.0 or later. Each Board writes a small file with its project path and port in `~/.local/state/bb_mini/boards/`, or below `XDG_STATE_HOME`. The Board deletes this file when it stops.
 
 ## Tickets
 
-Tickets are grouped by status. A colored line on a card says why it needs attention, such as review feedback, a blocker, an unfinished dependency, or a worker question. **Ready** follows ticket order; the other groups show the most recently updated ticket first. **Done** shows the latest five until you select **Show all**.
+The Board groups the tickets by state. A colored line on a card tells you why the ticket needs attention. **Ready** shows the tickets in the sequence of their IDs. The other groups show the last updated ticket first. **Done** shows five tickets until you select **Show all**.
 
-Search by ID, title, kind of work, or worker. Switch between **Board** and **List** at any time; narrow screens start in **List**.
+You can search by ID, title, type of work, or worker. Select **Board** or **List** to change the layout.
+
+### Buttons in a ticket
+
+Open a ticket to see its buttons below **Next step**. The cards on the Board have no buttons.
+
+| Button | When you see it | Result |
+| --- | --- | --- |
+| **Run** | Ready, Needs Work, or Blocked by the last attempt | [Starts a worker](#run-a-ticket) |
+| **Send answer** | A worker has a question | The worker gets your answer and continues |
+| **Stop worker** | A worker runs | The worker stops, and bb_mini keeps its logs |
+| **Record result** | No monitor follows the worker, and there is no result | The ticket moves to Needs Work or Blocked, and you can run it again |
+| **Merge pull request** | In Review, with a GitHub pull request | [Merges the work on GitHub](#examine-and-merge) |
+| **Request changes** | In Review | The ticket moves to Needs Work, and the next worker reads your text |
+| **Open pull request** | In Review, with a GitHub pull request | Opens GitHub in a new tab |
+| **Check for a merge now** | In Review | Records a merge that you made on GitHub or with Git |
+| **Close ticket** | In Review, without commits | The ticket moves to Done without a merge |
+| **Stop waiting for T-1** | The ticket waits for a ticket that was cancelled or deleted | Removes that dependency |
+| **Cancel ticket** | Ready, In Review, Needs Work, or Blocked | The ticket moves to Done as Cancelled |
+| **Reopen ticket** | The ticket was cancelled | The ticket goes back to its last state |
+| **Delete worktree** | Done, but the worktree has files that Git ignores | Deletes the worktree after your confirmation |
+| **Copy worktree path** | The worktree of the last attempt is there | Copies the path, so that you can try the work |
 
 ### Run a ticket
 
-Open a ticket that is **Ready**, **Needs Work**, or **Blocked** by its last attempt, and select **Run** under **Next step**. Choose the CLI, model, and effort, then select **Run worker**. bb_mini builds and runs the command. The ticket moves to **In Progress** and the worker appears under **Workers**. It keeps running if you stop the Board.
+1. Open a ticket and select **Run**.
+2. Select the CLI, the model, and the effort. The browser remembers your last selection.
+3. Make sure that **Start from** is correct. bb_mini sets the [usual starting point](worker-monitor.md#starting-point).
+4. If necessary, write a note. The note goes into the handoff of this run only.
+5. Select **Run worker**. The worker continues to run if you stop the Board.
 
-- The list shows the installed CLIs and the models from the last [model sync](model-sync.md). After a sync, reload the page.
-- The first time, you choose the model yourself. The browser then remembers your last choice.
-- **Start from** is already set to the [right starting point](worker-monitor.md#starting-point): the ticket this one builds on, the previous attempt's work, or the main branch. The dialog warns you if you pick one without the code that the ticket needs, and does not start without the merge of a ticket it depends on. It also points out tickets that the description names but the ticket does not declare.
-- When you run a ticket again, the dialog offers to delete the old worktrees and shows their size and the ignored files in them. [What is kept](worker-monitor.md#old-worktrees)
-- The worker gets [full permission](worker-monitor.md#worker-permissions), as with the documented commands. For narrower permissions or your own prompt, use `bb run`.
-- If the worker cannot start, the dialog says why. A ticket that waits for another ticket has no **Run** button.
+- The list shows the installed CLIs and the models of the last [sync](model-sync.md). If a model is not in the list, select **Sync models**.
+- The dialog shows a warning if the starting point does not have code that the ticket needs. You cannot start without the merge of a ticket in `--depends-on`.
+- If you run a ticket again, the dialog can delete the old worktrees. It shows their size and the files that Git ignores. [What bb_mini keeps](worker-monitor.md#old-worktrees)
+- The worker gets [full permission](worker-monitor.md#worker-permissions). To use narrower permissions or your own prompt, use `bb run`.
+
+### Examine and merge
+
+1. Open a ticket in **In Review**. Read the proof, the checks, and the evidence.
+2. To examine the code, select **Open pull request** or **Copy worktree path**.
+3. Select **Merge pull request** to accept the work, or **Request changes** to send it back.
+
+**Merge pull request** changes the target branch on GitHub. The dialog shows the pull request, the branch, and the merge methods that the repository permits. You cannot merge if:
+
+- the pull request is a draft, is closed, or has conflicts
+- the pull request does not have the commit that the worker submitted
+- a CI check failed, continues to run, or is missing
+- the branch rules or a necessary review prevent the merge
+
+bb_mini uses your `gh` account. It does not bypass the branch rules. It does not delete the remote branch.
+
+If the work is based on a ticket that is not merged, the dialog tells you to merge that ticket first. If you do not, the merge also includes the changes of that ticket.
+
+If you merge on GitHub or with Git, the Board finds the merge in five minutes or less. Select **Check for a merge now** if you do not want to wait. [How bb_mini records a merge](tickets.md#merges-that-bb_mini-records)
+
+**Request changes** has two buttons. **Save** records your text. **Save and run again** also opens the Run dialog.
+
+### Record a missing result
+
+Sometimes a worker stops without a result, for example after a restart of the computer. The ticket then stays in **In Progress**.
+
+1. Make sure that the worker does not run.
+2. Open the ticket and select **Record result**.
+3. Select **Blocked** or **Failed**, and write what occurred.
+4. Select **Record result**, or **Save and run again**.
+
+bb_mini refuses the result if the worker process continues to run. You cannot record `PASS` on the Board. Use [`bb result`](tickets.md#record-a-result) for that.
 
 ### Cancel or release a ticket
 
-Open a ticket that has no running worker and select **Cancel ticket** to close it with a reason. A cancelled ticket has **Reopen ticket**. If a ticket waits for one that was cancelled or no longer exists, select **Stop waiting**. [What is kept](tickets.md#cancel-a-ticket)
+Select **Cancel ticket** and write a reason. bb_mini keeps the records. You can also delete the worktrees, but the dialog does not select this for you.
+
+If a ticket waits for a cancelled ticket, open it and select **Stop waiting**. [What bb_mini keeps](tickets.md#cancel-a-ticket)
 
 ### Ticket details
 
-Open a ticket to see:
+- **Next step** tells you what to do now.
+- **Attempts** shows each handoff, with the last one first. It shows the verdict, your feedback, the proof, the checks, the evidence, and the use of the model.
+- **Ticket** shows the description, the acceptance criteria, and the other text of the ticket.
 
-- **Next step**: what to do now, with the `bb` command to copy. Replace the words in capitals, such as `COMMIT`, before you run it.
-- **Attempts**: every handoff, newest first and open. Each shows its verdict, summary, your feedback, the proof of each acceptance criterion, the checks bb_mini recorded with their output, change, evidence, and the run's model, time, context, tokens, and cost. The totals of all attempts appear when there are two or more, and include failed and blocked ones.
-- **Ticket**: the description, acceptance criteria, and other sections of the Markdown record.
+**Worker report staged · not applied** shows a verdict that is not in the handoff yet. If the monitor refused the verdict, the details show the reason.
 
-**Worker report staged · not applied** shows a submitted verdict that has yet to be recorded in the handoff. If the monitor rejected it, the details show the recorded reason and how to recover.
-
-**Evidence** shows submitted links and previews managed local screenshots and supported videos on the live Board. Other managed files open or download through their link. Local evidence is not embedded in exported snapshots. After a verified merge and successful worktree cleanup, submitted managed files are removed and the handoff records that cleanup. Unreported files block cleanup, and external links and project files are never deleted. Review the evidence before merging.
+**Evidence** shows links, pictures, and videos. After a verified merge and cleanup, bb_mini deletes the evidence files that the worker submitted. It does not delete external links or project files. Examine the evidence before you merge.
 
 ## Workers
 
-**Workers** shows the latest handoff of each assigned ticket in three groups: **Needs attention**, **Running**, and **Finished**.
+**Workers** shows the last handoff of each ticket in three groups: **Needs attention**, **Running**, and **Finished**.
 
-When a monitored worker runs `bb ask`, its question appears here as **Waiting for your answer**. Select one of the offered options, which sends it at once, or write an answer and select **Send answer**. The status stays **Answer sent** until the worker receives it. The exchange is also kept in the attempt.
-
-Use **Stop worker** and confirm to stop that worker process. The monitor records the final telemetry, and waits up to ten seconds before forcing an unresponsive worker to stop. The run is marked interrupted, and its logs and any submitted report are kept. An offline monitor, or one started with an older release, has no stop button.
-
-When a monitor is offline, **Recover output** makes a separate snapshot of the available stdout. When the process identity is available, it also starts a replacement trace monitor to follow the output. It does not restart or stop the worker, recover its exit code, or determine its outcome; inspect the process and the staged report before taking manual action.
+- **A question:** select an option to send it immediately, or write an answer and select **Send answer**.
+- **Stop worker:** the monitor records the last telemetry. If the worker does not stop in ten seconds, the monitor forces it to stop.
+- **Recover output:** use this when a monitor is offline. bb_mini reads the available output and continues to follow it. This does not start or stop the worker, and it does not find the result.
 
 ## Worker activity
 
-Open **Worker activity** in an attempt to see what the CLI did. The live Board loads it when opened; close and reopen it to see newer events. It shows the latest 40 trace events and links to the full log.
+Open **Worker activity** in an attempt to see what the CLI did. Close it and open it again to see newer events. It shows the last 40 events and a link to the full log.
 
-- **Worth checking** lists operations and gaps of at least 30 seconds, repeats of a command with the same failure, and changes outside **Allowed Files**. Follow the event links before you act on a signal.
-- **Steps** lists commands and tool calls in order, with failures and time. Paths inside the worktree or `.bb` are shortened. The numbers open the captured events.
-- **How this was measured** has the exact usage, its cost basis, and the file scope saved at launch. Provider-reported durations are used when available; otherwise the time runs between the received start and end events. Parallel tools count once.
-- **Audit** has the context, quota, requests, and tool counts from the [audit](worker-monitor.md#audit-what-a-cli-did).
-- **Code changes** has the Git status and diffs captured at the end of the run.
-- **Raw events** has the original JSON. Search it, filter it by type, or copy a block.
+- **Worth checking** shows long operations, repeated failures, and changes that are not in **Allowed Files**. Read the events before you act on a signal.
+- **Steps** shows the commands and tool calls in order, with their failures and times.
+- **How this was measured** shows the exact usage, the basis of the cost, and the file scope.
+- **Audit** shows the data of the [audit](worker-monitor.md#audit-what-a-cli-did).
+- **Code changes** shows the Git status and the diffs at the end of the run.
+- **Raw events** shows the original JSON. You can search it, filter it, or copy it.
 
-A missing finish event leaves a step's duration unknown. An attempt without a saved scope says so. Capture limits, recovery notices, and redaction still apply.
-
-Code is highlighted by the bundled highlight.js, which also works offline. Unknown languages and blocks over 64 KiB stay plain text.
+If a finish event is missing, the time of that step is unknown. Limits on size and the removal of secrets also apply here.
 
 ## Performance
 
-The Performance view shows totals for the chosen period, one row for each model, and the latest runs. Choose a kind of work to compare models on similar tickets.
+Performance shows the totals of a period, one row for each model, and the last runs. Select a type of work to compare models on similar tickets.
 
-- **Models** shows completed tickets and the median time, context, tokens, and cost of one run. Bars compare models within a column.
-- **Runs** lists every monitored attempt. **Notes** appears only when something needs attention, such as failed tool calls, a context at least 70% full, or incomplete usage. Open a run for its full activity and audit.
+- **Models** shows the completed tickets, and the median time, context, tokens, and cost of one run.
+- **Runs** shows each monitored attempt. **Notes** tells you about failed tool calls, a full context, or incomplete usage.
 
-**Context** is what the main session held at its end. **Tokens** is all input and output across every request, so it counts the same context again each time it is sent. The line below it shows how much of that was read from cache and how much the model wrote. A dash means the CLI did not provide the value. Context and quota come from the [audit](worker-monitor.md#audit-what-a-cli-did). For attempts run before it was automatic, use `bb audit T-1 --collect` while the CLI still has its session log.
+**Context** is the size of the main session at its end. **Tokens** is the total input and output of all requests. The same context counts again in each request. A dash means that the CLI did not give the value.
 
-A ticket is completed when its merge is recorded. Judged tickets are the completed ones plus those that failed or were returned for changes. Tickets that used several configurations or unknown settings appear only under **Runs**.
+A ticket is completed when bb_mini records its merge. The judged tickets are the completed tickets, the failed tickets, and the tickets with requested changes. A ticket with more than one configuration appears only in **Runs**.
 
 ### Recommendations
 
-A model is marked **Recommended** for one kind of work when it has, within the last 180 days:
+A model gets the label **Recommended** for one type of work if all these conditions are true for the last 180 days:
 
-- at least 20 judged and 10 completed tickets
-- at least 80% of judged tickets completed, and a known cost for 80% of them
-- a median cost at least 20% below the next model, with cost ranges that do not overlap
-- a model and effort confirmed by the CLI or by launch flags, and listed in a [catalog](model-sync.md) no older than 30 days
+- It has 20 or more judged tickets and 10 or more completed tickets.
+- 80% or more of the judged tickets are completed, and the cost is known for 80% of them.
+- Its median cost is 20% or more below the next model, and the cost ranges do not overlap.
+- The CLI or the launch flags confirm the model and the effort, and a [catalog](model-sync.md) of the last 30 days contains them.
 
-To see why no model is recommended, or to use the result in a script:
+To see why there is no recommendation, or to use the result in a script:
 
 ```sh
 ./.bb/bb performance --type bug --domain frontend --difficulty easy
 ```
 
-It returns `selected`, `review`, or `insufficient`. Costs are estimates by default; add `--cost-basis reported` for costs reported by the CLI. `--since`, `--until`, `--all-time`, and `--details` select the tickets to include. Treat the result as a description of past runs: tickets differ, and small samples mislead.
+The result is `selected`, `review`, or `insufficient`. Costs are estimates by default. Add `--cost-basis reported` to use the costs that the CLI reports. Use `--since`, `--until`, `--all-time`, and `--details` to select the tickets. The result describes past runs only, and small samples can be incorrect.
 
-To change the limits, add any of these to `.bb/performance-policy.json`. The values shown are the defaults:
+To change the limits, add values to `.bb/performance-policy.json`. These are the default values:
 
 ```json
 {"evaluated": 20, "completed": 10, "quality": 0.8, "cost_coverage": 0.8, "cost_gap": 0.2, "catalog_max_age_days": 30, "recent_days": 180}
 ```
 
-## Refresh, times, and theme
+## Updates, times, and theme
 
-The Board refreshes every 60 seconds, and **Workers** every five seconds while it is open. The refresh button updates it at once. Open details and a half-written answer are kept.
+The Board updates every 60 seconds, and when a worker changes its state. The refresh button updates it immediately. The Board keeps open details and answers that you did not send.
 
-Times, including those in worker activity, use your browser's time zone. With scripts off they stay in UTC. Direct edits to a ticket file count as an update only after `bb touch T-1`.
+Times use the time zone of your browser. Without scripts, they are in UTC. If you change a ticket file, run `bb touch T-1` to record the time.
 
-If a ticket cannot be read, the Board lists its ID above the columns. Fix its Markdown to bring it back.
+If the Board cannot read a ticket, it shows the ID above the columns. Correct the Markdown of that ticket.
 
-The Board opens in dark theme. The sun button at the top right switches to light, and the moon button back to dark. The browser remembers the choice for all your Boards.
+The Board opens in the dark theme. The sun button selects the light theme, and the moon button selects the dark theme.
 
 ## Export a snapshot
 
@@ -132,4 +183,4 @@ The Board opens in dark theme. The sun button at the top right switches to light
 ./.bb/bb board --output board.html
 ```
 
-The snapshot is one HTML file that works offline. It contains the captured traces, so it can be large and hold sensitive data. Add `--no-activity` to leave them out. Evidence files are not included.
+The snapshot is one HTML file that you can read offline. It shows commands instead of buttons. It contains the recorded traces, so it can be large and contain sensitive data. To omit them, add `--no-activity`. It does not contain the evidence files.

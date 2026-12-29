@@ -18,7 +18,7 @@ import unittest
 from playwright.sync_api import expect, sync_playwright
 
 from bb_mini import __version__
-from tests.support import stub_provider_clis
+from tests.support import fake_github, stub_provider_clis
 
 setUpModule = stub_provider_clis
 
@@ -31,6 +31,18 @@ open(sys.argv[1], 'w').write(answer)
 subprocess.run([os.environ['BB_CLI_PATH'], 'report', 'BLOCKED', '--summary', 'Asked', '--blocker', answer], check=True)
 """
 
+PASS_WITH_COMMIT = """
+import os, subprocess, sys
+subprocess.run(['git', '-c', 'user.name=F', '-c', 'user.email=f@example.invalid', 'commit', '--allow-empty', '-qm', 'Empty'], check=True)
+open('one', 'w').write('one')
+subprocess.run(['git', 'add', 'one'], check=True)
+subprocess.run(['git', '-c', 'user.name=F', '-c', 'user.email=f@example.invalid', 'commit', '-qm', 'Work'], check=True)
+cli = os.environ['BB_CLI_PATH']
+subprocess.run([cli, 'check', 'Tests', '--', 'true'], check=True)
+subprocess.run([cli, 'report', 'PASS', '--summary', 'Done', '--criterion', '1', 'Tests cover it', '--reference', sys.argv[1],
+                '--evidence', 'https://example.invalid/e'], check=True)
+"""
+
 
 class BrowserTests(unittest.TestCase):
     @classmethod
@@ -41,7 +53,8 @@ class BrowserTests(unittest.TestCase):
         cls.addClassCleanup(cls.browser.close)
 
     def setUp(self):
-        directory = tempfile.TemporaryDirectory()
+        # The monitor of a worker that has just ended can write its last record during the cleanup.
+        directory = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(directory.cleanup)
         self.home = Path(directory.name)
         self.context = self.browser.new_context(viewport={"width": 1360, "height": 900})
@@ -303,7 +316,7 @@ class BrowserTests(unittest.TestCase):
         dialog.get_by_role("button", name="Close ticket").click()
         expect(page.locator("#drawer-meta")).to_contain_text("Done")
         drawer.get_by_role("button", name="Delete worktree").click()
-        expect(dialog).to_contain_text("Also deletes files ignored by Git: build.")
+        expect(dialog).to_contain_text("Also deletes files that Git ignores: build.")
         tree = self.cli.parent / ".worktrees/T-2/H-1"
         self.assertTrue(tree.exists())
         dialog.get_by_role("button", name="Delete worktree").click()
@@ -315,6 +328,91 @@ class BrowserTests(unittest.TestCase):
             sleep(.1)
         self.assertIn('"cleanup": "complete"', record.read_text())
         self.assertFalse(tree.exists())
+
+    def test_answer_and_stop_a_worker_inside_its_ticket(self):
+        answer = self.home / "answer.txt"
+        worker = self.work(self.cli, "T-1", ASK, str(answer))
+        page = self.page
+        page.goto(self.serve(self.cli))
+        drawer = page.locator("#ticket-drawer")
+        page.locator("[data-lane=in-progress]").get_by_role("link", name="reports").click(timeout=20_000)
+        expect(drawer).to_contain_text("Keep the old field?", timeout=20_000)  # The ticket follows its worker without a reload.
+        drawer.get_by_label("Answer", exact=True).fill("Let me think")
+        page.locator("#drawer-title").click()
+        page.get_by_role("button", name="Refresh").dispatch_event("click")
+        self.work(self.cli, "T-2", "import time; print('working', flush=True); time.sleep(120)")
+        expect(page.locator("[data-lane=in-progress] .ticket-id")).to_have_count(2, timeout=20_000)
+        expect(drawer.get_by_label("Answer", exact=True)).to_have_value("Let me think")
+        drawer.get_by_role("button", name="Send answer").click()
+        self.assertEqual(worker.wait(timeout=20), 0)
+        self.assertEqual(answer.read_text(), "Let me think")
+        expect(page.locator("#drawer-meta")).to_contain_text("Blocked", timeout=20_000)
+        page.keyboard.press("Escape")
+
+        page.get_by_role("link", name="Fix the login").click()
+        drawer.get_by_role("button", name="Stop worker").click()
+        page.locator("[data-confirm-accept]").click()
+        drawer.get_by_role("button", name="Record result").click(timeout=20_000)
+        dialog = page.locator("#ticket-dialog")
+        dialog.get_by_label("Result").select_option("FAIL")
+        dialog.get_by_label("What occurred?").fill("I stopped the worker")
+        dialog.get_by_role("button", name="Record result").click()
+        expect(page.locator("#drawer-meta")).to_contain_text("Needs Work")
+
+    def test_request_changes_then_run_again_with_a_note(self):
+        (self.cli.parent / "provider_models.json").write_text(json.dumps({"providers": {
+            "codex": {"models": [{"id": "gpt-x", "effort_levels": ["low"]}]}}}), encoding="utf-8")
+        self.run_command(self.cli, "run", "T-2", "worker", "--", sys.executable, "-c", PASS_WITH_COMMIT, "commit")
+        page = self.page
+        page.goto(self.serve(self.cli))
+        drawer, dialog, run = page.locator("#ticket-drawer"), page.locator("#ticket-dialog"), page.locator("#run-dialog")
+        page.get_by_role("link", name="Fix the login").click()
+        expect(drawer.get_by_role("button", name="Merge pull request")).to_have_count(0)
+        drawer.get_by_role("button", name="Check for a merge now").click()
+        expect(dialog).to_contain_text("did not find this work in main", timeout=20_000)
+        self.problems.clear()  # The browser logs the refusal, which is the expected answer.
+        dialog.get_by_role("button", name="Close").click()
+        drawer.get_by_role("button", name="Request changes").click()
+        dialog.get_by_label("What must change?").fill("Handle <empty> names")
+        dialog.get_by_role("button", name="Save and run again").click()
+        expect(run).to_contain_text("Run T-2")
+        expect(run.get_by_label("Start from")).to_have_value("previous")
+        expect(page.locator("#drawer-meta")).to_contain_text("Needs Work")
+        run.get_by_label("CLI").select_option("Codex")
+        run.get_by_label("Model").select_option("gpt-x")
+        run.get_by_label("Effort").select_option("low")
+        run.get_by_label("Note for the worker").fill("Start with the form")
+        run.get_by_role("button", name="Run worker").click()
+        expect(run).to_be_hidden(timeout=25_000)
+        self.assertIn("Start with the form", (self.cli.parent / "handoffs/T-2/H-2.md").read_text())
+
+    def test_merge_the_pull_request_of_a_ticket(self):
+        url = "https://github.com/example/project/pull/12"
+        self.run_command(self.cli, "run", "T-2", "worker", "--", sys.executable, "-c", PASS_WITH_COMMIT, url)
+        home = self.home.resolve() / "github"
+        state = fake_github(home, self.cli.parent.parent, "feature/fix-the-login-T-2-H-1", url)
+        path = os.environ["PATH"]
+        os.environ["PATH"] = f"{home}{os.pathsep}{path}"
+        self.addCleanup(os.environ.__setitem__, "PATH", path)
+        page = self.page
+        page.goto(self.serve(self.cli))
+        drawer, dialog = page.locator("#ticket-drawer"), page.locator("#ticket-dialog")
+        page.get_by_role("link", name="Fix the login").click()
+        expect(drawer.get_by_role("link", name="Open pull request")).to_have_attribute("href", url)
+        good = state.read_text()
+        state.write_text(good.replace('"MERGEABLE"', '"CONFLICTING"'))
+        drawer.get_by_role("button", name="Merge pull request").click()
+        accept = dialog.get_by_role("button", name="Merge pull request")
+        expect(dialog).to_contain_text("The pull request has merge conflicts.", timeout=20_000)
+        expect(accept).to_be_disabled()
+        dialog.get_by_role("button", name="Cancel").click()
+        state.write_text(good)
+        drawer.get_by_role("button", name="Merge pull request").click()
+        expect(dialog).to_contain_text("“Add <b>one</b>” (#12) goes into main", timeout=20_000)
+        expect(dialog.get_by_label("Merge method")).to_have_value("squash")
+        accept.click()
+        expect(dialog).to_be_hidden(timeout=30_000)
+        expect(page.locator("#drawer-meta")).to_contain_text("Done", timeout=20_000)
 
     def test_switch_boards_and_share_the_theme(self):
         other = self.project("other-app")

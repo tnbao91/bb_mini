@@ -23,9 +23,10 @@ from bb_mini.board.registry import ask_board, board_id, registry_dir
 from bb_mini.board.server import BoardServer, open_board_server, render_board
 from bb_mini.start import main_branch, main_sides, refresh, start_options
 from bb_mini.store import WorkflowError, monitor_lock
-from bb_mini.workers.launch import worker_choices, worker_command
+from bb_mini.workers.launch import change_ticket, worker_choices, worker_command
+from bb_mini.workers.monitor import process_start_marker
 from bb_mini.worktree import branch_name, project_git
-from tests.support import stub_provider_clis
+from tests.support import fake_github, stub_provider_clis
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -480,11 +481,11 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
     def ticket_data(self, identifier):
         return json.loads((self.workflow / f"tickets/{identifier}.md").read_text().splitlines()[1])
 
-    def work(self, identifier, file, *options, verdict="PASS", ignored=None):
+    def work(self, identifier, file, *options, verdict="PASS", ignored=None, reference="commit"):
         """Run a worker that commits one file, or nothing, and submits a verdict."""
         script = (
             "import os, subprocess, sys\nfrom pathlib import Path\n"
-            "file, verdict, ignored = sys.argv[1:]\n"
+            "file, verdict, ignored, reference = sys.argv[1:]\n"
             "if ignored: Path(ignored).write_text('local')\n"
             "if file:\n"
             "    Path(file).write_text(file)\n"
@@ -493,11 +494,11 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
             "cli = os.environ['BB_CLI_PATH']\n"
             "if verdict == 'PASS':\n"
             "    subprocess.run([cli, 'check', 'Tests', '--', 'true'], check=True)\n"
-            "    more = ['--criterion', '1', 'Tests cover it', '--reference', 'commit', '--evidence', 'https://example.invalid/e']\n"
+            "    more = ['--criterion', '1', 'Tests cover it', '--reference', reference, '--evidence', 'https://example.invalid/e']\n"
             "else:\n"
             "    more = ['--blocker', 'Stuck']\n"
             "subprocess.run([cli, 'report', verdict, '--summary', 'Done', *more], check=True)\n")
-        self.run_cli(self.cli, "run", *options, identifier, "worker", "--", sys.executable, "-c", script, file or "", verdict, ignored or "")
+        self.run_cli(self.cli, "run", *options, identifier, "worker", "--", sys.executable, "-c", script, file or "", verdict, ignored or "", reference)
 
     def commit_of(self, ref):
         return self.run_cli("git", "-C", self.project, "rev-parse", ref).stdout.strip()
@@ -508,7 +509,7 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
         refused = self.run_cli(self.cli, "run", "T-2", "worker", "--", "true", status=1)
         self.assertIn("Waiting for T-1 to pass", refused.stderr)
         self.run_cli(self.cli, "board")
-        self.assertIn("to pass. This ticket builds on its work.", (self.workflow / "board.html").read_text())
+        self.assertIn("to pass. This ticket uses its work.", (self.workflow / "board.html").read_text())
         self.assertIn("which waits for T-1", self.run_cli(self.cli, "touch", "T-1", "--starts-from", "T-2", status=1).stderr)
 
         self.work("T-1", "one")
@@ -696,7 +697,7 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
         board = self.board()
         self.assertIn("Cancelled</span> Not &lt;needed&gt;", board)
         self.assertIn("0 of 2 done", board)
-        self.assertEqual(board.count("was cancelled. If this ticket does not need that work"), 2)
+        self.assertEqual(board.count("was cancelled. If this ticket does not need that work, remove the dependency"), 2)
         for command in (("run", "T-1", "worker", "--", "true"), ("done", "T-1", "--no-merge"), ("cancel", "T-1", "--reason", "Again")):
             self.assertIn("cancelled", self.run_cli(self.cli, *command, status=1).stderr)
         self.run_cli(self.cli, "run", "T-2", "worker", "--", "true", status=1)  # Never released on its own.
@@ -749,6 +750,142 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
             finally:
                 board.terminate()
                 board.wait(timeout=10)
+
+    def serve_board(self):
+        """Start the Board. Returns its address, its page, and a function that sends one change and returns the status and the answer."""
+        board = subprocess.Popen([self.cli, "serve", "--port", "0"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+
+        def stop():
+            board.terminate()
+            board.wait(timeout=10)
+            board.stdout.close()
+        self.addCleanup(stop)
+        url = board.stdout.readline().strip().split()[-1]
+
+        def read(path="/"):
+            with urlopen(url + path, timeout=20) as response:
+                return response.read().decode()
+        token = re.search(r"name='token' value='([^']+)'", read())[1]
+
+        def change(path, **fields):
+            try:
+                with urlopen(Request(url + path, data=urlencode({"token": token, **fields}).encode()), timeout=40) as response:
+                    return response.status, response.read().decode()
+            except HTTPError as error:
+                with error:
+                    return error.code, error.read().decode()
+        return read, change
+
+    def test_board_records_reviews_and_missing_results(self):
+        self.new_ticket("T-1")
+        self.work("T-1", "one")
+        self.new_ticket("T-2")
+        self.run_cli(self.cli, "run", "T-2", "worker", "--", "sh", "-c", "echo tried")
+        self.new_ticket("T-3")
+        self.run_cli(self.cli, "assign", "T-3", "worker")
+        read, change = self.serve_board()
+        html = read()
+        self.assertIn("data-ticket-action='request-changes' data-ticket-id='T-1' data-needed='1'", html)
+        self.assertIn("data-ticket-action='result' data-ticket-id='T-2' data-needed='1'", html)
+        self.assertNotIn("data-ticket-action='merge'", html)  # Without a pull request, there is nothing to merge on GitHub.
+        self.assertIn("Copy worktree path", html)
+
+        for fields, status in (({"needed": "2", "reason": "Old"}, 409), ({"needed": "1", "reason": " "}, 409),
+                               ({"needed": "1", "reason": "x" * 4001}, 409), ({"needed": "one", "reason": "x"}, 400)):
+            with self.subTest(fields=str(fields)[:40]):
+                self.assertEqual(change("/tickets/request-changes", ticket="T-1", **fields)[0], status)
+        notes = "--notes are text\n\nThử với tệp rỗng"
+        self.assertEqual(change("/tickets/request-changes", ticket="T-1", needed="1", reason=notes.replace("\n", "\r\n"))[0], 202)
+        self.assertEqual(self.attempt("T-1", 1)["review"]["notes"], notes)
+
+        self.assertEqual(change("/tickets/result", ticket="T-2", needed="1", reason="Wrong", result="PASS")[0], 400)
+        self.assertEqual(change("/tickets/result", ticket="T-2", needed="1", reason="The worker stopped", result="FAIL")[0], 202)
+        self.assertEqual(self.attempt("T-2", 1)["result"], "FAIL")
+        # A failure needs evidence, and an attempt that never ran has no output to show.
+        status, answer = change("/tickets/result", ticket="T-3", needed="1", reason="Not started", result="FAIL")
+        self.assertEqual(status, 409)
+        self.assertIn("requires evidence", answer)
+        self.assertEqual(change("/tickets/result", ticket="T-3", needed="1", reason="Not started", result="BLOCKED")[0], 202)
+        self.assertEqual(self.attempt("T-3", 1)["blocker"], "Not started")
+
+    def test_result_is_refused_while_the_worker_runs(self):
+        self.new_ticket("T-1")
+        self.run_cli(self.cli, "assign", "T-1", "worker")
+        root = self.workflow.resolve()
+        with subprocess.Popen(["sleep", "60"]) as worker:
+            try:
+                (root / "handoffs/T-1/H-1.runtime.json").write_text(json.dumps({
+                    "phase": "running", "monitor_id": "a" * 32, "started_at": time.time() - 90, "last_heartbeat_at": time.time() - 60,
+                    "worker_pid": worker.pid, "worker_start_marker": process_start_marker(worker.pid)}))
+                with self.assertRaisesRegex(WorkflowError, "continues to run"):
+                    change_ticket(root, "T-1", "result", reason="Lost", needed="1", choice="BLOCKED")
+            finally:
+                worker.kill()
+        change_ticket(root, "T-1", "result", reason="Lost", needed="1", choice="BLOCKED")
+        self.assertEqual(self.attempt("T-1", 1)["result"], "BLOCKED")
+
+    def test_board_merges_the_reviewed_pull_request(self):
+        pr = "https://github.com/example/project/pull/12"
+        self.run_cli("git", "-C", self.project, "branch", "-M", "main")
+        self.new_ticket("T-1")
+        self.work("T-1", "one", reference=pr)
+        self.new_waiting("T-2", "--starts-from", "T-1")
+        home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "github"
+        state = fake_github(home, self.project, "feature/ticket-t-1-T-1-H-1", pr)
+        good = json.loads(state.read_text())
+        with patch.dict(os.environ, {"PATH": f"{home}{os.pathsep}{os.environ['PATH']}"}):
+            read, change = self.serve_board()
+        self.assertIn(f"href='{pr}' target='_blank'", read())
+        options = json.loads(read("/merge-options?ticket=T-1"))
+        self.assertEqual((options["default"], options["branch"], options["problems"], options["warning"]), ("squash", "main", [], None))
+        self.assertEqual([item["value"] for item in options["methods"]], ["merge", "squash"])
+        for update, ci, reason in (({"mergeable": "CONFLICTING"}, "success", "merge conflicts"), ({}, "failure", "has not passed"),
+                                   ({"isDraft": True}, "success", "draft"), ({"mergeStateStatus": "BLOCKED"}, "success", "branch rules"),
+                                   ({"headRefOid": "0" * 40}, "success", "does not have the commit"),
+                                   ({"baseRefName": "dev"}, "success", "goes into dev, not into main")):
+            with self.subTest(reason=reason):
+                state.write_text(json.dumps({**good, "ci": ci, "pull": {**good["pull"], **update}}))
+                status, answer = change("/tickets/merge", ticket="T-1", needed="1", method="squash")
+                self.assertEqual(status, 409)
+                self.assertIn(reason, answer)
+        state.write_text(json.dumps(good))
+        self.assertEqual(change("/tickets/merge", ticket="T-1", needed="1", method="--admin")[0], 400)
+        self.assertEqual(change("/tickets/merge", ticket="T-1", needed="1", method="rebase")[0], 409)
+        self.assertEqual(change("/tickets/merge", ticket="T-1", needed="2", method="squash")[0], 409)
+        status, answer = change("/tickets/check", ticket="T-1")
+        self.assertEqual(status, 409)
+        self.assertIn("did not find this work in main", answer)
+        self.assertEqual(json.loads(state.read_text())["pull"]["state"], "OPEN")
+
+        self.assertEqual(change("/tickets/merge", ticket="T-1", needed="1", method="squash"), (202, "Changed T-1."))
+        merge = self.ticket_data("T-1")["merge"]
+        self.assertEqual((merge["github"]["pr"], merge["cleanup"]), (pr, "complete"))
+        self.assertEqual(change("/tickets/merge", ticket="T-1", needed="1", method="squash")[0], 409)
+
+    def test_board_syncs_models_and_gives_the_worker_a_note(self):
+        self.new_ticket("T-1")
+        with tempfile.TemporaryDirectory() as directory:
+            tools = Path(directory)
+            (self.workflow / "provider_models.json").write_text('{"providers": {}}', encoding="utf-8")
+            (tools / "agy").write_text("#!/bin/sh\n[ \"$1\" = models ] && echo 'gemini-9-pro-high  Gemini 9 Pro (High)'; exit 0\n", encoding="utf-8")
+            (tools / "agy").chmod(0o755)
+            with patch.dict(os.environ, {"PATH": f"{directory}{os.pathsep}{os.environ['PATH']}", "CODEX_HOME": directory}):
+                _, change = self.serve_board()
+            self.assertEqual(change("/models/sync", token="wrong")[0], 403)
+            status, answer = change("/models/sync")
+            self.assertEqual(status, 200)
+            synced = json.loads(answer)
+            self.assertIn("codex", synced["problem"])  # The other stubs fail, and the rest is still usable.
+            self.assertEqual([item["provider"] for item in synced["choices"]], ["antigravity"])
+            choice = synced["choices"][0]["models"][0]
+            fields = {"ticket": "T-1", "provider": "antigravity", "model": choice["id"], "effort": (choice["efforts"] or [""])[0], "start": "main"}
+            self.assertEqual(change("/workers/run", **fields, note="x" * 4001)[0], 409)
+            self.assertEqual(change("/workers/run", **fields, note="--clean-previous\nThe key is ready.")[0], 202)
+            handoff = (self.workflow / "handoffs/T-1/H-1.md").read_text()
+            self.assertIn("## Assignment Notes\n\n--clean-previous\nThe key is ready.", handoff)
+            self.assertNotIn("clean_previous", self.attempt("T-1", 1))
+            with monitor_lock(self.workflow, "T-1", blocking=True):
+                pass
 
     def test_cancel_needs_a_finished_worker(self):
         self.new_ticket("T-1")
@@ -1113,7 +1250,7 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
                         html = response.read().decode()
                     self.assertIn("Needs attention", html)
                     self.assertIn("Not monitored", html)
-                    self.assertEqual(html.count(">Stop worker</button>"), 2)
+                    self.assertEqual(html.count(">Stop worker</button>"), 4)  # Two workers, each in its ticket and under Workers.
                     token = re.search(r"name='token' value='([^']+)'", html)[1]
                     monitor_id = json.loads(first.with_suffix(".runtime.json").read_text())["monitor_id"]
                     fields = {"token": token, "ticket": "T-1", "attempt": 1, "monitor": monitor_id}

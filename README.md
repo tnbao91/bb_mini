@@ -1,17 +1,17 @@
 # bb_mini
 
-Coordinate coding agents from your terminal. Write tickets in Markdown, run Codex, Claude Code, or Antigravity on them, and review the evidence on a local Board before you merge.
+Coordinate coding agents from your computer. Write tickets in Markdown and run Codex, Claude Code, or Antigravity on them. Then examine the evidence on a local Board before you merge.
 
 ![The Board with tickets grouped by status](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/board.png)
 
-- **Isolated:** every attempt runs in its own Git worktree and branch.
-- **Reviewable:** a passing result needs a check, evidence, and a commit or pull request.
-- **Measured:** time, context, tokens, cost, and every tool call are recorded from the CLI's own output.
-- **Local:** plain files in `.bb/`, Python standard library only, no account or server.
+- **Isolated:** each attempt runs in its own Git worktree and branch.
+- **Verified:** a worker can pass a ticket only with a check, evidence, and a commit or pull request.
+- **Measured:** bb_mini records the time, context, tokens, cost, and tool calls that the CLI reports.
+- **Local:** bb_mini keeps plain files in `.bb/`. It uses only the Python standard library. It has no account and no remote server.
 
 ## Install
 
-Run from the root of a Git project. Requires macOS or Linux, Python 3.12 or later, and `curl`.
+You need macOS or Linux, Python 3.12 or later, and `curl`. Run this command in the root of a Git project:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/tnbao91/bb_mini/main/install.sh | sh
@@ -19,81 +19,130 @@ curl -fsSL https://raw.githubusercontent.com/tnbao91/bb_mini/main/install.sh | s
 
 ## Use
 
-**From an AI session:** open Codex, Claude Code, or Antigravity in the project and ask it to create a ticket and run a worker. The installer adds the instructions it needs.
+**From an AI session:** open Codex, Claude Code, or Antigravity in the project. Tell it to create a ticket and run a worker. The installer adds the necessary instructions.
+
+**From the Board:** the AI session or the terminal creates a ticket. The Board does the other steps, from **Run** to **Merge pull request**.
 
 **From the terminal:**
 
 ```sh
 # 1. Create a ticket
 ./.bb/bb new T-1 --title "Validate save files" \
-  --description "Check a save before loading it." \
-  --acceptance "An invalid save leaves the active game intact."
+  --description "Check a save before the game loads it." \
+  --acceptance "An invalid save does not change the active game."
 
-# 2. Open the Board in another terminal, at the address it prints
-#    Stop it with Ctrl+C, or with ./.bb/bb serve --stop from any terminal
+# 2. Open the Board in a second terminal, at the address that it prints
+#    To stop it, press Ctrl+C or run ./.bb/bb serve --stop
 ./.bb/bb serve
 
 # 3. Run a worker, or open the ticket on the Board and select Run
 ./.bb/bb run T-1 codex -- codex exec --json --dangerously-bypass-approvals-and-sandbox \
   'Read the guide, ticket, and handoff at BB_GUIDE_PATH, BB_TICKET_PATH, and BB_HANDOFF_PATH. Work in BB_WORKTREE_PATH, run every check with BB_CLI_PATH check, commit, and submit the verdict with BB_CLI_PATH report.'
 
-# 4. Review the evidence, merge with Git, then record the merge
+# 4. Examine the evidence and merge the change
+#    The Board records the merge, or you can record it now
 ./.bb/bb done T-1 --merge-ref MERGE_COMMIT_SHA
 ```
 
-The example commands for all three CLIs give the worker full permission, which is not limited to your project. Read about [worker permissions](docs/worker-monitor.md#worker-permissions) first, or choose a narrower mode.
+These commands give the worker full permission, which is not limited to your project. Read about [worker permissions](docs/worker-monitor.md#worker-permissions) first, or use a narrower mode.
 
-**Several projects:** install bb_mini in each one. Their tickets, workers, and Boards are separate, and each Board takes the next free port. Select the project name on a Board to switch to another one.
+**Many projects:** install bb_mini in each project. Each project has its own tickets, workers, and Board. To go to a different Board, select the project name.
+
+## The flow of a ticket
+
+```mermaid
+flowchart TD
+    New(["Create a ticket"]) --> Ready
+    New -- "It waits for another ticket" --> Waits["Blocked<br>Waits for a ticket"]
+    Waits -- "That ticket passes or is done" --> Ready
+
+    Ready == "Run" ==> Progress["In Progress"]
+    Progress == "PASS" ==> Review["In Review"]
+    Review == "Merge pull request<br>or Close ticket" ==> Done(["Done"])
+
+    Progress -- "FAIL" --> Work["Needs Work"]
+    Review -- "Request changes" --> Work
+    Progress -- "BLOCKED" ---> Blocker["Blocked<br>Has a blocker"]
+    Work -- "Run again" --> Progress
+    Blocker -- "Run again" --> Progress
+
+    classDef user stroke-width:3px
+    class Ready,Review user
+```
+
+The thick line is the usual path. You make the decisions: when to run, what to merge, and what to cancel. bb_mini records merges and releases the tickets that wait for them.
+
+| State | Meaning | What you can do on the Board |
+| --- | --- | --- |
+| **Ready** | A worker can start | **Run** |
+| **In Progress** | A worker has the ticket | Answer its question, **Stop worker**, or **Record result** if it stopped without a result |
+| **In Review** | The worker passed the ticket | **Merge pull request**, **Request changes**, **Open pull request**, or **Close ticket** if there are no commits |
+| **Needs Work** | The worker failed, or you requested changes | **Run** again |
+| **Blocked** | A worker found a blocker, or the ticket waits for another ticket | **Run** again, or **Stop waiting** if that ticket was cancelled |
+| **Done** | The work is merged, closed, or cancelled | **Reopen ticket** if it was cancelled, or **Delete worktree** |
+
+- Each run is a new handoff: `H-1`, `H-2`, and so on. A new run continues from the commits of the last one.
+- You can select **Cancel ticket** in **Ready**, **In Review**, **Needs Work**, and **Blocked**.
+
+[More about tickets](docs/tickets.md)
 
 ## The Board
 
-**Open a ticket** to see the next step and the proof of the work. A worker cannot report `PASS` until its checks passed on the final code and every acceptance criterion names its proof. Pictures and videos open right in the ticket. [How this works](docs/worker-monitor.md#checks-and-proof)
+**Open a ticket** to see the next step and the proof of the work. A worker cannot report `PASS` until its checks pass on the final code. It must also give proof for each acceptance criterion. You can see pictures and videos in the ticket. [How this works](docs/worker-monitor.md#checks-and-proof)
 
-![A ticket in review with the proof of each acceptance criterion, the recorded checks, a picture, and a video](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/ticket.png)
+![A ticket in review with buttons to merge or request changes, the proof of each criterion, the checks, a picture, and a video](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/ticket.png)
 
-**Run** starts a worker. Open a ticket that can start, select **Run**, and choose the CLI, model, and effort; your browser remembers them. bb_mini picks the right branch to start from. [How this works](docs/board.md#run-a-ticket)
+**Run** starts a worker. Select the CLI, model, and effort, and add a note if necessary. bb_mini finds the correct branch to start from. [How this works](docs/board.md#run-a-ticket)
 
-![The Run dialog with a CLI, model, and effort selected](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/run.png)
+![The Run dialog with a CLI, model, effort, and starting point](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/run.png)
 
-**Worker activity** shows what the worker did: every command and file change in order, how long each took, and what failed. Open a number for the recorded event, or **Code changes** for the diff.
+**Merge pull request** merges the work on GitHub after your confirmation. bb_mini makes sure that CI passed and that the pull request has the commit that you examined. [How this works](docs/board.md#examine-and-merge)
+
+![The Merge dialog with the pull request, its target branch, and the merge method](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/merge.png)
+
+**Request changes** sends your text to the next worker. You can start that worker immediately.
+
+![The Request changes dialog with a text field and the button Save and run again](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/request-changes.png)
+
+**Worker activity** shows each command and file change in order, with its time and its failures. Open a number to see the recorded event. Open **Code changes** to see the diff.
 
 ![The steps of a worker, with their times and links to the recorded events](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/activity.png)
 
-**Workers** shows who needs you. Answer a question or stop a worker from here.
+**Workers** shows the workers that need you. Answer a question or stop a worker here, or in its ticket.
 
-![The Workers tab with a question waiting for an answer](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/workers.png)
+![The Workers tab with a question that waits for an answer](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/workers.png)
 
 **Performance** compares the time, context, tokens, and cost of each model on your own tickets.
 
 ![The Performance tab with totals, models, and runs](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/performance.png)
 
-**Switch projects** from the project name. The list shows every open Board and where a worker needs you.
+**The project name** opens a list of your open Boards. The list shows where a worker needs you.
 
 ![The list of open Boards with their versions and waiting workers](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/switch-board.png)
 
-**Dark or light:** the Board opens in dark theme. Select the sun button at the top right for light; your browser remembers the choice.
+**Themes:** the Board opens in the dark theme. Select the sun button for the light theme. Your browser remembers your selection.
 
 | Dark (default) | Light |
 | --- | --- |
 | ![The Tickets tab in dark theme](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/board.png) | ![The Tickets tab in light theme](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/board-light.png) |
 
-**Small screens:** the Board also fits a phone-sized window.
+**Small screens:** the Board also fits a window of the size of a phone.
 
-| Tickets | Evidence | Workers | Performance |
+| Tickets | Ticket | Workers | Performance |
 | --- | --- | --- | --- |
-| ![The ticket list on a small screen](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/phone-tickets.png) | ![Checks, a picture, and a video in a ticket on a small screen](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/phone-ticket.png) | ![A worker question with choices on a small screen](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/phone-workers.png) | ![Model results on a small screen](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/phone-performance.png) |
+| ![The ticket list on a small screen](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/phone-tickets.png) | ![A ticket in review on a small screen](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/phone-ticket.png) | ![A worker question with choices on a small screen](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/phone-workers.png) | ![Model results on a small screen](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/phone-performance.png) |
 
 The screenshots show sample data.
 
 ## Documentation
 
-| Guide | Covers |
+| Guide | Contents |
 | --- | --- |
 | [Installation](docs/installation.md) | Install, update, files, development |
-| [Tickets](docs/tickets.md) | Create, assign, record results, review, merge |
-| [Workers](docs/worker-monitor.md) | Launch commands, permissions, telemetry, cost, audit, logs |
-| [Board](docs/board.md) | Tickets, Workers, and Performance tabs, snapshots |
-| [Models and prices](docs/model-sync.md) | Sync models, effort levels, and API prices |
-| [AI session guide](AI.md) | Instructions that AI sessions and workers follow |
+| [Tickets](docs/tickets.md) | Create, assign, record results, examine, merge, cancel |
+| [Workers](docs/worker-monitor.md) | Commands, permissions, telemetry, cost, audit, logs |
+| [Board](docs/board.md) | All buttons and tabs, snapshots |
+| [Models and prices](docs/model-sync.md) | Models, effort levels, and API prices |
+| [AI session guide](AI.md) | Instructions for AI sessions and workers |
 
-Report bugs and ideas in [GitHub Issues](https://github.com/tnbao91/bb_mini/issues). bb_mini is available under the [MIT License](LICENSE).
+Report problems and ideas in [GitHub Issues](https://github.com/tnbao91/bb_mini/issues). bb_mini has the [MIT License](LICENSE).

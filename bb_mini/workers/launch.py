@@ -1,19 +1,25 @@
 """Build the worker commands that the Board can launch, and run its ticket actions through bb."""
 
 from contextlib import suppress
+import json
 import re
 import shutil
 import subprocess
 from threading import Thread
 from time import monotonic, sleep
 
-from bb_mini.start import clean_earlier_worktrees
+from bb_mini.blockers import record_merges
+from bb_mini.github import merge_pull_request
+from bb_mini.start import clean_earlier_worktrees, refresh
 from bb_mini.store import (
-    ROOT, WorkflowError, attempt_path, load_project_records, load_ticket, monitor_lock, pending_dependencies, pending_start, ticket_state,
+    ROOT, WorkflowError, attempt_path, load_attempts, load_project_records, load_ticket, monitor_lock, passed_attempt, pending_dependencies,
+    pending_start, ticket_state,
 )
-from bb_mini.workers.monitor import read_runtime, worktree_setup_failed
+from bb_mini.worktree import project_git
+from bb_mini.workers.monitor import process_start_marker, read_runtime, worktree_setup_failed
 
 START_SECONDS = 20
+SYNC_SECONDS = 180
 CLIS = {"claude-code": ("claude", "Claude Code"), "codex": ("codex", "Codex"), "antigravity": ("agy", "Antigravity")}
 PROMPT = ("Read the guide, ticket, and handoff at BB_GUIDE_PATH, BB_TICKET_PATH, and BB_HANDOFF_PATH. Work in BB_WORKTREE_PATH, "
           "run every check with BB_CLI_PATH check, commit, and submit the verdict with BB_CLI_PATH report.")
@@ -55,8 +61,49 @@ def worker_command(catalog, provider, model, effort):
     return ["agy", "-p", PROMPT, "--output-format", "stream-json", "--dangerously-skip-permissions", "--model", slug]
 
 
-def change_ticket(root, identifier, action, *, reason="", needed="", clean=False):
-    """Change a ticket through bb and its checks. For close, needed is the attempt that the user reviewed."""
+def sync_models(root):
+    """Sync the catalogs of the installed CLIs. Returns the new choices and the problem, if there was one."""
+    installed = [provider for provider, (executable, _) in CLIS.items() if shutil.which(executable)]
+    if not installed:
+        raise WorkflowError("No CLI is installed. Install Codex, Claude Code, or Antigravity.")
+    try:
+        synced = subprocess.run([ROOT / "bb", "--root", root, "models", *(part for name in installed for part in ("--provider", name))],
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=SYNC_SECONDS, check=False)
+    except subprocess.TimeoutExpired as error:
+        raise WorkflowError("The sync did not finish in 3 minutes. Run bb models in a terminal.") from error
+    try:
+        catalog = json.loads((root / "provider_models.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        catalog = {}
+    return {"choices": worker_choices(catalog if isinstance(catalog, dict) else {}),
+            "problem": (synced.stderr.strip()[-600:] or "The sync failed.") if synced.returncode else None}
+
+
+def check_merge(root, identifier):
+    """Look for a merge of this ticket now, and record it."""
+    attempt = passed_attempt(load_attempts(root, identifier))
+    if not attempt or not attempt.get("base_ref"):
+        raise WorkflowError(f"{identifier} is not in review.")
+    project, env = project_git(root)
+    warning = refresh(root, project, env, attempt["base_ref"], max_age=0)
+    found = record_merges(root, [identifier])
+    if load_ticket(root, identifier)[0].get("merge"):
+        return
+    branch = attempt["base_ref"].removeprefix("refs/heads/")
+    raise WorkflowError(found.get(identifier) or warning or f"bb_mini did not find this work in {branch}. Merge it, then try again.")
+
+
+def change_ticket(root, identifier, action, *, reason="", needed="", clean=False, choice=""):
+    """Change a ticket through bb and its checks. For a review or a result, needed is the attempt that the user saw."""
+    if action == "check":
+        check_merge(root, identifier)
+        return
+    if action == "merge":
+        merge_pull_request(root, identifier, int(needed), choice)
+        # The merge itself is done. If its record is refused, the ticket shows the reason.
+        with suppress(OSError, WorkflowError):
+            record_merges(root, [identifier], max_age=0)
+        return
     if action == "clean":
         merge = load_ticket(root, identifier)[0].get("merge") or {}
         if merge.get("cleanup") != "blocked":
@@ -67,6 +114,14 @@ def change_ticket(root, identifier, action, *, reason="", needed="", clean=False
         return
     if action == "cancel":
         options = ["cancel", identifier, f"--reason={reason}"]
+    elif action == "request-changes":
+        options = [action, identifier, "--attempt", needed, f"--notes={reason}"]
+    elif action == "result":
+        runtime = read_runtime(attempt_path(root, identifier, int(needed)))
+        pid, marker = (runtime or {}).get("worker_pid"), (runtime or {}).get("worker_start_marker")
+        if marker and type(pid) is int and process_start_marker(pid) == marker:
+            raise WorkflowError(f"The worker process {pid} continues to run. Stop it before you record a result.")
+        options = [action, identifier, needed, choice, f"--summary={reason}", *([f"--blocker={reason}"] if choice == "BLOCKED" else [])]
     elif action == "close":
         options = ["done", identifier, "--no-merge", "--attempt", needed]
     elif action == "reopen":
@@ -93,7 +148,7 @@ def change_ticket(root, identifier, action, *, reason="", needed="", clean=False
 STARTABLE = ("Ready", "Needs Work", "Blocked")
 
 
-def launch_worker(root, identifier, catalog, provider, model, effort, start_from, *, clean_previous=False):
+def launch_worker(root, identifier, catalog, provider, model, effort, start_from, *, clean_previous=False, note=""):
     """Assign a ticket that can start and start its monitored worker in a session that outlives the Board."""
     command = worker_command(catalog, provider, model, effort)
     records, attempts, _ = load_project_records(root)
@@ -103,7 +158,8 @@ def launch_worker(root, identifier, catalog, provider, model, effort, start_from
         raise WorkflowError(f"Ticket {identifier} is no longer ready to start.")
     cli = [ROOT / "bb", "--root", root]
     options = ["--provider", provider, "--model", model, *(["--effort", effort] if effort else []),
-               "--start-from", start_from, *(["--clean-previous"] if clean_previous else [])]
+               "--start-from", start_from, *(["--clean-previous"] if clean_previous else []),
+               *([f"--note={note}"] if note else [])]
     # The assignment refuses a second launch, so two clicks cannot start two workers.
     assigned = subprocess.run([*cli, "assign", *options, identifier, "-".join(filter(None, (model, effort)))], stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, timeout=30, check=False)

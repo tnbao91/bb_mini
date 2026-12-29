@@ -269,8 +269,8 @@ def pass_warnings(root, attempt, head):
     return warnings
 
 
-def validate_result(args):
-    if args.result in ("PASS", "FAIL") and not args.evidence:
+def validate_result(args, *, logged=False):
+    if not args.evidence and (args.result == "PASS" or args.result == "FAIL" and not logged):
         raise WorkflowError(f"{args.result} requires evidence; use BLOCKED if no evidence can be produced.")
     if args.result == "PASS" and (not args.check or not args.reference):
         raise WorkflowError("PASS requires a recorded check, a PR or commit reference, and evidence.")
@@ -297,7 +297,9 @@ def verify_worker_pass(root, attempt, handoff, args):
 
 def finish_attempt(root, args, *, reported_by_worker=False):
     attempt, body = active_attempt(root, args.ticket, args.attempt)
-    validate_result(args)
+    output = root / ".telemetry/streams" / args.ticket / f"H-{args.attempt}" / "stdout.log"
+    # The recorded output of a worker is evidence of its failure.
+    validate_result(args, logged=not reported_by_worker and output.is_file() and output.stat().st_size > 0)
     args.evidence = normalize_evidence(root, args.ticket, args.attempt, args.evidence)
     if attempt.get("worktree") and args.branch and args.branch != attempt["branch"]:
         raise WorkflowError(f"Attempt {args.attempt} ran on branch {attempt['branch']}.")

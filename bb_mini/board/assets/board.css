@@ -123,10 +123,10 @@ main:focus { outline: 0; }
 .worker-now { color: var(--muted); font-size: 13px; }
 .worker-now code { color: var(--ink); }
 .worker-question { margin: 12px 0 8px; font-size: 16px; }
-.worker-card form[action$="/answer"] { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; max-width: 760px; }
-.worker-card textarea { flex: 1; min-width: 0; }
-.worker-card form[action$="/answer"] > button { flex: none; color: var(--accent-on); background: var(--accent); border-color: var(--accent); }
-.worker-card form[action$="/answer"] > button:hover { color: var(--accent-on); filter: brightness(.9); }
+form[action$="/answer"] { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; max-width: 760px; }
+form[action$="/answer"] textarea { flex: 1; min-width: 0; }
+form[action$="/answer"] > button { flex: none; color: var(--accent-on); background: var(--accent); border-color: var(--accent); }
+form[action$="/answer"] > button:hover { color: var(--accent-on); filter: brightness(.9); }
 .answer-options { display: grid; gap: 8px; width: 100%; }
 .answer-options button { display: block; width: 100%; padding: 10px 14px; text-align: left; font-weight: 400; }
 .answer-options button:hover { border-color: var(--accent); background: var(--accent-soft); }
@@ -244,16 +244,23 @@ body.drawer-open { overflow: hidden; }
 
 .primary, .run-button { color: var(--accent-on); background: var(--accent); border-color: var(--accent); }
 :is(.primary, .run-button):not(:disabled):hover { color: var(--accent-on); filter: brightness(.9); }
-.next-step .run-button { margin: 6px 0 10px; padding-inline: 22px; }
+.run-button { padding-inline: 22px; }
+.step-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.next-step a.button { display: inline-flex; align-items: center; min-height: var(--touch); padding: 8px 12px; border: 1px solid var(--line-strong); border-radius: var(--radius-small); background: var(--surface); color: inherit; font-size: 13px; font-weight: 670; text-decoration: none; }
+.next-step a.button:hover { border-color: var(--accent); color: var(--accent); }
+.more-actions { display: flex; flex-wrap: wrap; gap: 0 4px; margin: 10px 0 -6px -12px; }
+.more-actions button, .quiet { border-color: transparent; background: transparent; color: var(--muted); font-weight: 600; }
+.more-actions form[action$="/stop"] button { color: var(--danger-ink); }
+.sync-note .quiet { min-height: 32px; padding: 2px 6px; color: var(--accent); }
 :is(#run-form, #ticket-form) { display: grid; gap: 12px; margin-top: 14px; }
 :is(#run-form, #ticket-form) label:not([hidden]) { display: grid; gap: 4px; color: var(--muted); font-size: 13px; }
 :is(#run-form, #ticket-form) label.run-check { display: flex; align-items: baseline; gap: 8px; color: var(--ink); font-size: 14px; }
 :is(#run-form, #ticket-form) .run-check input { flex: none; width: 16px; min-height: 0; height: 16px; margin: 0; align-self: center; accent-color: var(--accent); }
-#run-form .callout { margin: 0; font-size: 13px; }
+:is(#run-form, #ticket-form) .callout { margin: 0; font-size: 13px; }
+.confirm-dialog { max-height: 94vh; overflow-y: auto; }
 .cleanup .panel-note { margin: 4px 0 0 24px; overflow-wrap: anywhere; }
-#ticket-form textarea { color: var(--ink); font-size: 15px; }
+#run-form textarea, #ticket-form :is(textarea, select) { color: var(--ink); font-size: 15px; }
 #ticket-form .notice { margin: 0; }
-.next-step .ticket-cancel { margin: 12px 0 0; }
 #run-form select { color: var(--ink); font-size: 15px; }
 :is(#run-form, #ticket-form) .confirm-actions { margin-top: 6px; }
 
@@ -308,7 +315,7 @@ body.drawer-open { overflow: hidden; }
   .enhanced .board:not(.list) .column.empty { display: none; }
   .worker-head { display: block; }
   .worker-head .badge { margin-top: 6px; }
-  .worker-card form[action$="/answer"] { display: grid; }
+  form[action$="/answer"] { display: grid; }
   .handoff { padding-inline: 14px; }
 }
 .audit-facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin-block: 4px 14px; font-size: 13px; }

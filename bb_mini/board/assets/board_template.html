@@ -101,6 +101,9 @@
   let monitorRequest = false;
   let monitorPending = false;
   let monitorHtml = "";
+  // A worker that asks, ends, or stops changes its ticket too.
+  const workerStates = () => Array.from(monitorRows.querySelectorAll("h3 a, li > a, .badge"), (item) => item.textContent).join("|");
+  let monitorStates = workerStates();
   let showAllDone = false;
 
   function confirmAction(title, message, action) {
@@ -235,6 +238,7 @@
       if (detail.id) detail.removeAttribute("id");
     }
     if (preserve) {
+      keepDrafts(drawerBody, copy);
       // Keep activity the user is reading instead of fetching and collapsing it on every refresh.
       for (const loaded of drawerBody.querySelectorAll("details[data-fragment][data-loaded]")) {
         copy.querySelector(`details[data-fragment="${CSS.escape(loaded.dataset.fragment)}"]`)?.replaceWith(loaded);
@@ -297,6 +301,14 @@
     }
   }
 
+  // Copy half-written answers to the new version of the same questions.
+  function keepDrafts(from, to) {
+    const answerFields = (scope) => Array.from(scope.querySelectorAll("textarea[name=answer]"));
+    const questionKey = (field) => ["ticket", "attempt", "question"].map((name) => field.form.elements.namedItem(name).value).join("/");
+    const drafts = new Map(answerFields(from).map((field) => [questionKey(field), field.value]));
+    for (const field of answerFields(to)) field.value = drafts.get(questionKey(field)) || "";
+  }
+
   async function refreshMonitors(force = false) {
     if (monitorRequest || monitorPending || confirmDialog.open || (!force && monitorRows.contains(document.activeElement))) return;
     monitorPending = true;
@@ -308,14 +320,12 @@
       const html = template.innerHTML;
       if (html !== monitorHtml) {
         monitorHtml = html;
-        const answerFields = (scope) => Array.from(scope.querySelectorAll("textarea[name=answer]"));
-        const questionKey = (field) => ["ticket", "attempt", "question"]
-          .map((name) => field.form.elements.namedItem(name).value).join("/");
-        const drafts = new Map(answerFields(monitorRows).map((field) => [questionKey(field), field.value]));
-        for (const field of answerFields(template.content)) field.value = drafts.get(questionKey(field)) || "";
+        keepDrafts(monitorRows, template.content);
         const finished = template.content.querySelector("[data-detail=finished]");
         if (finished) finished.open = Boolean(monitorRows.querySelector("[data-detail=finished]")?.open);
         monitorRows.replaceChildren(template.content);
+        if (workerStates() !== monitorStates) refreshBoard();
+        monitorStates = workerStates();
       }
       formatTimestamps(monitorRows);
       countAttention();
@@ -442,13 +452,16 @@
   });
 
   if (refreshButton) {
-    monitorRows.addEventListener("submit", async (event) => {
+    document.addEventListener("submit", async (event) => {
+      const form = event.target;
+      if (!form.action.includes("/worker-monitors/")) return;
       event.preventDefault();
       if (monitorRequest || confirmDialog.open) return;
-      const form = event.target;
+      // An open ticket covers the Workers tab, so it shows the outcome itself.
+      const status = form.closest(".next-step")?.querySelector("[data-worker-status]") || monitorStatus;
       const recovering = form.action.endsWith("/worker-monitors/recover");
       const answering = form.action.endsWith("/worker-monitors/answer");
-      if (!recovering && !answering && !await confirmAction(`Stop the worker on ${form.elements.ticket.value}?`, "Its work so far, logs, and usage are kept. You can start another attempt later.", "Stop worker")) return;
+      if (!recovering && !answering && !await confirmAction(`Stop the worker on ${form.elements.ticket.value}?`, "bb_mini keeps its work, logs, and usage. You can run the ticket again later.", "Stop worker")) return;
       const body = new URLSearchParams(new FormData(form));
       if (event.submitter?.name) body.set(event.submitter.name, event.submitter.value);
       const buttons = form.querySelectorAll("button");
@@ -457,12 +470,16 @@
       try {
         const response = await fetch(form.action, { method: "POST", body });
         if (!response.ok) throw new Error();
-        monitorStatus.textContent = answering ? "Answer sent." : recovering ? "Output recovered. The worker's status is still unknown."
-          : "Stopping the worker. This can take a few seconds.";
+        status.textContent = answering ? "Answer sent." : recovering ? "bb_mini recovered the output. The status of the worker is unknown."
+          : "The worker stops in a few seconds.";
+        if (status !== monitorStatus) {
+          document.activeElement?.blur();
+          refreshBoard();
+        }
       } catch {
-        monitorStatus.textContent = answering ? "Could not send the answer. Check the worker and try again."
-          : recovering ? "Could not recover the output. Check the worker and try again."
-          : "Could not stop the worker. Check its status and try again.";
+        status.textContent = answering ? "Could not send the answer. Examine the worker and try again."
+          : recovering ? "Could not recover the output. Examine the worker and try again."
+          : "Could not stop the worker. Examine its status and try again.";
       } finally {
         monitorRequest = false;
         for (const button of buttons) button.disabled = false;
@@ -472,7 +489,7 @@
     const runDialog = byId("run-dialog");
     const runForm = byId("run-form");
     const RUN_KEY = "bb-mini-run";
-    const runChoices = JSON.parse(runForm?.dataset.choices || "[]");
+    let runChoices = JSON.parse(runForm?.dataset.choices || "[]");
     let lastRun = {};
     try {
       lastRun = JSON.parse(localStorage.getItem(RUN_KEY)) || {};
@@ -501,7 +518,7 @@
     function describeCleanup(old) {
       const shown = old.ignored.slice(0, 8).join(", ") + (old.ignored.length > 8 ? `, and ${old.ignored.length - 8} more` : "");
       return (old.bytes ? `Frees ${fileSize(old.bytes)}. ` : "") + (old.private ? "Check first: some files look private. " : "")
-        + (shown ? `Also deletes files ignored by Git: ${shown}. ` : "") + "Records are kept.";
+        + (shown ? `Also deletes files that Git ignores: ${shown}. ` : "") + "bb_mini keeps the records.";
     }
     function showCleanup(box, old, checked) {
       box.hidden = !old;
@@ -511,77 +528,126 @@
         + (old.bytes ? ` (${fileSize(old.bytes)})` : "");
       const shown = old.ignored.slice(0, 8).join(", ") + (old.ignored.length > 8 ? `, and ${old.ignored.length - 8} more` : "");
       box.querySelector("p").textContent = (old.private ? "Check first: some files look private. " : "")
-        + (shown ? `Also deletes files ignored by Git: ${shown}. ` : "") + "Records and unmerged commits are kept.";
+        + (shown ? `Also deletes files that Git ignores: ${shown}. ` : "") + "bb_mini keeps the records and the commits that are not merged.";
     }
 
     const ticketDialog = byId("ticket-dialog");
     const ticketForm = byId("ticket-form");
+    const acceptTicket = ticketForm.querySelector("[data-accept]");
+    const ticketMessage = byId("ticket-dialog-message");
+    // "text" is the label of the text field, and "options" is where the dialog reads its details.
     const TICKET_ACTIONS = {
-      cancel: ["Cancel", "Cancel ticket", "It moves to Done as Cancelled. Its records are kept, and you can reopen it."],
-      reopen: ["Reopen", "Reopen ticket", "It can run again, and continues from its last attempt."],
-      close: ["Close", "Close ticket", "You accept the result. The worker made no commits, so nothing is merged."],
-      clean: ["Delete the worktree of", "Delete worktree", ""],
-      release: ["Stop waiting on", "Stop waiting", "This ticket can then start without that work."],
+      cancel: { title: (id) => `Cancel ${id}?`, label: "Cancel ticket", text: "Reason", options: "/cancel-options", danger: true, limit: 500,
+        message: "The ticket moves to Done with the label Cancelled. bb_mini keeps its records, and you can reopen it." },
+      reopen: { title: (id) => `Reopen ${id}?`, label: "Reopen ticket", message: "The ticket can run again. It continues from its last attempt." },
+      close: { title: (id) => `Close ${id}?`, label: "Close ticket", message: "You accept the result. The worker made no commits, so there is nothing to merge." },
+      clean: { title: (id) => `Delete the worktree of ${id}?`, label: "Delete worktree", options: "/cancel-options", danger: true, message: "" },
+      release: { title: (id, needed) => `Stop waiting for ${needed}?`, label: "Stop waiting", message: "This ticket can then start without that work." },
+      check: { title: (id) => `Check ${id} for a merge`, label: "Check again", now: true, message: "bb_mini gets the latest commits and looks for this work…" },
+      merge: { title: (id) => `Merge ${id}?`, label: "Merge pull request", options: "/merge-options", needsOptions: true, busy: "Merging…", message: "Reading the pull request from GitHub…" },
+      "request-changes": { title: (id) => `Request changes on ${id}`, label: "Save", text: "What must change?", limit: 4000, again: true,
+        message: "The ticket moves to Needs Work. The next worker reads your text." },
+      result: { title: (id) => `Record a result for ${id}`, label: "Record result", text: "What occurred?", limit: 4000, again: true,
+        message: "Use this when the worker stopped without a result. You can then run the ticket again." },
     };
+    function showProblem(text) {
+      const problem = ticketForm.querySelector(".notice");
+      problem.textContent = text || "";
+      problem.hidden = !text;
+    }
+    function showMerge(options) {
+      const { method } = ticketForm.elements;
+      ticketMessage.textContent = `“${options.title}” (#${options.number}) goes into ${options.branch} on GitHub. bb_mini then records the merge. You cannot undo this from the Board.`;
+      const warning = ticketForm.querySelector("[data-warning]");
+      warning.textContent = options.warning || "";
+      warning.hidden = !options.warning;
+      showProblem(options.problems.join(" "));
+      method.closest("label").hidden = options.problems.length > 0;
+      fillSelect(method, options.methods.map((item) => [item.value, item.label]), options.default, "Choose a method");
+      acceptTicket.disabled = options.problems.length > 0;
+    }
     document.addEventListener("click", async (event) => {
       const button = event.target.closest("[data-ticket-action]");
       if (!button) return;
-      const { ticketAction: action, ticketId: ticket, needed } = button.dataset;
-      const [verb, label, message] = TICKET_ACTIONS[action];
-      const submit = ticketForm.querySelector("[type=submit]");
+      const { ticketAction: name, ticketId: ticket, needed } = button.dataset;
+      const action = TICKET_ACTIONS[name];
+      const { reason, result, method } = ticketForm.elements;
       ticketForm.reset();
-      ticketForm.action = `/tickets/${action}`;
+      ticketForm.action = `/tickets/${name}`;
       ticketForm.elements.ticket.value = ticket;
       ticketForm.elements.needed.value = needed;
-      ticketForm.elements.reason.required = action === "cancel";
-      ticketForm.elements.reason.closest("label").hidden = action !== "cancel";
-      ticketForm.querySelector(".notice").hidden = true;
-      byId("ticket-dialog-title").textContent = action === "release" ? `Stop waiting for ${needed}?` : `${verb} ${ticket}?`;
-      byId("ticket-dialog-message").textContent = message;
-      submit.textContent = label;
-      submit.className = ["cancel", "clean"].includes(action) ? "destructive" : "primary";
+      reason.required = Boolean(action.text);
+      reason.maxLength = action.limit || 500;
+      reason.closest("label").hidden = !action.text;
+      reason.closest("label").querySelector("span").textContent = action.text || "";
+      result.closest("label").hidden = name !== "result";
+      method.closest("label").hidden = true;
+      method.required = name === "merge";
+      ticketForm.elements.next.hidden = !action.again;
+      ticketForm.querySelector("[data-warning]").hidden = true;
+      showProblem("");
+      byId("ticket-dialog-title").textContent = action.title(ticket, needed);
+      ticketMessage.textContent = action.message;
+      ticketDialog.querySelector("[data-ticket-close]").textContent = action.now ? "Close" : action.danger ? "Keep as is" : "Cancel";
+      acceptTicket.textContent = action.label;
+      acceptTicket.className = action.danger ? "destructive" : action.again ? "" : "primary";
+      ticketForm.elements.next.className = "primary";
+      acceptTicket.disabled = Boolean(action.needsOptions);
       const cleanup = ticketForm.querySelector(".cleanup");
       showCleanup(cleanup, null, false);
       ticketDialog.showModal();
-      (action === "cancel" ? ticketForm.elements.reason : submit).focus();
-      if (action !== "cancel" && action !== "clean") return;
+      (action.text ? reason : acceptTicket).focus();
+      if (action.now) ticketForm.requestSubmit(acceptTicket);
+      if (!action.options) return;
+      const current = () => ticketDialog.open && ticketForm.elements.ticket.value === ticket && ticketForm.action.endsWith(`/${name}`);
       try {
-        const response = await fetch(`/cancel-options?ticket=${encodeURIComponent(ticket)}`, { cache: "no-store" });
-        if (response.ok) {
-          const options = await response.json();
-          if (ticketForm.elements.ticket.value === ticket && ticketForm.action.endsWith(`/${action}`)) {
-            if (action === "cancel") showCleanup(cleanup, options.cleanup, false);
-            else if (options.cleanup) byId("ticket-dialog-message").textContent = describeCleanup(options.cleanup);
-          }
-        }
-      } catch {
-        // Deleting worktrees is optional, so the ticket can still be cancelled.
+        const response = await fetch(`${action.options}?ticket=${encodeURIComponent(ticket)}`, { cache: "no-store" });
+        if (!response.ok) throw new Error(response.status === 409 ? await response.text() : "Could not read the details. Try again.");
+        const options = await response.json();
+        if (!current()) return;
+        if (name === "merge") showMerge(options);
+        else if (name === "cancel") showCleanup(cleanup, options.cleanup, false);
+        else if (options.cleanup) ticketMessage.textContent = describeCleanup(options.cleanup);
+      } catch (error) {
+        // The deletion of worktrees is optional, so the user can still cancel the ticket.
+        if (!action.needsOptions || !current()) return;
+        ticketMessage.textContent = "";
+        showProblem(error instanceof TypeError ? "Could not reach the Board. Make sure that it is open." : error.message);
       }
     });
     ticketDialog.querySelector("[data-ticket-close]").addEventListener("click", () => ticketDialog.close());
     ticketForm.addEventListener("submit", async (event) => {
       event.preventDefault();
-      const submit = ticketForm.querySelector("[type=submit]");
-      const problem = ticketForm.querySelector(".notice");
-      if (submit.disabled) return;
-      submit.disabled = true;
-      problem.hidden = true;
+      const action = TICKET_ACTIONS[ticketForm.action.split("/").pop()];
+      const ticket = ticketForm.elements.ticket.value;
+      const runNext = event.submitter === ticketForm.elements.next;
+      const buttons = [acceptTicket, ticketForm.elements.next];
+      if (acceptTicket.disabled) return;
+      const body = new URLSearchParams(new FormData(ticketForm));
+      const target = ticketForm.action;
+      for (const button of buttons) button.disabled = true;
+      if (action.busy) acceptTicket.textContent = action.busy;
+      showProblem("");
+      let saved = false;
       try {
-        const response = await fetch(ticketForm.action, { method: "POST", body: new URLSearchParams(new FormData(ticketForm)) });
+        const response = await fetch(target, { method: "POST", body });
         if (!response.ok) {
           throw new Error(response.status === 409 ? await response.text()
-            : response.status === 403 ? "The Board was restarted. Reload this page and try again."
-            : "Could not change the ticket. Check the Board's terminal and try again.");
+            : response.status === 403 ? "The Board was started again. Reload this page and try again."
+            : "Could not change the ticket. Read the Board's terminal and try again.");
         }
-        ticketDialog.close();
+        saved = true;
+        if (ticketForm.action === target && ticketForm.elements.ticket.value === ticket) ticketDialog.close();
       } catch (error) {
-        problem.textContent = error instanceof TypeError ? "Could not reach the Board. Check that it is still running." : error.message;
-        problem.hidden = false;
+        showProblem(error instanceof TypeError ? "Could not reach the Board. Make sure that it is open." : error.message);
       } finally {
-        submit.disabled = false;
+        for (const button of buttons) button.disabled = false;
+        acceptTicket.textContent = action.label;
         // As after Run, focus on the old button would keep the outdated ticket on the page.
         if (!ticketDialog.open) document.activeElement?.blur();
         refreshBoard();
+        refreshMonitors(true);
+        if (saved && runNext) openRun(ticket);
       }
     });
 
@@ -625,17 +691,20 @@
       } catch (error) {
         if (runForm.elements.ticket.value !== ticket) return;
         fillSelect(start, [], "", "Not available");
-        byId("run-error").textContent = error instanceof TypeError ? "Could not reach the Board. Check that it is still running." : error.message;
+        byId("run-error").textContent = error instanceof TypeError ? "Could not reach the Board. Make sure that it is open." : error.message;
         byId("run-error").hidden = false;
       }
     }
     document.addEventListener("click", (event) => {
       const button = event.target.closest("[data-run]");
-      if (!button) return;
-      byId("run-title").textContent = `Run ${button.dataset.run}`;
+      if (button) openRun(button.dataset.run);
+    });
+    function openRun(ticket) {
+      byId("run-title").textContent = `Run ${ticket}`;
+      byId("run-error").hidden = true;
       if (runForm) {
-        runForm.elements.ticket.value = button.dataset.run;
-        byId("run-error").hidden = true;
+        if (runForm.elements.ticket.value !== ticket) runForm.elements.note.value = "";
+        runForm.elements.ticket.value = ticket;
         const only = runChoices.length === 1 ? runChoices[0].provider : "";
         fillSelect(runForm.elements.provider, runChoices.map((item) => [item.provider, item.label]), lastRun.provider || only, "Choose a CLI");
         runForm.elements.model.replaceChildren();
@@ -644,8 +713,44 @@
       }
       runDialog.showModal();
       if (runForm) {
-        loadStart(button.dataset.run);
+        loadStart(ticket);
         runForm.querySelector("select:invalid")?.focus();
+      }
+    }
+    runDialog.querySelector("[data-sync-models]").addEventListener("click", async (event) => {
+      const button = event.currentTarget;
+      const problem = byId("run-error");
+      problem.hidden = true;
+      button.disabled = true;
+      button.textContent = "Syncing…";
+      try {
+        const response = await fetch("/models/sync", { method: "POST", body: new URLSearchParams({ token: ticketForm.elements.token.value }) });
+        if (!response.ok) {
+          throw new Error(response.status === 409 ? await response.text()
+            : response.status === 403 ? "The Board was started again. Reload this page and try again." : "Could not sync the models. Try again.");
+        }
+        const synced = await response.json();
+        if (synced.choices.length && !runForm) {
+          location.reload();
+          return;
+        }
+        if (synced.choices.length) {
+          runChoices = synced.choices;
+          const { provider } = runForm.elements;
+          fillSelect(provider, runChoices.map((item) => [item.provider, item.label]), provider.value, "Choose a CLI");
+          const { model } = runForm.elements;
+          const models = runChoices.find((item) => item.provider === provider.value)?.models || [];
+          fillSelect(model, models.map((item) => [item.id, item.id]), model.value, "Choose a model");
+          fillRunForm();
+        }
+        if (synced.problem) throw new Error(synced.problem);
+        button.textContent = "Models synced";
+      } catch (error) {
+        problem.textContent = error instanceof TypeError ? "Could not reach the Board. Make sure that it is open." : error.message;
+        problem.hidden = false;
+        button.textContent = "Sync models";
+      } finally {
+        button.disabled = false;
       }
     });
     runDialog.querySelector("[data-run-cancel]").addEventListener("click", () => runDialog.close());
@@ -666,8 +771,8 @@
         const response = await fetch(runForm.action, { method: "POST", body });
         if (!response.ok) {
           throw new Error(response.status === 409 ? await response.text()
-            : response.status === 403 ? "The Board was restarted. Reload this page and try again."
-            : "Could not start the worker. Check the Board's terminal and try again.");
+            : response.status === 403 ? "The Board was started again. Reload this page and try again."
+            : "Could not start the worker. Read the Board's terminal and try again.");
         }
         lastRun = { provider: body.get("provider"), model: body.get("model"), effort: body.get("effort") || "" };
         try {
@@ -675,9 +780,12 @@
         } catch {
           // The choice is kept for this page only.
         }
-        if (runForm.elements.ticket.value === body.get("ticket")) runDialog.close();
+        if (runForm.elements.ticket.value === body.get("ticket")) {
+          runForm.elements.note.value = "";
+          runDialog.close();
+        }
       } catch (error) {
-        problem.textContent = error instanceof TypeError ? "Could not reach the Board. Check that it is still running." : error.message;
+        problem.textContent = error instanceof TypeError ? "Could not reach the Board. Make sure that it is open." : error.message;
         problem.hidden = false;
       } finally {
         submit.disabled = false;

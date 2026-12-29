@@ -342,11 +342,11 @@ def monitor_command(argv, state, save, *, lock_fd, recorder=None, env=None, hand
 
 TERMINAL_HEALTH = {
     "exited": ("Worker exited", "Waiting for the handoff result."),
-    "failed": ("Worker exited with an error", "Review the output before recording the handoff."),
-    "launch_failed": ("Worker could not start", "Check the worker command."),
-    "interrupted": ("Interrupted", "Review the session and record the handoff."),
-    "rate_limited": ("Rate limit reported", "Check provider availability before retrying."),
-    "waiting": ("Waiting for input", "Review what the session needs before continuing."),
+    "failed": ("Worker exited with an error", "Examine the output. Then record the result."),
+    "launch_failed": ("Worker could not start", "Examine the worker command."),
+    "interrupted": ("Interrupted", "Examine the session. Then record the result."),
+    "rate_limited": ("Rate limit reported", "Wait until the provider is available. Then try again."),
+    "waiting": ("Waiting for input", "Find what the session needs before you continue."),
 }
 
 

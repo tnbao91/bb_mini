@@ -23,9 +23,10 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from bb_mini.workers.monitor import (
     TERMINAL_HEALTH, health_notices, monitor_active, process_start_marker, read_runtime, request_monitor_stop, stop_requested,
 )
-from bb_mini.workers.launch import change_ticket, launch_worker, worker_choices
+from bb_mini.workers.launch import change_ticket, launch_worker, sync_models, worker_choices
 from bb_mini.workers.questions import answer_worker, question_alive, read_questions
 from bb_mini.workers.trace import recover_trace, redact, trace_dir
+from bb_mini.github import METHODS, PR, merge_options
 from bb_mini.evidence import PREFIX, local_evidence, open_evidence
 from bb_mini.store import (
     RESULT_STATES, ROOT, STATES, TICKET_ID, WorkflowError, atomic_write, attempt_path, load_attempts, load_project_records, monitor_lock,
@@ -54,6 +55,8 @@ SECURITY_HEADERS = {
     "Referrer-Policy": "no-referrer",
 }
 MERGE_CHECK_SECONDS = 300
+# The changes that an open ticket offers, with the longest text that the user can give; 0 means no text.
+TICKET_ACTIONS = {"cancel": 500, "reopen": 0, "release": 0, "close": 0, "clean": 0, "check": 0, "merge": 0, "request-changes": 4000, "result": 4000}
 STATE_STYLES = {state: state.lower().replace(" ", "-") for state in STATES}
 
 
@@ -202,6 +205,22 @@ def latest_steps(root, active):
                WHERE r.ticket_id = ? AND r.attempt = ? ORDER BY e.sequence DESC LIMIT 1""", key).fetchone() for key in active}
 
 
+def live_worker(identifier, sequence, handoff, runtime, control_token):
+    """The question of an active worker, its form, and the button that stops the worker."""
+    monitor_id = runtime.get("monitor_id")
+    hidden = {"ticket": identifier, "attempt": sequence, "monitor": monitor_id}
+    stopping = bool(runtime.get("interrupt_requested") or stop_requested(handoff, monitor_id))
+    question, alive = pending_question(handoff, runtime)
+    question_html = ""
+    if question and alive and not stopping:
+        question_html = f"<p class='worker-question'>{html_text(question['question'])}</p>"
+        if question["status"] == "waiting" and control_token:
+            question_html += control_form("answer", control_token, "Send answer", {**hidden, "question": question["id"]},
+                                          content=answer_fields(question.get("options") or []))
+    stop = control_form("stop", control_token, "Stop worker", hidden) if control_token and monitor_id and not stopping else ""
+    return stopping, question, alive, question_html, stop
+
+
 def render_monitors(root, attempts, control_token=None, tickets=None):
     """Workers that need the user, workers that are running, then finished ones."""
     waiting, running, finished = [], [], []
@@ -219,26 +238,19 @@ def render_monitors(root, attempts, control_token=None, tickets=None):
             runtime = read_runtime(handoff)
             active = runtime is not None and runtime["phase"] not in TERMINAL_HEALTH and monitor_active(runtime)
             if active:
-                monitor_id = runtime.get("monitor_id")
-                hidden["monitor"] = monitor_id
-                stopping = runtime.get("interrupt_requested") or stop_requested(handoff, monitor_id)
+                stopping, question, alive, question_html, stop = live_worker(identifier, sequence, handoff, runtime, control_token)
                 label = "Stopping" if stopping else "Starting" if runtime["phase"] == "starting" else "Running"
-                question, alive = pending_question(handoff, runtime)
                 if question and not alive:
-                    label, detail, attention = "Question interrupted", "The worker stopped waiting for an answer. Check whether it is still working.", True
+                    label, detail, attention = "Question interrupted", "The worker does not wait for an answer now. Make sure that it continues to work.", True
                 elif question and not stopping:
                     attention = question["status"] == "waiting"
                     label = "Waiting for your answer" if attention else "Answer sent"
-                    question_html = f"<p class='worker-question'>{html_text(question['question'])}</p>"
-                    if attention and control_token:
-                        question_html += control_form("answer", control_token, "Send answer", {**hidden, "question": question["id"]},
-                                                      content=answer_fields(question.get("options") or []))
                 elif not stopping:
                     notices = [item for item in health_notices(attempt, runtime) if item[0] != "Long-running session"]
                     if notices:
                         (label, detail), attention = notices[0], True
-                if control_token and monitor_id and not stopping and attempt["result"] is None:
-                    controls = control_form("stop", control_token, "Stop worker", hidden)
+                if attempt["result"] is None:
+                    controls = stop
             elif attempt["result"] is not None:
                 label = ("Closed" if ticket["merge"].get("no_changes") else "Merged") if ticket.get("merge") else "Changes requested" if attempt.get("review") else attempt["result"]
             elif runtime is None:
@@ -246,7 +258,7 @@ def render_monitors(root, attempts, control_token=None, tickets=None):
             elif runtime["phase"] in TERMINAL_HEALTH:
                 (label, detail), attention = health_notices(attempt, runtime)[0], True
             else:
-                label, detail, attention = "Monitor offline", "The worker may still be running. Its status is unknown.", True
+                label, detail, attention = "Monitor offline", "The worker can continue to run. Its status is unknown.", True
                 follow = {}
                 try:
                     follow = json.loads((trace_dir(root, identifier, sequence) / "follow.json").read_text(encoding="utf-8"))
@@ -256,9 +268,9 @@ def render_monitors(root, attempts, control_token=None, tickets=None):
                              and type(follow.get("heartbeat_at")) in (int, float)
                              and 0 <= time() - follow["heartbeat_at"] < 10)
                 if following:
-                    detail = "A recovery monitor is following its output. The worker's status is unknown."
+                    detail = "A recovery monitor follows its output. The status of the worker is unknown."
                 elif isinstance(follow, dict) and follow.get("phase") == "failed":
-                    detail = "Recovering its output failed. The worker's status is unknown."
+                    detail = "bb_mini could not recover its output. The status of the worker is unknown."
                 if control_token and not following and runtime.get("phase") in ("starting", "running"):
                     controls = control_form("recover", control_token, "Recover output", hidden)
         except (OSError, ValueError, KeyError, TypeError, WorkflowError):
@@ -303,7 +315,7 @@ def render_monitors(root, attempts, control_token=None, tickets=None):
                 f"<span class='badge {tone}'>{html_text(row['label'])}</span><span class='panel-note'>{epoch_html(ended(row), 'data-relative') if ended(row) else ''}</span></li>")
 
     if not (waiting or running or finished):
-        return "<p class='empty-message'>No workers yet. Start one with <code>bb run</code> and it will appear here.</p>"
+        return "<p class='empty-message'>There are no workers. Open a ticket and select Run, or use <code>bb run</code>.</p>"
     finished.sort(key=ended, reverse=True)
     output = "".join(f"<h2>{title}</h2><div class='worker-cards'>{''.join(card(row, group) for row in rows)}</div>"
                      for title, group, rows in (("Needs attention", "attention", waiting), ("Running", "live", running)) if rows)
@@ -326,8 +338,8 @@ def run_button(identifier):
     return f"<button type='button' class='run-button' data-run='{html_text(identifier)}' aria-label='Run {html_text(identifier)}'>Run</button>"
 
 
-def ticket_button(action, identifier, label, needed=""):
-    return (f"<button type='button' class='ticket-action' data-ticket-action='{action}' data-ticket-id='{html_text(identifier)}'"
+def ticket_button(action, identifier, label, needed="", *, primary=False):
+    return (f"<button type='button' class='ticket-action{' primary' if primary else ''}' data-ticket-action='{action}' data-ticket-id='{html_text(identifier)}'"
             f" data-needed='{html_text(needed)}'>{label}</button>")
 
 
@@ -335,12 +347,14 @@ def waiting_step(cli, identifier, needed, option, tickets, merged, goal, *, live
     """What holds a ticket back, and the way out when waiting alone will not help."""
     link = f"<a href='#ticket-{html_text(needed)}'>{html_text(needed)}</a>"
     if needed in merged:
-        return (f"<p>{link} is already in the target branch, but its merge was not recorded. Record it:</p>"
+        return (f"<p>{link} is already in the target branch, but its merge was not recorded.</p>"
+                + step_actions(ticket_button("check", needed, f"Record the merge of {html_text(needed)}", primary=True)) if live else
+                f"<p>{link} is already in the target branch, but its merge was not recorded. Record it:</p>"
                 + command_html(f"{cli} done {needed} --merge-ref {merged[needed][:12]}"))
     if needed in tickets and not tickets[needed].get("cancelled"):
         return f"<p>Waiting for {link} to {goal}.</p>"
     gone = f"{link} was cancelled." if needed in tickets else f"{html_text(needed)} no longer exists."
-    return f"<p>{gone} If this ticket does not need that work, stop waiting for it:</p>" + (
+    return f"<p>{gone} If this ticket does not need that work, remove the dependency:</p>" + (
         ticket_button("release", identifier, f"Stop waiting for {html_text(needed)}", needed) if live else command_html(f"{cli} touch {identifier} {option}"))
 
 
@@ -352,53 +366,80 @@ def waiting_note(needed, tickets, merged, text):
     return f"{needed} was cancelled" if tickets[needed].get("cancelled") else text
 
 
-def next_step(root, identifier, state, latest, waiting, notices, tickets, merged, *, live=False, waiting_start=None):
-    """What the user can do now, with the command for it."""
+def step_actions(*buttons):
+    return f"<div class='step-actions'>{''.join(filter(None, buttons))}</div>"
+
+
+def next_step(root, identifier, state, latest, waiting, notices, tickets, merged, *, live=False, waiting_start=None, worker=None):
+    """What the user can do now. The live Board has buttons for it, and a snapshot has the commands."""
     cli = "./.bb/bb" if root.name == ".bb" else "./bb"
     start = command_html(f"{cli} run {identifier} MODEL-EFFORT -- COMMAND")
+    sequence = str(latest.get("attempt", ""))
     if state == "Done":
         return ""
+    tree = root / latest["worktree"] if live and latest.get("worktree") and not latest.get("worktree_removed") else None
+    copy = f"<button type='button' data-copy='{html_text(tree)}'>Copy worktree path</button>" if tree and tree.is_dir() else ""
     if state == "In Progress":
+        question, stop = worker or ("", "")
+        shown = notices[1:] if question else notices
+        content = "".join(f"<p><strong>{html_text(title)}.</strong> {html_text(detail)}</p>" for title, detail in shown)
         if not notices:
-            return "<p>The worker is running. No action needed.</p>"
-        content = "".join(f"<p><strong>{html_text(title)}.</strong> {html_text(detail)}</p>" for title, detail in notices)
-        if notices[0][0] == "Waiting for your answer":
-            return content + "<p><a href='#monitors'>Answer in Workers</a></p>"
-        if notices[0][0] in {title for title, _ in TERMINAL_HEALTH.values()} | {"Worker worktree issue"}:
-            content += command_html(f"{cli} result {identifier} {latest['attempt']} PASS|FAIL|BLOCKED --summary \"SUMMARY\"")
-        return content
-    drop = (f"<p class='ticket-cancel'>{ticket_button('cancel', identifier, 'Cancel ticket')}</p>" if live else
-            "<p>No longer needed? Cancel it:</p>" + command_html(f"{cli} cancel {identifier} --reason \"REASON\""))
+            content = "<p>The worker is running. No action is necessary.</p>"
+        elif not live and notices[0][0] in {title for title, _ in TERMINAL_HEALTH.values()} | {"Worker worktree issue"}:
+            content += command_html(f"{cli} result {identifier} {sequence} PASS|FAIL|BLOCKED --summary \"SUMMARY\"")
+        if live and worker is None:
+            content += ("<p>Make sure that the worker does not run. Then record the result, and you can run the ticket again.</p>"
+                        + step_actions(ticket_button("result", identifier, "Record result", sequence, primary=True)))
+        more = f"<div class='more-actions'>{stop}{copy}</div>" if stop or copy else ""
+        return content + question + "<p class='panel-note' role='status' data-worker-status></p>" + more
+    if live:
+        more = f"{ticket_button('cancel', identifier, 'Cancel ticket')}{copy}"
+        if state == "In Review" and not made_no_commits(latest) and identifier not in merged:
+            more = ticket_button("check", identifier, "Check for a merge now") + more
+        drop = f"<div class='more-actions'>{more}</div>"
+    else:
+        drop = "<p>If this ticket is no longer necessary, cancel it:</p>" + command_html(f"{cli} cancel {identifier} --reason \"REASON\"")
     if waiting:
         return "".join(waiting_step(cli, identifier, item, f"--drop-dependency {item}", tickets, merged, "be merged", live=live) for item in waiting) + drop
     if waiting_start and state == "Blocked":
-        return waiting_step(cli, identifier, waiting_start, "--starts-from none", tickets, merged, "pass. This ticket builds on its work", live=live) + drop
+        return waiting_step(cli, identifier, waiting_start, "--starts-from none", tickets, merged, "pass. This ticket uses its work", live=live) + drop
     if state == "In Review" and identifier in merged:
         refusal = merge_refusals(root).get(identifier) if live else None
-        intro = (f"<p>This work is already in the target branch, but the merge could not be recorded:</p>"
-                 f"<p class='callout needs-work'>{html_text(refusal)}</p><p>Fix this and wait, or run:</p>" if refusal else
-                 "<p>This work is already in the target branch. The Board records the merge within a few minutes, or run:</p>" if live else
-                 "<p>This work is already in the target branch. Record the merge to finish the ticket:</p>")
-        return (intro
-                + command_html(f"{cli} done {identifier} --merge-ref {merged[identifier][:12]}"))
+        record = command_html(f"{cli} done {identifier} --merge-ref {merged[identifier][:12]}")
+        if not live:
+            return "<p>This work is already in the target branch. Record the merge to complete the ticket:</p>" + record
+        now = step_actions(ticket_button("check", identifier, "Record the merge now", primary=True))
+        if refusal:
+            return (f"<p>This work is already in the target branch, but bb_mini could not record the merge:</p>"
+                    f"<p class='callout needs-work'>{html_text(refusal)}</p><p>Correct the problem. Then record the merge.</p>{now}{drop}")
+        return f"<p>This work is already in the target branch. The Board records the merge in a few minutes.</p>{now}{drop}"
     if state == "In Review":
-        send_back = "<p>Or send it back with your feedback:</p>" + command_html(
-            f"{cli} request-changes {identifier} --attempt {latest['attempt']} --notes \"FEEDBACK\"") + (drop if live else "")
-        if live and made_no_commits(latest):
-            return ("<p>Review the checks and evidence. The worker made no commits, so there is nothing to merge.</p>"
-                    + ticket_button("close", identifier, "Close ticket", str(latest["attempt"])) + send_back)
-        accept = (("<p>Review the checks and evidence. The worker made no commits, so there is nothing to merge. Close the ticket:</p>",
-                   "--no-merge") if made_no_commits(latest) else
-                  ("<p>Review the checks and evidence. After you merge the change, the Board records it within a few minutes, or run:</p>" if live else
-                   "<p>Review the checks and evidence. After you merge the change, record it:</p>", "--merge-ref COMMIT"))
-        return (accept[0] + command_html(f"{cli} done {identifier} {accept[1]}")
-                + send_back)
+        empty = made_no_commits(latest)
+        if not live:
+            accept = ("<p>Examine the checks and the evidence. The worker made no commits, so there is nothing to merge. Close the ticket:</p>"
+                      if empty else "<p>Examine the checks and the evidence. Merge the change. Then record the merge:</p>")
+            return (accept + command_html(f"{cli} done {identifier} {'--no-merge' if empty else '--merge-ref COMMIT'}")
+                    + "<p>Or send your feedback to the next worker:</p>"
+                    + command_html(f"{cli} request-changes {identifier} --attempt {sequence} --notes \"FEEDBACK\""))
+        changes = ticket_button("request-changes", identifier, "Request changes", sequence)
+        if empty:
+            return ("<p>Examine the checks and the evidence. The worker made no commits, so there is nothing to merge.</p>"
+                    + step_actions(ticket_button("close", identifier, "Close ticket", sequence, primary=True), changes) + drop)
+        pull = latest.get("reference") if PR.fullmatch(latest.get("reference") or "") else None
+        if pull:
+            return ("<p>Examine the checks and the evidence. Then make your decision.</p>" + step_actions(
+                ticket_button("merge", identifier, "Merge pull request", sequence, primary=True), changes,
+                f"<a class='button' href='{html_text(pull)}' target='_blank' rel='noopener noreferrer'>Open pull request</a>") + drop)
+        branch = (latest.get("base_ref") or "").removeprefix("refs/heads/")
+        target = f" into <code>{html_text(branch)}</code>" if branch else ""
+        return (f"<p>Examine the checks and the evidence. To accept the work, merge <code>{html_text(latest.get('branch') or 'its branch')}</code>{target} "
+                f"with Git. Then the Board records the merge.</p>{step_actions(changes)}{drop}")
     if state == "Ready":
         if live:
-            return f"<p>Ready to start. Choose a model and run a worker:</p>{run_button(identifier)}<p>Or use the command:</p>{start}{drop}"
-        return "<p>Ready to start. Ask your AI agent to work on it, or run a worker:</p>" + start
-    again = "<p>Resolve the blocker, then start another attempt:</p>" if state == "Blocked" else "<p>Start another attempt:</p>"
-    return again + (f"{run_button(identifier)}<p>Or use the command:</p>" if live else "") + start + drop
+            return f"<p>Ready to start. Select a model and run a worker:</p>{step_actions(run_button(identifier))}<p>Or use the command:</p>{start}{drop}"
+        return "<p>Ready to start. Tell your AI agent to do the work, or run a worker:</p>" + start
+    again = "<p>Remove the blocker. Then run the ticket again:</p>" if state == "Blocked" else "<p>Run the ticket again:</p>"
+    return again + (f"{step_actions(run_button(identifier))}<p>Or use the command:</p>" if live else "") + start + drop
 
 
 def render_attempt(root, ticket, attempt, handoff_body, run, *, live, activity, newest, outdated=None):
@@ -499,7 +540,17 @@ def render_attempt(root, ticket, attempt, handoff_body, run, *, live, activity, 
     ), notices
 
 
-def render_ticket(root, ticket, body, attempts, tickets, runs, all_attempts, merged, *, live=False, activity=True):
+def ticket_worker(root, identifier, latest, control_token):
+    """The question form and the stop button of a ticket's worker, or None if no monitor follows it."""
+    handoff = attempt_path(root, identifier, latest["attempt"])
+    try:
+        runtime = read_runtime(handoff)
+        return live_worker(identifier, latest["attempt"], handoff, runtime, control_token)[3:] if monitor_active(runtime) else None
+    except (OSError, ValueError, KeyError, TypeError, WorkflowError):
+        return None
+
+
+def render_ticket(root, ticket, body, attempts, tickets, runs, all_attempts, merged, *, live=False, activity=True, control_token=None):
     identifier = html_text(ticket["id"])
     created, updated, completed = ticket_times(ticket, attempts)
     state = ticket_state(ticket, attempts, tickets, all_attempts)
@@ -516,7 +567,7 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, all_attempts, mer
         "In Progress": notices[0][0] if notices else "",
         "Blocked": " · ".join(waiting_note(item, tickets, merged, f"Waiting for {item}") for item in waiting) if waiting else
                    waiting_note(waiting_start, tickets, merged, f"Waiting for {waiting_start} to pass") if waiting_start else latest.get("blocker"),
-        "In Review": "Already merged. Record it to finish." if ticket["id"] in merged else "",
+        "In Review": "Merged, but not recorded." if ticket["id"] in merged else "",
         "Needs Work": review.get("notes") if isinstance(review, dict) else latest.get("summary"),
     }
     note = f"<p class='card-note'>{html_text(notes[state])}</p>" if notes.get(state) else ""
@@ -538,7 +589,7 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, all_attempts, mer
         )
     if merge and merge.get("cleanup_error"):
         if live and merge.get("only_ignored_files"):
-            merge_html += ("<p>The worktree was kept, because it has files that Git ignores.</p>"
+            merge_html += ("<p>bb_mini kept the worktree, because it contains files that Git ignores.</p>"
                            + ticket_button("clean", ticket["id"], "Delete worktree"))
         else:
             merge_html += f"<p class='callout needs-work'>{html_text(merge['cleanup_error'])}</p>"
@@ -549,7 +600,8 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, all_attempts, mer
     title = html_text(ticket["title"])
     dates = "".join(f"<dt>{label}</dt><dd>{time_html(value)}</dd>" for label, value in
                     (("Created", created), ("Updated", updated), ("Cancelled" if cancelled else "Completed", completed)) if value or label not in ("Completed", "Cancelled"))
-    step = next_step(root, ticket["id"], state, latest, waiting, notices, tickets, merged, live=live, waiting_start=waiting_start)
+    step = next_step(root, ticket["id"], state, latest, waiting, notices, tickets, merged, live=live, waiting_start=waiting_start,
+                     worker=ticket_worker(root, ticket["id"], latest, control_token) if live and state == "In Progress" else None)
     totals = render_ticket_totals([runs[key] for attempt, _ in attempts if (key := (ticket["id"], attempt["attempt"])) in runs], attempts)
     # The drawer already shows the title, which bb writes as the first heading.
     description = markdown_html(re.sub(r"\A\s*# [^\n]*\n", "", body))
@@ -574,31 +626,39 @@ def run_form(root, control_token):
     close = "<button type='button' data-run-cancel>Cancel</button>"
     if not choices or not control_token:
         cli = "./.bb/bb" if root.name == ".bb" else "./bb"
-        return ("<p>No models to choose from. Install Codex, Claude Code, or Antigravity, sync its models, then reload the Board:</p>"
-                f"{command_html(f'{cli} models')}<div class='confirm-actions'>{close}</div>")
+        return ("<p>No models to choose from. Install Codex, Claude Code, or Antigravity. Then sync the models, or use the command:</p>"
+                f"{command_html(f'{cli} models')}<p id='run-error' class='notice' role='alert' hidden></p>"
+                f"<div class='confirm-actions'>{close}<button type='button' class='primary' data-sync-models>Sync models</button></div>")
     return (f"<form id='run-form' action='/workers/run' method='post' data-choices='{html_text(json.dumps(choices))}'>"
             f"<input type='hidden' name='token' value='{html_text(control_token)}'><input type='hidden' name='ticket'>"
             "<label>CLI <select name='provider' required></select></label><label>Model <select name='model' required></select></label>"
             "<label>Effort <select name='effort' required></select></label>"
+            "<p class='panel-note sync-note'>Is a model not in the list? <button type='button' class='quiet' data-sync-models>Sync models</button></p>"
             "<label>Start from <select name='start' required></select></label>"
             "<p id='run-start-note' class='callout needs-work' hidden></p>"
             "<div id='run-cleanup' class='cleanup' hidden><label class='run-check'><input type='checkbox' name='clean' value='1'> <span></span></label>"
             "<p class='panel-note'></p></div>"
+            "<label>Note for the worker (optional) <textarea name='note' rows='2' maxlength='4000'></textarea></label>"
             "<p class='panel-note'>The worker gets full permission, which is not limited to this project. It uses your CLI account.</p>"
             "<p id='run-error' class='notice' role='alert' hidden></p>"
             f"<div class='confirm-actions'>{close}<button type='submit' class='primary'>Run worker</button></div></form>")
 
 
 def ticket_dialog(control_token):
-    """Confirms a change to a ticket. Only a cancellation shows the reason and the worktrees."""
+    """Confirms a change to a ticket. The script shows only the fields that the change needs."""
     return ("<dialog id='ticket-dialog' class='confirm-dialog' aria-labelledby='ticket-dialog-title'><h2 id='ticket-dialog-title'></h2>"
             "<p id='ticket-dialog-message'></p><form id='ticket-form' method='post'>"
             f"<input type='hidden' name='token' value='{html_text(control_token or '')}'>"
             "<input type='hidden' name='ticket'><input type='hidden' name='needed'>"
-            "<label>Reason <textarea name='reason' rows='2' maxlength='500'></textarea></label>"
+            "<label>Result <select name='result'><option value='BLOCKED'>Blocked: something prevented the work</option>"
+            "<option value='FAIL'>Failed: the work is not correct</option></select></label>"
+            "<label>Merge method <select name='method'></select></label>"
+            "<label><span></span><textarea name='reason' rows='3'></textarea></label>"
+            "<p class='callout needs-work' data-warning hidden></p>"
             "<div class='cleanup' hidden><label class='run-check'><input type='checkbox' name='clean' value='1'> <span></span></label>"
             "<p class='panel-note'></p></div><p class='notice' role='alert' hidden></p>"
-            "<div class='confirm-actions'><button type='button' data-ticket-close>Keep as is</button><button type='submit'></button></div></form></dialog>")
+            "<div class='confirm-actions'><button type='button' data-ticket-close>Keep as is</button>"
+            "<button type='submit' data-accept></button><button type='submit' name='next' value='run' hidden>Save and run again</button></div></form></dialog>")
 
 
 def load_catalog(root):
@@ -636,7 +696,8 @@ def render_board(root, *, live=False, activity=True, control_token=None):
     for identifier, handoffs in attempts.items():
         ticket, body = records[identifier]
         try:
-            state, updated, card = render_ticket(root, ticket, body, handoffs, tickets, runs, attempts, merged, live=live, activity=activity)
+            state, updated, card = render_ticket(root, ticket, body, handoffs, tickets, runs, attempts, merged, live=live, activity=activity,
+                                                 control_token=control_token)
         except (OSError, WorkflowError, KeyError, TypeError, ValueError):
             skipped.append(identifier)
             continue
@@ -654,9 +715,9 @@ def render_board(root, *, live=False, activity=True, control_token=None):
             f"<h2>{state} <span>{len(cards)}</span></h2><div class='lane-cards'>{content}</div>"
             f"<p class='lane-empty'>No tickets</p>{more}</section>"
         )
-    empty = "" if tickets else "No tickets yet. Ask your AI agent to create one, or run bb new."
+    empty = "" if tickets else "There are no tickets. Tell your AI agent to create one, or run bb new."
     if skipped:
-        empty = f"Could not read the ticket or handoffs for {', '.join(skipped)}. Check the Markdown records."
+        empty = f"Could not read the ticket or handoffs for {', '.join(skipped)}. Correct the Markdown records."
     mode = (
         '<button id="refresh-board" class="icon-button" type="button" aria-label="Refresh" title="Refresh"><span aria-hidden="true">↻</span></button>'
         if live else ""
@@ -946,33 +1007,47 @@ def serve_board(root, port=None):
             if not self.local_host():
                 self.send_error(403)
                 return
-            if self.path not in ("/worker-monitors/stop", "/worker-monitors/recover", "/worker-monitors/answer", "/workers/run",
-                                 "/tickets/cancel", "/tickets/reopen", "/tickets/release", "/tickets/close", "/tickets/clean"):
+            if (self.path not in ("/worker-monitors/stop", "/worker-monitors/recover", "/worker-monitors/answer", "/workers/run", "/models/sync")
+                    and self.path not in {f"/tickets/{action}" for action in TICKET_ACTIONS}):
                 self.send_error(404)
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                limit = 65536 if self.path in ("/worker-monitors/answer", "/tickets/cancel") else 4096
+                limit = 65536 if self.path in ("/worker-monitors/answer", "/workers/run") or self.path.startswith("/tickets/") else 4096
                 if not 0 < length <= limit or self.headers.get_content_type() != "application/x-www-form-urlencoded":
                     raise ValueError
-                fields = parse_qs(self.rfile.read(length).decode("ascii"), max_num_fields=512 if self.path == "/worker-monitors/answer" else 7)
+                fields = parse_qs(self.rfile.read(length).decode("ascii"), max_num_fields=512 if self.path == "/worker-monitors/answer" else 10)
                 token = fields["token"][0].encode("ascii")
                 if not compare_digest(token, control_token.encode("ascii")):
                     self.send_error(403)
                     return
+                if self.path == "/models/sync":
+                    self.send_content(json.dumps(sync_models(root)), mime="application/json")
+                    return
                 identifier = ticket_id(fields["ticket"][0])
                 if self.path == "/workers/run":
+                    note = fields.get("note", [""])[0].replace("\r\n", "\n").strip()
+                    if len(note) > 4000:
+                        raise WorkflowError("Write a note of 4000 characters or less.")
                     sequence = launch_worker(root, identifier, load_catalog(root), fields["provider"][0], fields["model"][0],
-                                             fields.get("effort", [""])[0], fields["start"][0], clean_previous="clean" in fields)
+                                             fields.get("effort", [""])[0], fields["start"][0], clean_previous="clean" in fields, note=note)
                     self.send_content(f"Started {identifier} H-{sequence}.", 202, "text/plain")
                     return
                 if self.path.startswith("/tickets/"):
                     action = self.path.rpartition("/")[2]
-                    reason = " ".join(fields.get("reason", [""])[0].split())
-                    if action == "cancel" and not 0 < len(reason) <= 500:
-                        raise WorkflowError("Give a reason of up to 500 characters.")
-                    change_ticket(root, identifier, action, reason=reason, clean="clean" in fields,
-                                  needed=ticket_id(fields["needed"][0]) if action == "release" else str(int(fields["needed"][0])) if action == "close" else "")
+                    reason = fields.get("reason", [""])[0].replace("\r\n", "\n").strip()
+                    if action == "cancel":
+                        reason = " ".join(reason.split())
+                    longest = TICKET_ACTIONS[action]
+                    if longest and not 0 < len(reason) <= longest:
+                        raise WorkflowError(f"Write a text of 1 to {longest} characters.")
+                    choice = {"merge": "method", "result": "result"}.get(action)
+                    choice = fields[choice][0] if choice else ""
+                    if choice not in {"merge": METHODS, "result": ("FAIL", "BLOCKED")}.get(action, ("",)):
+                        raise ValueError
+                    needed = (ticket_id(fields["needed"][0]) if action == "release" else
+                              str(int(fields["needed"][0])) if action in ("close", "merge", "request-changes", "result") else "")
+                    change_ticket(root, identifier, action, reason=reason, clean="clean" in fields, needed=needed, choice=choice)
                     self.send_content(f"Changed {identifier}.", 202, "text/plain")
                     return
                 sequence = int(fields["attempt"][0])
@@ -1021,7 +1096,8 @@ def serve_board(root, port=None):
                 return
             url = urlsplit(self.path)
             params = parse_qs(url.query)
-            if url.path not in ("/", "/worker-events", "/worker-monitors", "/worker-evidence", "/worker-activity", "/boards", "/board-status", "/run-options", "/cancel-options"):
+            if url.path not in ("/", "/worker-events", "/worker-monitors", "/worker-evidence", "/worker-activity", "/boards", "/board-status", "/run-options", "/cancel-options",
+                                "/merge-options"):
                 self.send_error(404)
                 return
             try:
@@ -1031,8 +1107,8 @@ def serve_board(root, port=None):
                 if url.path == "/board-status":
                     self.send_content(json.dumps(board_status(root)), mime="application/json")
                     return
-                if url.path in ("/run-options", "/cancel-options"):
-                    options = start_options if url.path == "/run-options" else cancel_options
+                if url.path in ("/run-options", "/cancel-options", "/merge-options"):
+                    options = {"/run-options": start_options, "/cancel-options": cancel_options, "/merge-options": merge_options}[url.path]
                     try:
                         self.send_content(json.dumps(options(root, ticket_id(params["ticket"][0]))), mime="application/json")
                     except WorkflowError as error:

@@ -1,133 +1,149 @@
 # Tickets
 
-A ticket describes the work. Each attempt at it is a handoff, numbered `H-1`, `H-2`, and so on.
+A ticket describes the work. Each attempt at the work is a handoff, with the number `H-1`, `H-2`, and so on. The README shows [the flow of a ticket](../README.md#the-flow-of-a-ticket).
 
 | State | Meaning |
 | --- | --- |
-| Ready | Can be assigned |
-| In Progress | An attempt is assigned or running |
-| In Review | The attempt passed and waits for your review |
+| Ready | A worker can start |
+| In Progress | An attempt is assigned or runs |
+| In Review | The attempt passed and waits for your decision |
 | Needs Work | The attempt failed, or you requested changes |
-| Blocked | A blocker or an unfinished dependency |
-| Done | The merge is recorded |
+| Blocked | A worker found a blocker, or the ticket waits for another ticket |
+| Done | The work is merged, closed without a merge, or cancelled |
 
 ## Create a ticket
 
 ```sh
 ./.bb/bb new T-1 \
   --title "Validate save files" \
-  --description "Check a save before replacing the current game state." \
-  --acceptance "An invalid save leaves the active game intact." \
+  --description "Check a save before it replaces the current game state." \
+  --acceptance "An invalid save does not change the active game." \
   --check "Run the save-file tests." \
   --allowed-file "src/save_loader.py" \
   --spec "docs/save-format.md" \
   --type bug --domain backend --difficulty easy
 ```
 
-- A title, a description, and an acceptance criterion are required.
-- Repeat `--acceptance`, `--check`, `--allowed-file`, or `--attach` for more entries.
-- `--depends-on T-2` blocks the ticket until T-2 is done. The worker's starting point must then contain T-2's merge.
-- `--starts-from T-2` blocks the ticket only until T-2 passes. Its workers then start from T-2's commit, before T-2 is merged. Set it on an existing ticket with `bb touch T-1 --starts-from T-2`, or remove it with `none`. A ticket can start from one ticket only. Merge T-2 first, because the later pull request also contains its changes.
-- `--type`, `--domain`, and `--difficulty` group similar work in [Performance](board.md#performance). Domains are `frontend`, `backend`, `full-stack`, `infrastructure`, `data`, and `general`. Difficulties are `easy`, `medium`, and `hard`.
-- An ID is uppercase letters or digits, starting with a letter, then a hyphen and a number: `T-1`, `UI-2`.
+- A title, a description, and an acceptance criterion are necessary.
+- To add more entries, repeat `--acceptance`, `--check`, `--allowed-file`, or `--attach`.
+- `--type`, `--domain`, and `--difficulty` group similar work in [Performance](board.md#performance). The domains are `frontend`, `backend`, `full-stack`, `infrastructure`, `data`, and `general`. The difficulties are `easy`, `medium`, and `hard`.
+- An ID has uppercase letters or digits, a hyphen, and a number, such as `T-1` or `UI-2`. The first character is a letter.
 
-The worker must prove each acceptance criterion before it can report `PASS`, so write criteria that can be tested. [How this works](worker-monitor.md#checks-and-proof) Allowed files and checks guide the worker; bb_mini does not enforce them. The Board flags changes outside the allowed files.
+A worker must prove each acceptance criterion before it can report `PASS`. Write criteria that you can test. [How this works](worker-monitor.md#checks-and-proof) Allowed files and checks are only guidance for the worker. The Board shows changes that are not in the allowed files.
 
-To edit a ticket, change its Markdown, then run `./.bb/bb touch T-1` to record the time.
+To edit a ticket, change its Markdown. Then run `./.bb/bb touch T-1` to record the time.
+
+### Wait for another ticket
+
+| Option | The ticket waits until | The worker starts from |
+| --- | --- | --- |
+| `--depends-on T-2` | T-2 is done | A branch that has the merge of T-2 |
+| `--starts-from T-2` | T-2 passes | The commit of T-2, before its merge |
+
+- A ticket can start from one ticket only.
+- Merge T-2 first, because the later pull request also has the changes of T-2.
+- To change a ticket, run `bb touch T-1 --starts-from T-2`. Use `none` to remove it.
+- bb_mini refuses dependencies that make tickets wait for each other.
 
 ## Assign a worker
 
-`bb run` assigns and launches in one command. [Workers](worker-monitor.md#launch-a-worker)
+`bb run` assigns the ticket and starts the worker with one command. [Workers](worker-monitor.md#launch-a-worker)
 
-To assign without launching:
+To assign without a start:
 
 ```sh
 ./.bb/bb assign T-1 MODEL_ID-high --provider codex --model MODEL_ID --effort high --note "Start with the loader."
 ```
 
-This creates `.bb/handoffs/T-1/H-1.md`. A ticket has one active attempt at a time. Model and effort here are a record only; the worker command's own flags set them.
+This command creates `.bb/handoffs/T-1/H-1.md`. A ticket has only one active attempt. The model and effort here are only a record. The flags of the worker command set them.
 
 ## Record a result
 
-A monitored worker submits its own verdict with `bb report`. Use `bb result` when it could not:
+A monitored worker submits its own verdict with `bb report`. If it did not, select **Record result** [on the Board](board.md#record-a-missing-result), or use `bb result`:
 
 ```sh
 ./.bb/bb result T-1 1 PASS \
-  --summary "An invalid save leaves the active game intact." \
+  --summary "An invalid save does not change the active game." \
   --check "Save-file tests passed." \
   --reference "https://github.com/OWNER/REPO/pull/12" \
   --evidence "https://example.com/test-report"
 ```
 
-| Result | Requires | Ticket moves to |
+| Result | Necessary data | The ticket moves to |
 | --- | --- | --- |
 | `PASS` | Summary, check, evidence, and a pull request or commit | In Review |
-| `FAIL` | Summary and evidence | Needs Work |
+| `FAIL` | Summary, and evidence if there is no recorded output | Needs Work |
 | `BLOCKED` | Summary and `--blocker` | Blocked |
 
-Evidence is an HTTP(S) URL or a nonempty file in the attempt's evidence directory. `./.bb/bb evidence-dir T-1 1` prints that directory. A `PASS` from a worktree also requires its changes to be committed.
+Evidence is a URL or a file in the evidence directory of the attempt. To see that directory, run `./.bb/bb evidence-dir T-1 1`. For a `PASS` from a worktree, commit the changes first.
 
-bb_mini checks that evidence exists, not that it proves the claim. It adds a warning to a `PASS` when the worker made no commits or did not end normally.
+bb_mini makes sure that the evidence exists. It does not know if the evidence is good. It adds a warning to a `PASS` if the worker made no commits or did not end correctly.
 
 ## Review and merge
 
-To return a passing attempt:
+Do these steps [on the Board](board.md#examine-and-merge), or use the commands.
+
+To request changes:
 
 ```sh
-./.bb/bb request-changes T-1 --attempt 1 --notes "Add coverage for a truncated save file."
+./.bb/bb request-changes T-1 --attempt 1 --notes "Add a test for a save file that is not complete."
 ```
 
-Then run another attempt. The new handoff links to the previous one.
+Then run the ticket again. The new handoff has a link to the last one.
 
-To accept it, merge the change with Git and record the merge. `done` fetches the target branch itself:
+To accept the work, merge the change with Git or GitHub. bb_mini then [records the merge](#merges-that-bb_mini-records). To record it now:
 
 ```sh
 ./.bb/bb done T-1 --merge-ref MERGE_COMMIT_SHA
 ```
 
-For a monitored ticket, `done` first verifies that the reviewed changes are in the integration branch, including exact squash merges. For a GitHub.com project, the passing report must reference the pull request; `done` then uses `gh` to match the pull request and requires passing CI on the reviewed commit.
+For a monitored ticket, `done` makes sure that the target branch has the reviewed changes. For a GitHub.com project, it also uses `gh` to make sure that:
 
-If the worker made no commits, as in a test or research ticket, there is nothing to merge. Close the ticket after your review:
+- the pull request in the report is merged and has the reviewed commit
+- CI passed on that commit
+
+If the worker made no commits, there is nothing to merge. This is usual for a test or research ticket. Examine the result, then close the ticket:
 
 ```sh
 ./.bb/bb done T-1 --no-merge
 ```
 
-bb_mini refuses this when the attempt has commits, including those continued from an earlier attempt.
+bb_mini refuses this command if the attempt has commits.
 
-After the ticket is closed, `done` removes the attempt's worktree, branch, and submitted evidence files. Handoffs and telemetry stay.
+Then `done` deletes the worktree, the local branch, and the submitted evidence files. It keeps the handoffs and the telemetry.
 
-- Local changes, unmerged commits, or unreported evidence files stop the cleanup. Save what you need and run the same command again.
-- If only files ignored by Git remain, add `--discard-ignored` to delete them. Check for files such as `.env` first.
-- Handoffs that were never monitored are not verified. Their evidence is kept.
+- Local changes, commits that are not merged, or unknown evidence files stop the cleanup. Save what you need and run the command again.
+- If only files that Git ignores remain, add `--discard-ignored` to delete them. Look for files such as `.env` first.
+- bb_mini does not verify handoffs without a monitor, and it keeps their evidence.
 
-### Merges recorded for you
+### Merges that bb_mini records
 
-You rarely need to run `done` yourself. While the Board is open, it fetches the target branch every five minutes and records merges it finds, with the same checks. `bb run` and `bb assign` do this for the tickets that the new one waits for. Waiting tickets become **Ready**; they never start on their own.
+Usually you do not run `done`. An open Board gets the target branch every five minutes and records the merges that it finds. `bb run` and `bb assign` do the same for the tickets that the new ticket waits for. Tickets that waited become **Ready**. They do not start automatically.
 
-- If a check refuses the merge, for example because CI failed, the ticket shows the reason.
-- If a worktree still has files ignored by Git, the merge is recorded and the worktree stays. Open the ticket and select **Delete worktree**.
-- A ticket without commits has no merge to find. Review it, then select **Close ticket**.
+- If a check refuses the merge, the ticket shows the reason.
+- If a worktree has files that Git ignores, bb_mini records the merge and keeps the worktree. Open the ticket and select **Delete worktree**.
+- A ticket without commits has no merge. Examine it, then select **Close ticket**.
 
 ## Cancel a ticket
 
-Close a ticket that is no longer needed. On the Board, open it and select **Cancel ticket**, or run:
+If a ticket is no longer necessary, select **Cancel ticket** on the Board, or run:
 
 ```sh
 ./.bb/bb cancel T-1 --reason "Replaced by T-4"
 ```
 
-It moves to **Done** with the label **Cancelled**, and does not count as done in the progress or in Performance. Its handoffs, logs, and cost stay. Add `--clean` to delete its worktrees, including files ignored by Git; uncommitted work and branches with unmerged commits are kept. `./.bb/bb cancel T-1 --undo`, or **Reopen ticket** on the Board, reopens it.
+The ticket moves to **Done** with the label **Cancelled**. It does not count as done in the progress or in Performance. bb_mini keeps its handoffs, logs, and cost.
 
-Tickets that wait for a cancelled ticket stay **Blocked**, because they may need its work. If they do not, open each one and select **Stop waiting**, or run:
+- `--clean` deletes its worktrees and the files in them that Git ignores. bb_mini keeps uncommitted work and branches with commits that are not merged.
+- `./.bb/bb cancel T-1 --undo` opens the ticket again.
+
+Tickets that wait for a cancelled ticket stay **Blocked**, because they can need its work. If they do not, select **Stop waiting** in each one, or run:
 
 ```sh
 ./.bb/bb touch T-2 --drop-dependency T-1
 ./.bb/bb touch T-3 --starts-from none
 ```
 
-bb_mini refuses dependencies that would make tickets wait for each other.
-
 ## File format
 
-Tickets and handoffs are Markdown with one line of JSON metadata between two `---` lines. Edit the body freely, and use the CLI for assignments, results, reviews, and merges.
+Tickets and handoffs are Markdown files. One line of JSON metadata is between two `---` lines. You can edit the text below it. Use the Board or the CLI for assignments, results, reviews, and merges.

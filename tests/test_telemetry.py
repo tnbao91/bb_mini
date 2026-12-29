@@ -540,7 +540,7 @@ class TelemetryTests(unittest.TestCase):
                         time.sleep(0.05)
                     self.assertTrue(follow_file.exists())
                     monitors = render_monitors(self.root, {"T-8": load_attempts(self.root, "T-8")}, "test-token")
-                    self.assertIn("A recovery monitor is following its output", monitors)
+                    self.assertIn("A recovery monitor follows its output", monitors)
                     second.touch()
                     deadline = time.monotonic() + 8
                     while time.monotonic() < deadline:
