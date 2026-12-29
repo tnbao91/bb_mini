@@ -42,6 +42,22 @@ curl -fsSL https://raw.githubusercontent.com/tnbao91/bb_mini/main/install.sh | s
 
 This worker command gives Codex full permission. Read about [worker permissions](docs/worker-monitor.md#worker-permissions) first, or choose a narrower mode.
 
+## The Board
+
+**Open a ticket** to see the next step, the worker's checks, and its evidence.
+
+![A ticket in review with its next step, checks, and evidence](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/ticket.png)
+
+**Workers** shows who needs you. Answer a question or stop a worker from here.
+
+![The Workers tab with a question waiting for an answer](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/workers.png)
+
+**Performance** compares the time, context, tokens, and cost of each model on your own tickets.
+
+![The Performance tab with totals, models, and runs](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/performance.png)
+
+The screenshots show sample data.
+
 ## Documentation
 
 | Guide | Covers |
