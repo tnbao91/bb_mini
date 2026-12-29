@@ -585,7 +585,8 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, all_attempts, mer
         checks = ", ".join(f"{check['name']} ({check['outcome']})" for check in proof["checks"])
         merge_html += (
             f"<p>Verified GitHub pull request · {evidence_link(proof['pr'])}</p>"
-            f"<p>CI on <code>{html_text(proof['head'])}</code> · {html_text(checks)}</p>"
+            + (f"<p>CI on <code>{html_text(proof['head'])}</code> · {html_text(checks)}</p>" if checks else
+               f"<p>No CI ran on <code>{html_text(proof['head'])}</code>.</p>")
         )
     if merge and merge.get("cleanup_error"):
         if live and merge.get("only_ignored_files"):

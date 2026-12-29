@@ -38,7 +38,7 @@ elif args[:2] == ["repo", "view"]:
     print(json.dumps(state["repository"]))
 elif args[0] == "api":
     head = state["pull"]["headRefOid"]
-    print(json.dumps([{"check_runs": [{"name": "Tests", "head_sha": head, "status": "completed", "conclusion": state["ci"]}]}]
+    print(json.dumps([{"check_runs": [{"name": "Tests", "head_sha": head, "status": "completed", "conclusion": state["ci"]}] if state["ci"] else []}]
                      if "/check-runs?" in args[1] else [{"sha": head, "statuses": []}]))
 else:
     assert args[:2] == ["pr", "merge"] and args[4:] == ["--match-head-commit", state["pull"]["headRefOid"]], args

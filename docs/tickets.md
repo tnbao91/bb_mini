@@ -100,7 +100,9 @@ To accept the work, merge the change with Git or GitHub. bb_mini then [records t
 For a monitored ticket, `done` makes sure that the target branch has the reviewed changes. For a GitHub.com project, it also uses `gh` to make sure that:
 
 - the pull request in the report is merged and has the reviewed commit
-- CI passed on that commit
+- CI passed on that commit, if CI ran on it
+
+If no CI ran, bb_mini records the merge, and the ticket shows that there was no CI.
 
 If the worker made no commits, there is nothing to merge. This is usual for a test or research ticket. Examine the result, then close the ticket:
 

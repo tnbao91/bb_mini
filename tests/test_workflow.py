@@ -857,7 +857,13 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
         self.assertIn("did not find this work in main", answer)
         self.assertEqual(json.loads(state.read_text())["pull"]["state"], "OPEN")
 
+        # Some projects run no CI on a pull request. The user decides, and the ticket says so afterwards.
+        state.write_text(json.dumps({**good, "ci": None}))
+        options = json.loads(read("/merge-options?ticket=T-1"))
+        self.assertEqual(options["problems"], [])
+        self.assertIn("No CI ran on this commit.", options["warning"])
         self.assertEqual(change("/tickets/merge", ticket="T-1", needed="1", method="squash"), (202, "Changed T-1."))
+        self.assertIn("No CI ran on <code>", read())
         merge = self.ticket_data("T-1")["merge"]
         self.assertEqual((merge["github"]["pr"], merge["cleanup"]), (pr, "complete"))
         self.assertEqual(change("/tickets/merge", ticket="T-1", needed="1", method="squash")[0], 409)
@@ -1347,7 +1353,7 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
             for checks, reason in (
                 ([{**check, "head_sha": merged}], "for a different commit"),
                 ([{**check, "status": "in_progress", "conclusion": None}], "has not passed"),
-                ([], "no successful CI check"),
+                ([{**check, "conclusion": "skipped"}], "no successful CI check"),
             ):
                 runs.write_text(json.dumps([{"check_runs": checks}]), encoding="utf-8")
                 result = self.run_cli(self.cli, "done", "T-1", "--merge-ref", merged, status=1)

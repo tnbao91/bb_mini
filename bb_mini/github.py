@@ -35,6 +35,7 @@ def github_json(project, env, *args):
 
 
 def verified_checks(project, env, repository, head):
+    """The CI checks of a commit, which must all have passed. The list is empty if no CI ran on it."""
     prefix = f"repos/{repository}/commits/{head}"
     options = ("--hostname", "github.com", "--paginate", "--slurp")
     runs = github_json(project, env, "api", f"{prefix}/check-runs?filter=latest&per_page=100", *options)
@@ -57,7 +58,7 @@ def verified_checks(project, env, repository, head):
     for check in checks:
         if check["outcome"] not in {"SUCCESS", "NEUTRAL", "SKIPPED"}:
             raise WorkflowError(f"GitHub check {check['name']} has not passed ({check['outcome']}).")
-    if not any(check["outcome"] == "SUCCESS" for check in checks):
+    if checks and not any(check["outcome"] == "SUCCESS" for check in checks):
         raise WorkflowError("GitHub has no successful CI check for the reviewed worker commit.")
     return checks
 
@@ -150,20 +151,21 @@ def merge_options(root, identifier):
             (data.get("reviewDecision") in ("REVIEW_REQUIRED", "CHANGES_REQUESTED"), "GitHub requires an approved review."),
             (not methods, "This repository permits only rebase merges, and bb_mini cannot verify a rebase of more than one commit."),
         ) if wrong]
+        warnings = []
         if data["state"] == "OPEN" and not data["isDraft"]:
             try:
-                verified_checks(project, env, pull[1], attempt["worker_head"])
+                if not verified_checks(project, env, pull[1], attempt["worker_head"]):
+                    warnings.append("No CI ran on this commit. Examine the checks of the worker before you merge.")
             except WorkflowError as error:
                 problems.append(str(error))
             if data["mergeStateStatus"] == "BLOCKED" and not problems:
                 problems.append("The branch rules on GitHub prevent this merge.")
         base = attempt.get("built_on") or {}
-        warning = None
         if base.get("ticket") and base["ticket"] != identifier and not load_ticket(root, base["ticket"])[0].get("merge"):
-            warning = f"This pull request also contains the changes of {base['ticket']}, which is not merged. Merge {base['ticket']} first."
+            warnings.append(f"This pull request also contains the changes of {base['ticket']}, which is not merged. Merge {base['ticket']} first.")
         return {"attempt": attempt["attempt"], "number": data["number"], "title": data["title"], "url": data["url"], "branch": branch,
                 "methods": methods, "default": default if any(item["value"] == default for item in methods) else None,
-                "problems": problems, "warning": warning}
+                "problems": problems, "warning": " ".join(warnings) or None}
     except (AttributeError, KeyError, TypeError, ValueError) as error:
         raise WorkflowError("GitHub returned incomplete pull request data.") from error
 

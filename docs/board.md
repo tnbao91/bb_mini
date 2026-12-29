@@ -74,8 +74,10 @@ Open a ticket to see its buttons below **Next step**. The cards on the Board hav
 
 - the pull request is a draft, is closed, or has conflicts
 - the pull request does not have the commit that the worker submitted
-- a CI check failed, continues to run, or is missing
+- a CI check failed or continues to run
 - the branch rules or a necessary review prevent the merge
+
+If no CI ran on the commit, the dialog shows a warning, and you can merge. Examine the checks of the worker first.
 
 bb_mini uses your `gh` account. It does not bypass the branch rules. It does not delete the remote branch.
 
