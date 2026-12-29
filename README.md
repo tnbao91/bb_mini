@@ -11,7 +11,7 @@ Coordinate coding agents from your terminal. Write tickets in Markdown, run Code
 
 ## Install
 
-Run from the root of a Git project. Requires macOS or Linux, Python 3.10 or later, and `curl`.
+Run from the root of a Git project. Requires macOS or Linux, Python 3.12 or later, and `curl`.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/tnbao91/bb_mini/main/install.sh | sh

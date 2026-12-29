@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- macOS or Linux, Python 3.10 or later, and `curl`
+- macOS or Linux, Python 3.12 or later, and `curl`
 - A Git project with at least one commit, to run workers
 - A signed-in Codex, Claude Code, or Antigravity CLI for each provider you use
 - GitHub CLI (`gh`), signed in, to [verify merges](tickets.md#review-and-merge) of a GitHub.com project

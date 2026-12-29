@@ -82,8 +82,8 @@ import shutil
 import sys
 import tarfile
 
-if sys.version_info < (3, 10):
-    raise SystemExit("Python 3.10 or later is required.")
+if sys.version_info < (3, 12):
+    raise SystemExit("Python 3.12 or later is required.")
 
 archive, staging = map(Path, sys.argv[1:])
 with tarfile.open(archive, mode="r:gz") as source:
