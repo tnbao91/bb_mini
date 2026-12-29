@@ -21,7 +21,7 @@ from bb_mini.workers.trace import follow_recovery, recover_trace, snapshot
 from bb_mini.evidence import cleanup_evidence, evidence_dir, normalize_evidence
 from bb_mini.board.server import render_board, serve_board, stop_board
 from bb_mini.checks import (
-    acceptance_criteria, check_line, head_tree, parse_proofs, passing_problems, read_checks, run_check,
+    SKIPS, acceptance_criteria, check_line, head_tree, missing_proof, parse_proofs, parse_skips, passing_problems, read_checks, run_check,
 )
 from bb_mini.github import verify_github_pr
 from bb_mini.install import init_project, update_project
@@ -174,7 +174,7 @@ def active_attempt(root, identifier, sequence):
     return attempt, body
 
 
-RESULT_FIELDS = ("result", "summary", "check", "reference", "blocker", "branch", "evidence", "next_step", "criterion", "no_check_reason")
+RESULT_FIELDS = ("result", "summary", "check", "reference", "blocker", "branch", "evidence", "next_step", "criterion", "skip")
 
 
 def pass_warnings(root, attempt, head):
@@ -212,8 +212,10 @@ def verify_worker_pass(root, attempt, handoff, args):
     verify_committed_work(project, checkout, attempt["branch"], env)
     criteria = attempt.get("acceptance_at_launch") or []
     problems = [] if args.reference else ["Add --reference with the pull request URL or commit."]
-    problems += passing_problems(read_checks(handoff), criteria, parse_proofs(args.criterion, criteria), args.evidence,
-                                 head_tree(checkout, env), unchecked=bool(args.no_check_reason))
+    checks = read_checks(handoff)
+    missing = missing_proof(load_ticket(root, attempt["ticket_id"])[0], checks, args.evidence) - set(parse_skips(args.skip))
+    problems += passing_problems(checks, criteria, parse_proofs(args.criterion, criteria), args.evidence,
+                                 head_tree(checkout, env), missing=missing)
     if problems:
         raise WorkflowError("PASS is not proven yet:\n- " + "\n- ".join(problems))
 
@@ -259,8 +261,9 @@ def finish_attempt(root, args, *, reported_by_worker=False):
             if reported_by_worker:
                 verify_worker_pass(root, attempt, path, args)
         warnings = pass_warnings(root, attempt, attempt.get("worker_head")) if args.result == "PASS" else []
-        if args.result == "PASS" and getattr(args, "no_check_reason", None):
-            warnings.append(f"No check was run: {args.no_check_reason}")
+        if args.result == "PASS" and reported_by_worker:
+            skips, missing = parse_skips(args.skip), missing_proof(load_ticket(root, args.ticket)[0], checks, args.evidence)
+            warnings += [f"{label}: {skips[kind]}" for kind, label in SKIPS.items() if kind in missing and kind in skips]
         if warnings:
             attempt["warnings"] = warnings
             body += list_section("Review Warnings", warnings)
@@ -303,8 +306,8 @@ def report_worker_result(args):
         if args.result == "PASS":
             verify_worker_pass(root, active, handoff, args)
         args.check = [check_line(check) for check in checks] + args.check
-        if args.no_check_reason:
-            args.check.append(f"Not tested: {args.no_check_reason}")
+        args.check += [f"{SKIPS[kind]}: {reason}" for kind, reason in parse_skips(args.skip).items()
+                       if kind in missing_proof(load_ticket(root, identifier)[0], checks, args.evidence)]
         validate_result(args)
         payload = {key: getattr(args, key) for key in RESULT_FIELDS}
         atomic_write(worker_result_path(handoff), json.dumps(payload) + "\n", mode=0o600)
@@ -323,11 +326,12 @@ def apply_worker_result(root, ticket, attempt, handoff, *, worker_head):
         isinstance(payload["summary"], str) and payload["summary"].strip()
     ):
         raise WorkflowError("Invalid worker verdict or summary.")
-    if not isinstance(payload["criterion"], list) or not all(
-        isinstance(pair, list) and len(pair) == 2 and all(isinstance(text, str) for text in pair) for pair in payload["criterion"]
-    ):
-        raise WorkflowError("Invalid worker result field criterion.")
-    for key in ("reference", "blocker", "branch", "next_step", "no_check_reason"):
+    for key in ("criterion", "skip"):
+        if not isinstance(payload[key], list) or not all(
+            isinstance(pair, list) and len(pair) == 2 and all(isinstance(text, str) for text in pair) for pair in payload[key]
+        ):
+            raise WorkflowError(f"Invalid worker result field {key}.")
+    for key in ("reference", "blocker", "branch", "next_step"):
         if payload[key] is not None and not (isinstance(payload[key], str) and payload[key].strip()):
             raise WorkflowError(f"Invalid worker result field {key}.")
     for key in ("check", "evidence"):
@@ -683,7 +687,8 @@ def main():
     result_options(report)
     report.add_argument("--criterion", nargs=2, action="append", default=[], metavar=("NUMBER", "PROOF"),
                         help="What proves this acceptance criterion. Name a passing check or an evidence file.")
-    report.add_argument("--no-check-reason", type=nonempty, help="Why nothing could be tested. The reviewer sees it as a warning.")
+    report.add_argument("--skip", nargs=2, action="append", default=[], metavar=("KIND", "REASON"),
+                        help="Why proof is impossible, for checks, before-fix, or screenshot. The reviewer sees a warning.")
 
     check = commands.add_parser("check", help="Run a command in the worker's checkout and record its output and result as evidence.")
     check.add_argument("name", type=nonempty, help="Short name, such as 'Unit tests'. Reuse it to run the check again.")

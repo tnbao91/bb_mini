@@ -31,10 +31,10 @@ Run every check through bb_mini, which records the command, output, and result:
 ```
 
 - Run the ticket's **Verification Plan**, the project's existing tests and linters, and new tests for what you changed, including invalid input and failures.
-- For a bug, write the test first and record that it fails: `check --before-fix "Regression test" -- COMMAND`. Then fix the bug and run it again without `--before-fix`.
-- For a visible change, use the real interface and save a screenshot.
+- For a `bug` ticket, write the test first and record that it fails: `check --before-fix "Regression test" -- COMMAND`. Then fix the bug and run it again without `--before-fix`.
+- For a `frontend` or `full-stack` ticket, use the real interface, look at the result, and submit a screenshot. A test that only searches the source text does not show that the interface works. Take screenshots directly, not through `check`. A browser may be installed without being on `PATH`, for example in `/Applications` on macOS. Headless Chrome lays out pages at least 500 pixels wide, so for a phone, show the page in an iframe of the phone's width.
 - After a failure or any later edit, run the check again under the same name.
-- If nothing can be tested, such as a wording change, report with `--no-check-reason "Why"` and give other evidence. The reviewer sees a warning.
+- `PASS` needs all of these. If one is impossible, report with `--skip checks "Why"`, `--skip before-fix "Why"`, or `--skip screenshot "Why"`, and give other evidence. The reviewer sees a warning. For a wording change, skip the checks; do not add a check that cannot fail.
 
 ## Launch a worker
 

@@ -19,6 +19,8 @@ from bb_mini.workers.trace import redact_text
 from bb_mini.worktree import git, managed_worktree_path, project_git
 
 LOG_HEAD, LOG_TAIL = 1_000_000, 4_000_000
+PICTURES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4", ".webm")
+SKIPS = {"checks": "No check was run", "before-fix": "The bug was not shown before the fix", "screenshot": "No screenshot"}
 NOT_RUN = (126, 127, 130)  # Not executable, not found, or interrupted: a failure like this shows nothing about a bug.
 
 
@@ -173,13 +175,44 @@ def parse_proofs(pairs, criteria):
     return proofs
 
 
-def passing_problems(checks, criteria, proofs, evidence, tree, *, unchecked):
+def parse_skips(pairs):
+    skips = {}
+    for kind, reason in pairs:
+        if kind not in SKIPS or not reason.strip():
+            raise WorkflowError(f"Use --skip with {', '.join(SKIPS)}, followed by the reason.")
+        skips[kind] = reason.strip()
+    return skips
+
+
+def required_proof(ticket):
+    """What this kind of ticket must show besides passing checks."""
+    return ({"before-fix"} if str(ticket.get("type")).casefold() == "bug" else set()) | (
+        {"screenshot"} if ticket.get("domain") in ("frontend", "full-stack") else set())
+
+
+def missing_proof(ticket, checks, evidence):
+    """The kinds of proof in SKIPS that this ticket needs and the worker did not give."""
+    missing = required_proof(ticket)
+    if any(check.get("before_fix") for check in checks):
+        missing.discard("before-fix")
+    if any(entry.casefold().endswith(PICTURES) for entry in evidence):
+        missing.discard("screenshot")
+    return missing | (set() if any(not check.get("before_fix") for check in checks) else {"checks"})
+
+
+def passing_problems(checks, criteria, proofs, evidence, tree, *, missing):
     """Everything that keeps a passing verdict from being accepted, so the worker can fix it in one round."""
     problems = []
-    current = [check for check in checks if not check.get("before_fix")]
-    if not current and not unchecked:
-        problems.append('No check was run. Run the tests with: bb check "Unit tests" -- COMMAND. '
-                        "If nothing can be tested, explain why with --no-check-reason.")
+    advice = {
+        "checks": 'No check was run. Run the tests with: bb check "Unit tests" -- COMMAND.',
+        "before-fix": 'This is a bug ticket, but no test failed before the fix. On the code without the fix, run: '
+                      'bb check --before-fix "Regression test" -- COMMAND. Then run it on the fixed code under the same name.',
+        "screenshot": "This ticket changes the interface, but the evidence has no screenshot or recording of it.",
+    }
+    problems += [f'{text} If that is impossible, add --skip {kind} "WHY".' for kind, text in advice.items() if kind in missing]
+    after = {check["name"] for check in checks if not check.get("before_fix")}
+    problems += [f"{check['name']}: failed before the fix, but was not run after it. Run it again without --before-fix."
+                 for check in checks if check.get("before_fix") and check["name"] not in after]
     for check in checks:
         if not check_passed(check):
             again = ("Run it again with --before-fix on the code without the fix, under the same name." if check.get("before_fix")

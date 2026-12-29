@@ -179,11 +179,12 @@ report('--criterion', '1', 'Trust me', '--criterion', '2', 'timing.txt', '--evid
 commit('fixed, then edited')
 report(*proof)                                            # 9: the code changed after the check
 bb('check', 'Unit tests', '--', 'sh', '-c', 'echo password=hunter2; grep -q fixed feature')  # 10
-bb('check', 'Outside', '--', 'true', cwd='/')             # 11: wrong checkout
-bb('check', 'Missing', '--', 'no-such-command-here')      # 12
-report(*proof)                                            # 13: a check that cannot run
-bb('check', 'Missing', '--', 'true')                      # 14
-report(*proof)                                            # 15: accepted
+bb('check', 'Regression', *grep)                          # 11
+bb('check', 'Outside', '--', 'true', cwd='/')             # 12: wrong checkout
+bb('check', 'Missing', '--', 'no-such-command-here')      # 13
+report(*proof)                                            # 14: a check that cannot run
+bb('check', 'Missing', '--', 'true')                      # 15
+report(*proof)                                            # 16: accepted
 Path(os.environ['STEPS']).write_text(json.dumps(steps))
 """
         steps_path = self.project / "steps.json"
@@ -195,8 +196,8 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
             3: (1, "Regression: did not run before the fix (exit code 127)"), 4: (0, "failed before the fix, as it should"),
             5: (1, "failed with exit code 1"), 6: (1, "Unit tests: failed with exit code 1"), 7: (0, "Unit tests: passed"),
             8: (1, "The proof of criterion 1 must name"), 9: (1, "the code changed after this check"), 10: (0, "passed"),
-            11: (1, "Run checks inside"), 12: (127, "no-such-command-here"), 13: (1, "Missing: failed with exit code 127"),
-            14: (0, "passed"), 15: (0, "Submitted PASS"),
+            11: (0, "Regression: passed"), 12: (1, "Run checks inside"), 13: (127, "no-such-command-here"),
+            14: (1, "Missing: failed with exit code 127"), 15: (0, "passed"), 16: (0, "Submitted PASS"),
         }
         for index, (code, message) in expected.items():
             with self.subTest(step=index):
@@ -206,7 +207,7 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
         self.assertNotIn("criterion 2", steps[8][2])
         record = json.loads((self.workflow / "handoffs/T-1/H-1.md").read_text().splitlines()[1])
         self.assertEqual(record["result"], "PASS")
-        self.assertEqual([(check["name"], check["runs"]) for check in record["verified_checks"]], [("Regression", 2), ("Unit tests", 3), ("Missing", 2)])
+        self.assertEqual([(check["name"], check["runs"]) for check in record["verified_checks"]], [("Regression", 2), ("Unit tests", 3), ("Regression", 1), ("Missing", 2)])
         self.assertEqual(record["criteria"][1], {"criterion": "It is fast", "proof": "timing.txt shows it"})
         log = (self.workflow / ".evidence/T-1/H-1/check-2.log").read_text()
         self.assertIn("password=[redacted]", log)
@@ -228,11 +229,59 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
                   "from pathlib import Path\n"
                   "note = Path(os.environ['BB_EVIDENCE_DIR'], 'before-after.txt'); note.write_text('old, new')\n"
                   "subprocess.run([os.environ['BB_CLI_PATH'], 'report', 'PASS', '--summary', 'Reworded', '--reference', 'commit', "
-                  "'--no-check-reason', 'Only a comment changed', '--criterion', '1', 'before-after.txt', '--evidence', str(note)], check=True)\n")
+                  "'--skip', 'checks', 'Only a comment changed', '--criterion', '1', 'before-after.txt', '--evidence', str(note)], check=True)\n")
         run = self.run_cli(self.cli, "run", "T-1", "worker", "--", sys.executable, "-c", script)
         self.assertIn("No check was run: Only a comment changed", run.stderr)
         self.run_cli(self.cli, "board")
         self.assertIn("No check was run: Only a comment changed", (self.workflow / "board.html").read_text())
+
+    def test_bug_and_interface_tickets_need_their_own_proof(self):
+        for identifier, kind in (("T-1", "Bug"), ("T-2", "feature")):
+            self.run_cli(self.cli, "new", identifier, "--title", "Fix", "--description", "Fix it", "--acceptance", "It works",
+                         "--type", kind, "--domain", "frontend")
+        script = r"""
+import json, os, subprocess
+from pathlib import Path
+cli, evidence = os.environ['BB_CLI_PATH'], Path(os.environ['BB_EVIDENCE_DIR'])
+steps = []
+def bb(*arguments):
+    result = subprocess.run([cli, *arguments], capture_output=True, text=True)
+    steps.append([result.returncode, result.stderr])
+def report(*more):
+    bb('report', 'PASS', '--summary', 'Done', '--reference', 'commit', '--criterion', '1', 'Unit tests cover it', *more)
+bb('check', 'Unit tests', '--', 'true')
+report()                                                             # 1
+if 'T-1' in os.environ['BB_HANDOFF_PATH']:
+    bb('check', '--before-fix', 'Regression', '--', 'false')
+    (evidence / 'after.PNG').write_bytes(b'image')
+    report('--evidence', str(evidence / 'after.PNG'))                # 3
+    bb('check', 'Regression', '--', 'true')
+    report('--evidence', str(evidence / 'after.PNG'), '--skip', 'screenshot', 'Not needed')  # 5
+else:
+    report('--skip', 'pictures', 'No browser')                       # 2
+    report('--skip', 'before-fix', 'Not a bug', '--skip', 'screenshot', 'No browser here')   # 3
+Path(os.environ['STEPS']).write_text(json.dumps(steps))
+"""
+        steps_path = self.project / "steps.json"
+        for identifier in ("T-1", "T-2"):
+            with patch.dict(os.environ, {"STEPS": str(steps_path)}):
+                self.run_cli(self.cli, "run", identifier, "worker", "--", sys.executable, "-c", script)
+            steps = json.loads(steps_path.read_text())
+            record = json.loads((self.workflow / f"handoffs/{identifier}/H-1.md").read_text().splitlines()[1])
+            self.assertEqual(steps[1][0], 1)
+            self.assertIn("no screenshot or recording", steps[1][1])
+            self.assertEqual(steps[-1][0], 0, steps[-1])
+            self.assertEqual(record["result"], "PASS")
+            if identifier == "T-1":
+                self.assertIn("no test failed before the fix", steps[1][1])
+                self.assertIn("Regression: failed before the fix, but was not run after it", steps[3][1])
+                self.assertNotIn("screenshot", steps[3][1])
+                self.assertNotIn("No screenshot", str(record.get("warnings")))
+            else:
+                self.assertNotIn("before the fix", steps[1][1])
+                self.assertIn("Use --skip with", steps[2][1])
+                self.assertIn("No screenshot: No browser here", record["warnings"])
+                self.assertNotIn("before the fix", str(record["warnings"]))
 
     def test_worker_question_waits_for_board_answer_and_keeps_attempt(self):
         self.new_ticket("T-1")

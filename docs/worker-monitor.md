@@ -66,13 +66,15 @@ bb_mini saves the command, output, exit code, time, and the exact code that was 
 
 `bb report PASS` is refused, with a list of what is missing, when:
 
+- a `bug` ticket has no test that failed before the fix and passed after it
+- a `frontend` or `full-stack` ticket has no screenshot or recording
 - no check was run, or the last run of a check failed or did not finish
 - the committed code differs from the code that was tested
 - an acceptance criterion has no `--criterion NUMBER "PROOF"` that names a passing check or an evidence file
 
-Work that cannot be tested can pass with `--no-check-reason`, which shows a warning to the reviewer. `bb result`, which you run yourself, has none of these limits.
+When a check, a failing test, or a screenshot is impossible, the worker can pass with `--skip KIND "REASON"`, which shows a warning to the reviewer. Set the ticket's `--type` and `--domain`, because they decide which proof is needed. `bb result`, which you run yourself, has none of these limits.
 
-This proves that the checks ran and passed, not that they are good enough. A worker with full permission could also change its own records. Read the checks before you merge.
+This proves that the checks ran and passed, not that they are good enough. bb_mini does not look inside a screenshot or judge a test. A worker with full permission could also change its own records. Read the checks before you merge.
 
 ## Questions for the user
 
