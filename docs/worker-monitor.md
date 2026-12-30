@@ -113,7 +113,7 @@ A worker runs its tests through `bb check`. The result thus comes from bb_mini a
 "$BB_CLI_PATH" check "Unit tests" -- npm test
 ```
 
-bb_mini saves the command, output, exit code, time, and the exact code. A later run with the same name replaces the earlier one. The Board shows all runs, if the code changed between them, and the output of the last three failures. For a bug, `--before-fix` records that a new test fails before the correction. A command that cannot run does not count.
+bb_mini saves the command, output, exit code, time, and the exact code. A later run with the same name replaces the earlier one. The Board shows all runs, if the code changed between them, and the output of the last three failures. For a bug, `--before-fix` records that a new test fails before the correction. A command that cannot run does not count. If the test passes before the correction, the worker can use `--skip before-fix "REASON"`, and the Board shows a warning with the reason.
 
 If a check fails after a minute or more, bb_mini does not run all of it again immediately. The worker must first run only what failed, and this must pass on the code as it is now:
 

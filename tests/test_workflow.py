@@ -374,6 +374,56 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
                 self.assertIn("No screenshot: No browser here", record["warnings"])
                 self.assertNotIn("before the fix", str(record["warnings"]))
 
+    def test_bug_that_could_not_be_shown_passes_with_a_reason_and_a_warning(self):
+        self.run_cli(self.cli, "new", "T-1", "--title", "Fix", "--description", "Fix it", "--acceptance", "It works", "--type", "bug")
+        self.new_ticket("T-2")  # Not a bug ticket, but the worker tried to show a failure.
+        script = r"""
+import json, os, subprocess
+from pathlib import Path
+steps = []
+def bb(*arguments):
+    result = subprocess.run([os.environ['BB_CLI_PATH'], *arguments], capture_output=True, text=True)
+    steps.append([result.returncode, result.stdout + result.stderr])
+def report(*more):
+    bb('report', 'PASS', '--summary', 'Done', '--reference', 'commit', '--criterion', '1', 'Unit tests cover it', *more)
+skip = ['--skip', 'before-fix', 'Passed 6 of 6 times']
+bb('check', '--before-fix', 'Regression', '--', 'true')              # 0
+bb('check', '--before-fix', 'Not found', '--', 'no-such-command')    # 1
+bb('check', 'Unit tests', '--', 'false')                             # 2
+report(*skip)                                                        # 3: the reason does not cover a failed check
+bb('check', 'Unit tests', '--', 'true')                              # 4
+report()                                                             # 5
+bb('check', '--before-fix', 'Shown', '--', 'false')                  # 6
+report(*skip)                                                        # 7: this test did show the bug, so it must run again
+bb('check', 'Shown', '--', 'true')                                   # 8
+report(*skip)                                                        # 9
+Path(os.environ['STEPS']).write_text(json.dumps(steps))
+"""
+        steps_path = self.project / "steps.json"
+        for identifier in ("T-1", "T-2"):
+            with self.subTest(ticket=identifier):
+                with patch.dict(os.environ, {"STEPS": str(steps_path)}):
+                    self.run_cli(self.cli, "run", identifier, "worker", "--", sys.executable, "-c", script)
+                steps = json.loads(steps_path.read_text())
+                self.assertEqual([code for code, _ in steps], [1, 1, 1, 1, 0, 1, 0, 1, 0, 0], steps)
+                self.assertIn("passed, so it does not show the bug. If you cannot show the bug", steps[0][1])
+                self.assertIn("Unit tests: failed", steps[3][1])
+                self.assertNotIn("Regression", steps[3][1])
+                self.assertIn("Regression: passed before the fix", steps[5][1])
+                self.assertIn("--skip before-fix", steps[5][1])
+                self.assertNotIn("failed before the fix", steps[5][1])
+                self.assertIn("Shown: failed before the fix, but was not run after it", steps[7][1])
+                self.assertNotIn("Regression", steps[7][1])
+                record = self.attempt(identifier, 1)
+                self.assertEqual(record["result"], "PASS")
+                self.assertEqual(record["warnings"][1:], [
+                    "The bug was not shown before the fix: Passed 6 of 6 times",
+                    "Regression: passed before the fix, so it does not show the bug.",
+                    "Not found: did not run before the fix (exit code 127).",
+                    "Unit tests: failed, then passed on the same code. The test can be unstable."])
+        self.run_cli(self.cli, "board")
+        self.assertIn("The bug was not shown before the fix: Passed 6 of 6 times", (self.workflow / "board.html").read_text())
+
     def test_worker_question_waits_for_board_answer_and_keeps_attempt(self):
         self.new_ticket("T-1")
         script = ("import os, subprocess, sys; "

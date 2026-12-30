@@ -24,6 +24,7 @@ PICTURES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4", ".webm")
 SKIPS = {"checks": "No check was run", "before-fix": "The bug was not shown before the fix", "screenshot": "No screenshot"}
 SLOW_SECONDS = 60  # After a failure that took this long, the worker first runs only what failed.
 OLD_RUNS, OLD_LOGS = 20, 3  # Earlier runs of a check, and the logs of its earlier failures, that bb_mini keeps.
+CANNOT_SHOW = 'If you cannot show the bug, for example because it occurs only sometimes, report with --skip before-fix "WHY".'
 NOT_RUN = (126, 127, 130)  # Not executable, not found, or interrupted: a failure like this shows nothing about a bug.
 
 
@@ -94,7 +95,7 @@ def check_logs(check):
 
 def check_warnings(checks):
     """What the reviewer must know about checks that passed in the end."""
-    warnings = []
+    warnings = [f"{check_line({**check, 'seconds': None})}." for check in not_shown(checks)]
     for check in checks:
         if unstable(check):
             warnings.append(f"{check['name']}: failed, then passed on the same code. The test can be unstable.")
@@ -218,7 +219,7 @@ def run_check(name, command, *, before_fix=False, part_of=None, anyway=None):
         shown = check_passed({"before_fix": True, "exit_code": code})
         outcome = ("failed before the fix, as it should" if shown else "passed, so it does not show the bug" if code == 0
                    else f"the command did not run (exit code {code}), so it does not show the bug")
-        print(f"[bb] {name}: {outcome}", flush=True)
+        print(f"[bb] {name}: {outcome}{'' if shown else f'. {CANNOT_SHOW}'}", flush=True)
         return 0 if shown else 1
     print(f"[bb] {name}: {'passed' if code == 0 else f'failed with exit code {code}'}", flush=True)
     if part_of and code == 0:
@@ -276,10 +277,17 @@ def required_proof(ticket):
         {"screenshot"} if ticket.get("domain") in ("frontend", "full-stack") else set())
 
 
+def not_shown(checks):
+    """The checks that had to fail before the fix, but did not."""
+    return [check for check in checks if check.get("before_fix") and not check_passed(check)]
+
+
 def missing_proof(ticket, checks, evidence):
     """The kinds of proof in SKIPS that this ticket needs and the worker did not give."""
     missing = required_proof(ticket)
-    if any(check.get("before_fix") for check in checks):
+    if not_shown(checks):
+        missing.add("before-fix")
+    elif any(check.get("before_fix") for check in checks):
         missing.discard("before-fix")
     if any(entry.casefold().endswith(PICTURES) for entry in evidence):
         missing.discard("screenshot")
@@ -295,17 +303,19 @@ def passing_problems(checks, criteria, proofs, evidence, tree, *, missing):
                       'bb check --before-fix "Regression test" -- COMMAND. Then run it on the fixed code under the same name.',
         "screenshot": "This ticket changes the interface, but the evidence has no screenshot or recording of it.",
     }
-    problems += [f'{text} If that is impossible, add --skip {kind} "WHY".' for kind, text in advice.items() if kind in missing]
+    problems += [f'{text} If that is impossible, add --skip {kind} "WHY".' for kind, text in advice.items()
+                 if kind in missing and not (kind == "before-fix" and not_shown(checks))]
     # The whole check includes its parts. If it passed on the committed code, an old run of a part does not matter.
     parts, checks = [check for check in checks if check.get("for")], [check for check in checks if not check.get("for")]
     after = {check["name"] for check in checks if not check.get("before_fix")}
     problems += [f"{check['name']}: failed before the fix, but was not run after it. Run it again without --before-fix."
-                 for check in checks if check.get("before_fix") and check["name"] not in after]
+                 for check in checks if check.get("before_fix") and check_passed(check) and check["name"] not in after]
+    if "before-fix" in missing:
+        problems += [f"{check_line(check)}. Change the test until it shows the bug, and run it again with --before-fix on the code without the fix, "
+                     f"under the same name. {CANNOT_SHOW}" for check in not_shown(checks)]
     for check in checks:
-        if not check_passed(check):
-            again = ("Run it again with --before-fix on the code without the fix, under the same name." if check.get("before_fix")
-                     else "Fix the cause and run this check again under the same name.")
-            problems.append(f"{check_line(check)}. {again}")
+        if not check.get("before_fix") and not check_passed(check):
+            problems.append(f"{check_line(check)}. Fix the cause and run this check again under the same name.")
         elif not check.get("before_fix") and check.get("tree") != tree:
             problems.append(f"{check['name']}: the code changed after this check. Run it again.")
     names = [check["name"] for check in checks if check_passed(check)]

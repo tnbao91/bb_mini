@@ -53,6 +53,7 @@ If you cannot run the failure separately, add `--anyway "Why"` to the long check
 
 - Run the **Verification Plan** of the ticket, and the tests and linters of the project. Add new tests for your change. Include incorrect input and failures.
 - For a `bug` ticket, write the test before the correction and record that it fails: `check --before-fix "Regression test" -- COMMAND`. Then correct the bug and run the test again without `--before-fix`.
+- If the bug occurs only sometimes, try to show it for a few minutes at most. Do not repeat the test until it fails by chance. If it does not fail, report with `--skip before-fix "Why"`. Say how many times you tried, and name the output of an earlier failure if there is one. You can use this option also after a `--before-fix` check that passed.
 - For a `frontend` or `full-stack` ticket, use the real interface, look at the result, and submit a screenshot. A test that only searches the source text does not show that the interface works.
 - Take screenshots directly, not through `check`. A browser can be installed but not on `PATH`, for example in `/Applications` on macOS. Headless Chrome makes pages 500 pixels wide or more. For a phone, show the page in an iframe with the width of the phone.
 - When you run a check again, use the same name.

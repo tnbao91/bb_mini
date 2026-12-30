@@ -17,7 +17,7 @@ curl -fsSL https://raw.githubusercontent.com/tnbao91/bb_mini/main/install.sh | s
 
 | To | Change |
 | --- | --- |
-| Install a [release](https://github.com/tnbao91/bb_mini/releases) and verify its checksum | End with `\| BB_MINI_VERSION=1.8.3 sh` |
+| Install a [release](https://github.com/tnbao91/bb_mini/releases) and verify its checksum | End with `\| BB_MINI_VERSION=1.8.4 sh` |
 | Install into a different directory | End with `\| sh -s -- /path/to/project` |
 | Install from a local clone | Run `python3 /path/to/bb_mini/workflow.py init .` |
 
@@ -82,4 +82,4 @@ Write the guides and the text of the Board in Simplified Technical English (ASD-
 
 Push changes to a branch first. The **Tests** workflow runs all checks there. If only documentation changed, it runs only the lint checks. When the **ready** check passes, move the branch to `main`. `main` does not run the tests again.
 
-To publish a release, update `__version__` in `bb_mini/__init__.py`. Then push a tag with the same version, such as `v1.8.3`. The release workflow runs the tests and uploads the archive with its checksum.
+To publish a release, update `__version__` in `bb_mini/__init__.py`. Then push a tag with the same version, such as `v1.8.4`. The release workflow runs the tests and uploads the archive with its checksum.
