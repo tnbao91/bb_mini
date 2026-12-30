@@ -110,7 +110,7 @@ The thick line is the usual path. You make the decisions: when to run, what to m
 
 ![The steps of a worker, with their times and links to the recorded events](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/activity.png)
 
-**Workers** shows the workers that need you, when each one started, and how long it ran. Answer a question or stop a worker here, or in its ticket.
+**Workers** shows the workers that need you, when each one started, how long it ran, and its tokens and cost. Answer a question or stop a worker here, or in its ticket.
 
 ![The Workers tab with a question that waits for an answer](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/workers.png)
 
