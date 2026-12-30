@@ -566,6 +566,10 @@
           add("branch", `${row.ticket} ${branch.name} ${branch.commit}`, `Delete the branch ${branch.name} on GitHub`, notes.filter(Boolean).join(" "),
             merged && !later && !branch.used, Boolean(branch.used));
         }
+        for (const branch of row.local) {
+          add("local", `${row.ticket} ${branch.name} ${branch.commit}`, `Delete the branch ${branch.name} on this computer`,
+            branch.merged ? "" : "It has commits that are not merged. This can be the only copy.", branch.merged && !later);
+        }
       }
       box.hidden = !box.childElementCount;
     }

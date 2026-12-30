@@ -377,6 +377,33 @@ class BrowserTests(unittest.TestCase):
         page.get_by_role("button", name="Refresh").click()
         expect(page.locator("#ticket-cleanup button")).to_have_count(0)
 
+    def test_delete_a_branch_that_a_cancelled_ticket_left_on_this_computer(self):
+        self.run_command(self.cli, "run", "T-2", "worker", "--", sys.executable, "-c", PASS_WITH_COMMIT, "commit")
+        page = self.page
+        page.goto(self.serve(self.cli))
+        drawer, dialog = page.locator("#ticket-drawer"), page.locator("#ticket-dialog")
+        page.get_by_role("link", name="Fix the login").click()
+        drawer.get_by_role("button", name="Cancel ticket").click()
+        dialog.get_by_label("Reason").fill("Not necessary")
+        dialog.get_by_label("Delete the old worktree of H-1").check()
+        dialog.get_by_role("button", name="Cancel ticket").click()
+        card = page.locator("[data-lane=done] .ticket-card")
+        deadline = monotonic() + 15
+        while (self.cli.parent / ".worktrees/T-2/H-1").exists() and monotonic() < deadline:
+            sleep(.1)
+        page.keyboard.press("Escape")
+        page.get_by_role("button", name="Refresh").click()
+        expect(card).to_contain_text("Branch kept on this computer", timeout=20_000)
+        page.locator("#ticket-cleanup").get_by_role("button", name="Clean up").click()
+        branch = dialog.get_by_label("Delete the branch feature/fix-the-login-T-2-H-1 on this computer")
+        expect(branch).not_to_be_checked()
+        expect(dialog).to_contain_text("It has commits that are not merged. This can be the only copy.")
+        branch.check()
+        dialog.get_by_role("button", name="Delete selected").click()
+        expect(dialog).to_be_hidden()
+        expect(page.locator("#ticket-cleanup button")).to_have_count(0)
+        expect(card).not_to_contain_text("Branch kept")
+
     def test_answer_and_stop_a_worker_inside_its_ticket(self):
         answer = self.home / "answer.txt"
         worker = self.work(self.cli, "T-1", ASK, str(answer))

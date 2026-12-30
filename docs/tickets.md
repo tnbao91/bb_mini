@@ -142,7 +142,7 @@ If a ticket is no longer necessary, select **Cancel ticket** on the Board, or ru
 
 The ticket moves to **Done** with the label **Cancelled**. It does not count as done in the progress or in Performance. bb_mini keeps its handoffs, logs, and cost.
 
-- `--clean` deletes its worktrees and the files in them that Git ignores. bb_mini keeps uncommitted work and branches with commits that are not merged. To delete a branch on GitHub, use [**Clean up**](board.md#clean-up) on the Board.
+- `--clean` deletes its worktrees and the files in them that Git ignores. bb_mini keeps uncommitted work and branches with commits that are not merged on the remote. To delete a branch that stays, or a branch on GitHub, use [**Clean up**](board.md#clean-up) on the Board.
 - `./.bb/bb cancel T-1 --undo` opens the ticket again.
 
 Tickets that wait for a cancelled ticket stay **Blocked**, because they can need its work. If they do not, select **Stop waiting** in each one, or run:

@@ -118,6 +118,20 @@ def target_pull(project, env, attempt):
                      accepted=(0, 1)).stdout.strip().removeprefix("refs/heads/") or local_branch
 
 
+def merged_pull(project, env, base, branch, commit):
+    """Whether GitHub merged a pull request of this branch, with this commit as its last one, into the base branch.
+
+    After a squash or a rebase, only GitHub knows this."""
+    base = base.removeprefix("refs/heads/")
+    remote = git(project, env, "config", "--get", f"branch.{base}.remote", accepted=(0, 1)).stdout.strip() or "origin"
+    repository = REMOTE.fullmatch(git(project, env, "config", "--get", f"remote.{remote}.url", accepted=(0, 1)).stdout.strip())
+    if not repository:
+        return False
+    target = git(project, env, "config", "--get", f"branch.{base}.merge", accepted=(0, 1)).stdout.strip().removeprefix("refs/heads/") or base
+    pulls = github_json(project, env, "pr", "list", "--repo", repository[1], "--state", "merged", "--head", branch, "--json", "headRefOid,baseRefName")
+    return any(pull["headRefOid"] == commit and pull["baseRefName"] == target for pull in pulls)
+
+
 def verify_github_pr(project, env, attempt, head, merged, accepted=()):
     target = target_pull(project, env, attempt)
     if target is None:

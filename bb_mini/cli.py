@@ -167,6 +167,9 @@ def cancel_ticket(root, args):
         print(f"{'Reopened' if args.undo else 'Cancelled'} {args.ticket}.", flush=True)
         if args.clean:
             clean_earlier_worktrees(root, args.ticket, float("inf"))
+            for attempt, _ in load_attempts(root, args.ticket):
+                if attempt.get("kept_branch"):
+                    print(f"Kept the branch {attempt['kept_branch']} on this computer. {attempt.get('kept_reason') or ''}".rstrip())
     if args.undo:
         return
     for other in ticket_paths(root):

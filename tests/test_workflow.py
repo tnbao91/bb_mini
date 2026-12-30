@@ -1026,7 +1026,10 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
         self.assertFalse((root / ".worktrees/T-1/H-1").exists())
 
     def test_clean_up_a_cancelled_ticket(self):
-        root, _, commit = self.github_ticket("one")
+        root, state, commit = self.github_ticket("one")
+
+        def local_branch(name):
+            return self.run_cli("git", "-C", self.project, "branch", "--list", name).stdout
         read, change = self.serve_board()
         self.assertEqual(change("/tickets/cancel", ticket="T-1", reason="Not needed")[0], 202)
         self.assertIn("Worktree kept", read())
@@ -1038,8 +1041,57 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
         self.assertEqual(commit(), "")
         self.wait_until(lambda: not (root / ".worktrees/T-1/H-1").exists())
         # The work is not merged, so its commits stay on this computer.
-        self.assertTrue(self.run_cli("git", "-C", self.project, "branch", "--list", row["branches"][0]["name"]).stdout)
-        self.wait_until(lambda: "card-note'>Worktree" not in read())
+        self.wait_until(lambda: "card-note'>Branch kept on this computer</p>" in read())
+        self.assertIn("It has commits that are not merged.", read())
+        name, clone = row["branches"][0]["name"], state.parent / "clone"
+        [row] = cleanup_options(root)["tickets"]
+        self.assertEqual((row["worktrees"], row["branches"], row["local"][0]["name"], row["local"][0]["merged"]), (None, [], name, False))
+
+        # The work on GitHub says nothing about commits that the user did not see.
+        self.assertIn("it has new commits", change("/tickets/clean", local=f"T-1 {name} {'0' * 40}")[1])
+        head = row["local"][0]["commit"]
+        self.run_cli("git", "-C", clone, "fetch", "-q", self.project, name)
+        self.run_cli("git", "-C", clone, "push", "-q", "origin", f"{head}:refs/heads/main")
+        (root / ".monitor-locks/fetched.json").unlink()
+        self.assertTrue(cleanup_options(root)["tickets"][0]["local"][0]["merged"])
+        self.assertEqual(change("/tickets/clean", local=f"T-1 {name} {head}")[0], 202)
+        self.assertEqual(local_branch(name), "")
+        self.assertNotIn("kept_branch", self.attempt("T-1", 1))
+        self.assertNotIn("class='card-note'>Branch", read())
+        self.assertEqual(cleanup_options(root)["tickets"], [])
+
+    def cancel_after(self, method):
+        """The user merged on GitHub and did not pull, so the local main branch does not have the work. Returns the output and the branches that stay."""
+        root, state, commit = self.github_ticket("one")
+        head = commit()
+        main = self.run_cli("git", "-C", self.project, "rev-parse", "main").stdout
+        if method == "offline":
+            self.run_cli("git", "-C", self.project, "remote", "set-url", "origin", "https://github.com/example/missing.git")
+            (state.parent / "gh").write_text("#!/bin/sh\nexit 1\n")
+        else:
+            self.run_cli("gh", "pr", "merge", "12", method, "--match-head-commit", head)
+        if method == "--squash":  # Later work on the same file hides the squash from Git.
+            clone = state.parent / "clone"
+            (clone / "one").write_text("changed later")
+            self.run_cli("git", "-C", clone, "-c", "user.name=G", "-c", "user.email=g@example.invalid", "commit", "-qam", "Later")
+            self.run_cli("git", "-C", clone, "push", "-q", "origin", "main")
+        cancelled = self.run_cli(self.cli, "cancel", "T-1", "--reason", "Merged elsewhere", "--clean")
+        self.assertFalse((root / ".worktrees/T-1/H-1").exists())
+        self.assertEqual(self.run_cli("git", "-C", self.project, "rev-parse", "main").stdout, main)  # The user's branch stays as it is.
+        return cancelled.stdout, self.run_cli("git", "-C", self.project, "branch", "--list", "feature/*").stdout
+
+    def test_cancel_finds_a_merge_on_the_remote(self):
+        self.assertEqual(self.cancel_after("--merge")[1], "")
+        self.assertNotIn("kept_branch", self.attempt("T-1", 1))
+
+    def test_cancel_finds_a_squash_on_the_remote(self):
+        self.assertEqual(self.cancel_after("--squash")[1], "")
+
+    def test_cancel_without_a_connection_keeps_the_branch(self):
+        output, branch = self.cancel_after("offline")
+        self.assertTrue(branch)
+        self.assertIn("could not make sure that its commits are merged. Could not fetch main", output)
+        self.assertIn("Could not fetch main", self.attempt("T-1", 1)["kept_reason"])
 
     def test_close_does_not_call_the_work_of_an_earlier_attempt_merged(self):
         root, _, commit = self.github_ticket("one", verdict="BLOCKED")
@@ -1433,11 +1485,19 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
         times = worker_times(root, attempts)
         self.assertEqual([(key, round(seconds, 1), active) for key, (_, seconds, active) in times.items()],
                          [(("T-1", 1), 1500, False), (("T-1", 2), 0.5, False)])
-        overview = times_overview(times)
+        used = {("T-1", 1): {"usage": {"input_tokens": 1_200_000, "output_tokens": 100_000, "reported_cost_usd": 1.5}},
+                ("T-1", 2): {"usage": {"input_tokens": 40_000, "estimated_cost_usd": 0.25}}}
+        overview = times_overview(times, used)
+        self.assertIn("<dd class='worker-usage'>1.3M tokens · $1.75</dd>", overview)
+        self.assertIn("<dd class='worker-usage'>1.3M tokens · $1.50 for 1 of 2 runs</dd>",
+                      times_overview(times, {**used, ("T-1", 2): {"usage": {}}}))
         self.assertIn("<dt>Running now</dt><dd>0</dd>", overview)
         self.assertIn("<dt>Last 7 days</dt><dd>25 min <small>2 runs</small></dd>", overview)
         self.assertIn("<dt>Usual run</dt><dd>12 min", overview)
-        html = render_monitors(root, attempts)
+        html = render_monitors(root, attempts, runs=used)
+        self.assertIn("<span class='worker-time'>40K<span class='unit'> tokens</span><small>2 runs: 1.3M</small></span>"
+                      "<span class='worker-time'>$0.25<small>estimate</small><small>2 runs: $1.75</small></span>", html)
+        self.assertIn("<span class='worker-time'>—</span><span class='worker-time'>—</span>", render_monitors(root, attempts, runs={}))
         self.assertIn("<span class='worker-time'>&lt; 1 min<small>2 runs: 25 min</small></span>", html)
         self.assertIn("data-short", html)
 
@@ -1445,7 +1505,7 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
         for text in ("{}", "broken"):
             (root / "handoffs/T-1/H-1.runtime.json").write_text(text)
             self.assertEqual(list(worker_times(root, attempts)), [("T-1", 2)])
-        self.assertIn("<dt>Usual run</dt><dd>—", times_overview({}))
+        self.assertIn("<dt>Usual run</dt><dd>—", times_overview({}, {}))
 
     def test_result_waits_for_monitored_command_and_board_stops_asking_for_it(self):
         self.new_ticket("T-1")

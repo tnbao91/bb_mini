@@ -85,8 +85,8 @@ If a ticket changes after an attempt used its work, the Board shows a warning. b
 
 | Earlier attempt | Result |
 | --- | --- |
-| A different branch has all its commits, or it has none | bb_mini deletes the worktree and the branch |
-| It has commits that are in no other branch | bb_mini deletes the worktree and keeps the branch, also after `bb done` |
+| A different local branch or the target branch on the remote has all its commits, or it has none | bb_mini deletes the worktree and the branch |
+| It has commits that are not merged, or bb_mini cannot get this information | bb_mini deletes the worktree and keeps the branch, also after `bb done`. When the ticket is done, you can delete the branch with [**Clean up**](board.md#clean-up) |
 | It has uncommitted changes | bb_mini keeps all, with a note on the Board |
 
 bb_mini always keeps handoffs, telemetry, and submitted evidence.

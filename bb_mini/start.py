@@ -9,6 +9,7 @@ import subprocess
 import sys
 from time import time
 
+from bb_mini.github import merged_pull
 from bb_mini.store import (
     TICKET_ID, WorkflowError, atomic_write, attempt_path, load_attempts, load_ticket, monitor_lock, passed_attempt, ticket_path, write_lock,
     write_record,
@@ -296,13 +297,29 @@ def start_options(root, identifier):
             "undeclared": undeclared, "unproven": unproven, "cleanup": cleanup}
 
 
+def in_target(root, project, env, attempt, commit, *, max_age=FETCH_AGAIN_SECONDS):
+    """Whether the remote has this work in its target branch, and why that is not known. The user's own branches can be old."""
+    ref = attempt.get("base_ref") or main_branch(project, env)
+    if not ref:
+        return False, None
+    warning = refresh(root, project, env, ref, max_age=max_age)
+    source = remote_branch(project, env, ref)
+    tip = find_commit(project, env, source[0]) if source else None
+    if tip and ancestor(project, env, commit, tip):
+        return True, None
+    try:
+        return merged_pull(project, env, ref, attempt["branch"], commit), warning
+    except WorkflowError as error:
+        return False, warning or str(error)
+
+
 def clean_earlier_worktrees(root, identifier, sequence):
     """Remove the worktrees of attempts before this one. Uncommitted work and commits found nowhere else are kept."""
     project, env = project_git(root)
     for attempt, _ in load_attempts(root, identifier):
         if attempt["attempt"] >= sequence or not attempt.get("worktree"):
             continue
-        changes = {}
+        changes, cleared = {}, set()
         try:
             path, branch = managed_worktree_path(root, attempt), attempt["branch"]
             ref = f"refs/heads/{branch}"
@@ -317,14 +334,18 @@ def clean_earlier_worktrees(root, identifier, sequence):
             tip = find_commit(project, env, ref)
             if tip:
                 holders = git(project, env, "for-each-ref", "--format=%(refname)", f"--contains={tip}", "refs/heads").stdout.split()
-                if set(holders) - {ref}:
+                merged, unknown = (True, None) if set(holders) - {ref} else in_target(root, project, env, attempt, tip, max_age=0)
+                if merged:
                     git(project, env, "update-ref", "-d", ref, tip)
                 else:
-                    changes["kept_branch"] = branch
+                    changes.update(kept_branch=branch, kept_reason=f"bb_mini could not make sure that its commits are merged. {unknown}" if unknown
+                                   else "It has commits that are not merged.")
+            cleared = {"kept_branch", "kept_reason"} - changes.keys()
         except (OSError, WorkflowError) as error:
             changes["cleanup_note"] = f"The worktree of H-{attempt['attempt']} was kept: {error}"
         with write_lock(root):
             current, body = next(item for item in load_attempts(root, identifier) if item[0]["attempt"] == attempt["attempt"])
-            current.pop("cleanup_note", None)
+            for key in ("cleanup_note", *cleared):
+                current.pop(key, None)
             current.update(changes)
             write_record(attempt_path(root, identifier, attempt["attempt"]), current, body)

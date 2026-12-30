@@ -2,14 +2,15 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
+from pathlib import Path
 import re
 import subprocess
 from threading import Thread
 
 from bb_mini.github import REMOTE, github_json
-from bb_mini.start import clean_earlier_worktrees, worktree_cleanup
+from bb_mini.start import clean_earlier_worktrees, in_target, worktree_cleanup
 from bb_mini.store import (
-    ROOT, WorkflowError, load_attempts, load_project_records, load_ticket, monitor_lock, passed_attempt, ticket_path, write_lock, write_record,
+    ROOT, WorkflowError, attempt_path, load_attempts, load_project_records, load_ticket, monitor_lock, passed_attempt, ticket_path, write_lock, write_record,
 )
 from bb_mini.worktree import ancestor, git, project_git
 
@@ -25,16 +26,33 @@ def kept_worktrees(root, ticket, attempts):
     return [path for attempt, _ in attempts if attempt.get("worktree") and (path := root / attempt["worktree"]).is_dir()]
 
 
-def github_branches(project, env, tickets, attempts):
-    """The branches of each ticket that Git last saw on GitHub, with their commits. This does not use the network.
+def own_branch(identifier, attempt):
+    """The branch of an attempt if bb_mini named it. A branch from --branch belongs to the user."""
+    branch = attempt.get("branch") or ""
+    return branch if re.fullmatch(rf"(?:.*[-/])?{re.escape(identifier)}[-/]H-{attempt['attempt']}(?:-\d+)?", branch) else None
 
-    Only branches that bb_mini named count, because a branch from --branch belongs to the user."""
+
+def local_branches(root, project, env, tickets, attempts):
+    """The branches on this computer that finished tickets left without a worktree, with their commits."""
+    lines = git(project, env, "for-each-ref", "--format=%(refname:lstrip=2)%09%(objectname)%09%(worktreepath)", "refs/heads").stdout.splitlines()
+    here = {name: commit for name, commit, tree in (line.split("\t") for line in lines) if not tree or not Path(tree).exists()}
+    found = {}
+    for identifier in filter(lambda key: finished(tickets[key]), tickets):
+        for attempt, _ in attempts.get(identifier, []):
+            branch = own_branch(identifier, attempt)
+            if branch in here and attempt.get("worktree") and not (root / attempt["worktree"]).exists():
+                found.setdefault(identifier, []).append({"name": branch, "commit": here[branch], "attempt": attempt})
+    return found
+
+
+def github_branches(project, env, tickets, attempts):
+    """The branches of each ticket that Git last saw on GitHub, with their commits. This does not use the network."""
     lines = git(project, env, "for-each-ref", "--format=%(refname:lstrip=2) %(objectname)", "refs/remotes").stdout.splitlines()
     tracked, remotes, found = dict(line.split() for line in lines), {}, {}
     for identifier in tickets:
         for attempt, _ in attempts.get(identifier, []):
-            branch = attempt.get("branch") or ""
-            if not re.fullmatch(rf"(?:.*[-/])?{re.escape(identifier)}[-/]H-{attempt['attempt']}(?:-\d+)?", branch):
+            branch = own_branch(identifier, attempt)
+            if not branch:
                 continue
             base = (attempt.get("base_ref") or "").removeprefix("refs/heads/")
             if base not in remotes:
@@ -43,17 +61,20 @@ def github_branches(project, env, tickets, attempts):
                 remotes[base] = (name, url[1]) if url else None
             if remotes[base] and (commit := tracked.get(f"{remotes[base][0]}/{branch}")):
                 found.setdefault(identifier, []).append({"name": branch, "commit": commit, "remote": remotes[base][0], "repository": remotes[base][1],
-                                                         "base": base, "attempt": attempt["attempt"]})
+                                                         "base": base, "attempt": attempt})
     return found
 
 
 def remembered_branches(root, tickets, attempts):
-    """The branch names for the Board, or nothing if Git cannot tell."""
-    done = [identifier for identifier, ticket in tickets.items() if finished(ticket)]
+    """The branches that finished tickets left, as {ticket: {"github": names, "local": {name: reason}}}; or nothing if Git cannot tell."""
+    done = {identifier: ticket for identifier, ticket in tickets.items() if finished(ticket)}
     if not any(attempt.get("worktree") for identifier in done for attempt, _ in attempts.get(identifier, [])):
         return {}
     try:
-        return {key: [item["name"] for item in items] for key, items in github_branches(*project_git(root), done, attempts).items()}
+        project, env = project_git(root)
+        remote, local = github_branches(project, env, done, attempts), local_branches(root, project, env, done, attempts)
+        return {key: {"github": [item["name"] for item in remote.get(key, [])],
+                      "local": {item["name"]: item["attempt"].get("kept_reason") or "" for item in local.get(key, [])}} for key in {*remote, *local}}
     except (OSError, WorkflowError):
         return {}
 
@@ -106,11 +127,17 @@ def contained(project, env, commit, *places):
     return False
 
 
-def describe_branch(project, env, ticket, attempts, branch, pulls):
-    merge = ticket.get("merge") or {}
-    main = (f"refs/remotes/{branch['remote']}/{branch['base']}", f"refs/heads/{branch['base']}") if branch["base"] else ()
-    return {"name": branch["name"], "commit": branch["commit"],
-            "merged": contained(project, env, branch["commit"], None if merge.get("no_changes") else merge.get("worker_head"), *main),
+def is_merged(root, project, env, ticket, branch):
+    merge, attempt = ticket.get("merge") or {}, branch["attempt"]
+    if contained(project, env, branch["commit"], None if merge.get("no_changes") else merge.get("worker_head"), attempt.get("base_ref")):
+        return True
+    with suppress(OSError, WorkflowError):
+        return in_target(root, project, env, attempt, branch["commit"])[0]
+    return False
+
+
+def describe_branch(root, project, env, ticket, attempts, branch, pulls):
+    return {"name": branch["name"], "commit": branch["commit"], "merged": is_merged(root, project, env, ticket, branch),
             # A merge of the reviewed work also merges this branch.
             "accepted": contained(project, env, branch["commit"], (passed_attempt(attempts) or {}).get("worker_head")),
             "closes": next((pull["number"] for pull in pulls if pull["headRefName"] == branch["name"] and not pull["isCrossRepository"]), None),
@@ -144,30 +171,61 @@ def cleanup_options(root, identifier=None):
     except (OSError, WorkflowError) as error:
         # Without the pull requests, a deletion can close one that nobody knows about.
         branches, warning = {}, f"bb_mini cannot show the branches on GitHub. {error}"
-    rows = []
+    local, rows = local_branches(root, project, env, tickets, attempts), []
     for key, ticket in tickets.items():
-        items = [describe_branch(project, env, ticket, attempts[key], item, pulls[item["repository"]]) for item in branches.get(key, [])]
-        if found[key] or items:
+        items = [describe_branch(root, project, env, ticket, attempts[key], item, pulls[item["repository"]]) for item in branches.get(key, [])]
+        here = [{"name": item["name"], "commit": item["commit"], "merged": is_merged(root, project, env, ticket, item)} for item in local.get(key, [])]
+        if found[key] or items or here:
             merge = ticket.get("merge") or {}
-            rows.append({"ticket": key, "title": ticket["title"], "cancelled": bool(ticket.get("cancelled")), "worktrees": found[key], "branches": items,
+            rows.append({"ticket": key, "title": ticket["title"], "cancelled": bool(ticket.get("cancelled")), "worktrees": found[key], "branches": items, "local": here,
                          "error": None if merge.get("only_ignored_files") else merge.get("cleanup_error")})
     return {"tickets": rows, "warning": warning}
 
 
-def delete_branches(root, chosen):
-    """Delete the branches that the user saw, given as {ticket: {name: commit}}. Returns the reasons why some of them stay."""
+def delete_local_branches(root, project, env, identifier, names):
+    """Delete branches on this computer that still have the commit that the user saw. Returns the reasons why some of them stay."""
+    notes = []
+    try:
+        with monitor_lock(root, identifier):
+            attempts = load_attempts(root, identifier)
+            tickets = {identifier: load_ticket(root, identifier)[0]}
+            for item in local_branches(root, project, env, tickets, {identifier: attempts}).get(identifier, []):
+                name, sequence = item["name"], item["attempt"]["attempt"]
+                if name not in names:
+                    continue
+                if item["commit"] != names[name]:
+                    notes.append(f"bb_mini kept the branch {name} on this computer, because it has new commits.")
+                    continue
+                git(project, env, "update-ref", "-d", f"refs/heads/{name}", item["commit"])
+                with write_lock(root):
+                    attempt, body = next(entry for entry in load_attempts(root, identifier) if entry[0]["attempt"] == sequence)
+                    if attempt.pop("kept_branch", None):
+                        attempt.pop("kept_reason", None)
+                        write_record(attempt_path(root, identifier, sequence), attempt, body)
+    except (OSError, WorkflowError) as error:
+        notes.append(f"bb_mini could not delete the branches of {identifier} on this computer. {error}")
+    return notes
+
+
+def delete_branches(root, chosen, local=None):
+    """Delete the branches on GitHub and on this computer that the user saw, each given as {ticket: {name: commit}}.
+
+    Returns the reasons why some of them stay."""
     records, attempts, _ = load_project_records(root)
-    chosen = {key: names for key, names in chosen.items() if names}
-    notes = {key: [] for key in chosen}
-    ready = [key for key in chosen if key in records and finished(records[key][0])]
-    for key in set(chosen) - set(ready):
+    chosen, local = ({key: names for key, names in (places or {}).items() if names} for places in (chosen, local))
+    notes = {key: [] for key in {**chosen, **local}}
+    ready = [key for key in notes if key in records and finished(records[key][0])]
+    for key in set(notes) - set(ready):
         notes[key].append(f"{key} is not finished, so bb_mini kept its branches.")
     if not ready:
         return [note for items in notes.values() for note in items]
     project, env = project_git(root)
+    for key in filter(local.get, ready):
+        notes[key] += delete_local_branches(root, project, env, key, local[key])
     groups = {}
+    online = [key for key in ready if key in chosen]
     try:
-        for key, items in live_branches(project, env, ready, attempts).items():
+        for key, items in (live_branches(project, env, online, attempts) if online else {}).items():
             for item in items:
                 if item["name"] in chosen[key]:
                     groups.setdefault((item["remote"], item["repository"]), []).append((key, item))
@@ -191,7 +249,7 @@ def delete_branches(root, chosen):
                     if name in left:
                         notes[key].append(f"bb_mini could not delete the branch {name} on GitHub. Delete it there if it is not necessary.")
     except (OSError, WorkflowError) as error:
-        for key in ready:
+        for key in online:
             notes[key].append(f"bb_mini could not delete the branches on GitHub. {error}")
     with write_lock(root):
         for key in ready:
@@ -224,8 +282,8 @@ def delete_worktrees(root, identifiers):
         Thread(target=remove).start()
 
 
-def clean_up(root, worktrees, branches):
+def clean_up(root, worktrees, branches, local=None):
     """Delete the selected worktrees and branches of finished tickets. Returns the reasons why some branches stay."""
-    notes = delete_branches(root, branches)
+    notes = delete_branches(root, branches, local)
     delete_worktrees(root, worktrees)  # Last, because each of them writes the record of its ticket again.
     return notes

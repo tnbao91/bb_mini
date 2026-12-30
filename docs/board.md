@@ -137,7 +137,7 @@ bb_mini refuses the result if the worker process continues to run. You cannot re
 
 ### Clean up
 
-A ticket can leave a worktree on your computer and branches on GitHub. You can delete them in three places:
+A ticket can leave worktrees and branches on your computer, and branches on GitHub. You can delete them in three places:
 
 - **When you finish the ticket.** The dialogs of **Merge pull request**, **Close ticket**, and **Cancel ticket** show what stays.
 - **For one ticket in Done.** Open it and select **Clean up**.
@@ -149,16 +149,18 @@ bb_mini selects the items of merged and closed tickets for you, but not these:
 
 | Not selected | Why |
 | --- | --- |
-| Each item of a cancelled ticket | The work is not merged |
+| Each item of a cancelled ticket | You possibly need the work later |
 | A worktree with a file that looks private, such as `.env` | You possibly need the file |
-| A branch with commits that are not merged | GitHub can have the only copy |
+| A branch with commits that are not merged | It can be the only copy |
 
 - After a merge or **Close ticket**, bb_mini deletes a worktree without ignored files automatically. If a worktree has ignored files, such as build folders, the dialog shows their names and the size.
 - If you delete the worktree of a merged or closed ticket, bb_mini also deletes its local branch and the evidence files of the worker. It keeps the records.
+- If you delete the worktree of a cancelled ticket, bb_mini also deletes its local branch if the work is merged. If the work is not merged, bb_mini keeps the branch, and the ticket shows the reason. You can then delete the branch with **Clean up**.
+- bb_mini gets the target branch from the remote before it decides if work is merged. You do not have to pull. It also finds work that GitHub merged as a squash or a rebase.
 - bb_mini deletes a branch on GitHub only if it still has the commit that you saw. It keeps a branch if an open pull request goes into it.
 - If you delete the branch of an open pull request, GitHub closes that pull request. The dialog tells you this.
 - bb_mini shows only branches that it named. It does not show a branch that you selected with `--branch`.
-- A card in **Done** shows **Worktree kept** or **Branch kept on GitHub** until you delete them. This is also the result if you merge on GitHub.
+- A card in **Done** shows **Worktree kept**, **Branch kept on GitHub**, or **Branch kept on this computer** until you delete them. This is also the result if you merge on GitHub.
 
 ### Cancel or release a ticket
 
@@ -185,10 +187,12 @@ The top of **Workers** shows the time that your workers used:
 | Value | Meaning |
 | --- | --- |
 | **Running now** | The number of workers that run |
-| **Today**, **Last 7 days** | The time and the number of the runs that started in this period. If two workers run together, bb_mini adds the time of both |
+| **Today**, **Last 7 days** | The time, the number, the tokens, and the cost of the runs that started in this period. If two workers run together, bb_mini adds the time of both |
 | **Usual run** | The median time of all completed runs |
 
-Below that, **Workers** shows the last handoff of each ticket in three groups: **Needs attention**, **Running**, and **Finished**. Each worker shows when it started and how long it ran. If a ticket has more than one run, you also see the time of all its runs. A question shows how long it has waited for you.
+Below that, **Workers** shows the last handoff of each ticket in three groups: **Needs attention**, **Running**, and **Finished**. Each worker shows when it started, how long it ran, its tokens, and its cost. If a ticket has more than one run, you also see the total of all its runs. A question shows how long it has waited for you.
+
+The cost comes from the CLI. If the CLI does not report a cost, bb_mini calculates an **estimate** from the standard API prices when the run ends. It is not a bill. A dash or no value means that the data is unknown. `$3.20 for 5 of 7 runs` means that two runs have no known cost.
 
 - **A question:** select an option to send it immediately, or write an answer and select **Send answer**.
 - **Stop worker:** the monitor records the last telemetry. If the worker does not stop in ten seconds, the monitor forces it to stop.

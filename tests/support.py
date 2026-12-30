@@ -34,6 +34,9 @@ def git(*command):
                           check=True, capture_output=True, text=True).stdout.strip()
 if args[:2] == ["pr", "view"]:
     print(json.dumps(state["pull"]))
+elif args[:2] == ["pr", "list"] and "merged" in args:
+    pull = state["pull"]
+    print(json.dumps([pull] if pull["state"] == "MERGED" and pull["headRefName"] == args[args.index("--head") + 1] else []))
 elif args[:2] == ["pr", "list"]:
     pull = state["pull"]
     print(json.dumps(state["pulls"] + ([{key: pull[key] for key in ("number", "headRefName", "baseRefName", "isCrossRepository")}] if pull["state"] == "OPEN" else [])))

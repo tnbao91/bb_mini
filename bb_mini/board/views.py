@@ -585,18 +585,24 @@ def render_activity(root, ticket, handoff, run, runtime, *, live=False):
     return investigation + trace_evidence(trace, limit=limit, prefix=prefix, full_url=full_url, monitor=monitor)
 
 
+def usage_totals(runs):
+    """The tokens and the cost of these runs, or None if unknown, and the number of runs with a known cost."""
+    usages = [run["usage"] for run in runs]
+    tokens = [usage["input_tokens"] + usage.get("output_tokens", 0) for usage in usages if "input_tokens" in usage]
+    costs = [cost for usage in usages if (cost := usage.get("reported_cost_usd", usage.get("estimated_cost_usd"))) is not None]
+    return sum(tokens) if tokens else None, sum(costs) if costs else None, len(costs)
+
+
 def render_ticket_totals(runs, attempts):
     """What all attempts cost together. One attempt already shows its own figures."""
     if len(attempts) < 2 or not runs:
         return ""
     parts = [short_time(sum(run["finished"] - run["started"] for run in runs if run["finished"] is not None))]
-    counted = [run["usage"] for run in runs if "input_tokens" in run["usage"]]
-    if counted:
-        parts.append(f"{short_count(sum(usage['input_tokens'] + usage.get('output_tokens', 0) for usage in counted))} tokens")
-    costs = [usage.get("reported_cost_usd", usage.get("estimated_cost_usd")) for usage in (run["usage"] for run in runs)]
-    known = [cost for cost in costs if cost is not None]
-    if known:
-        parts.append(short_cost(sum(known)) + (f" (cost known for {len(known)} of {len(attempts)})" if len(known) < len(attempts) else ""))
+    tokens, cost, known = usage_totals(runs)
+    if tokens is not None:
+        parts.append(f"{short_count(tokens)} tokens")
+    if cost is not None:
+        parts.append(short_cost(cost) + (f" (cost known for {known} of {len(attempts)})" if known < len(attempts) else ""))
     label = f"All {len(attempts)} attempts" if len(runs) == len(attempts) else f"{len(runs)} of {len(attempts)} attempts monitored"
     return f"<p class='panel-note'>{label}: {' · '.join(parts)}</p>"
 

@@ -44,7 +44,7 @@ from bb_mini.performance import load_policy
 from bb_mini.workers.telemetry import database_path, load_telemetry, read_connection
 from bb_mini.board.views import (
     activity_placeholder, evidence_link, markdown_html, render_activity, render_comparison, render_run, render_ticket_totals,
-    render_timeline, short_time, syntax_text, highlight_script, design_css, theme_script, HIGHLIGHT_CSS, SYNTAX_CSS, THEME_CONTROL,
+    render_timeline, short_cost, short_count, short_time, syntax_text, highlight_script, design_css, theme_script, HIGHLIGHT_CSS, SYNTAX_CSS, THEME_CONTROL, usage_totals,
 )
 
 BOARD_REFRESH_SECONDS = 60
@@ -244,22 +244,36 @@ def worked(seconds):
     return "< 1 min" if seconds < 60 else f"{int(seconds // 60)} min" if seconds < 5400 else short_time(seconds)
 
 
-def times_overview(times):
-    """How long the workers worked today and this week, by the clock of this computer."""
+def usage_text(runs, count):
+    """The tokens and the cost of a number of runs. A cost that leaves out runs says so."""
+    tokens, cost, known = usage_totals(runs)
+    return " · ".join(filter(None, (f"{short_count(tokens)} tokens" if tokens is not None else "",
+                                    short_cost(cost) + (f" for {known} of {count} runs" if known < count else "") if cost is not None else "")))
+
+
+def times_overview(times, runs):
+    """How long the workers worked today and this week, by the clock of this computer, and what they used."""
     midnight = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
     ended = [seconds for _, seconds, active in times.values() if not active]
-    tiles = [("Running now", str(sum(active for *_, active in times.values())), "")]
+    tiles = [("Running now", str(sum(active for *_, active in times.values())), "", "")]
     for label, days in (("Today", 0), ("Last 7 days", 6)):
         since = (midnight - timedelta(days=days)).timestamp()
-        recent = [seconds for started, seconds, _ in times.values() if started >= since]
-        tiles.append((label, worked(sum(recent)) if recent else "—", f"{len(recent)} run{'' if len(recent) == 1 else 's'}"))
-    tiles.append(("Usual run", worked(median(ended)) if ended else "—", "median"))
+        recent = {key: seconds for key, (started, seconds, _) in times.items() if started >= since}
+        tiles.append((label, worked(sum(recent.values())) if recent else "—", f"{len(recent)} run{'' if len(recent) == 1 else 's'}",
+                      usage_text([runs[key] for key in recent if key in runs], len(recent))))
+    tiles.append(("Usual run", worked(median(ended)) if ended else "—", "median", ""))
     return "<dl class='perf-totals worker-totals'>" + "".join(
-        f"<div><dt>{label}</dt><dd>{html_text(value)}{f' <small>{note}</small>' if note else ''}</dd></div>" for label, value, note in tiles) + "</dl>"
+        f"<div><dt>{label}</dt><dd>{html_text(value)}{f' <small>{note}</small>' if note else ''}</dd>{f"<dd class='worker-usage'>{html_text(used)}</dd>" if used else ''}</div>"
+        for label, value, note, used in tiles) + "</dl>"
 
 
-def render_monitors(root, attempts, control_token=None, tickets=None):
+def render_monitors(root, attempts, control_token=None, tickets=None, runs=None):
     """Workers that need the user, workers that are running, then finished ones."""
+    if runs is None:
+        try:
+            runs = load_telemetry(root, attempts)
+        except (OSError, sqlite3.Error, ValueError):
+            runs = {}
     waiting, running, finished = [], [], []
     times = worker_times(root, attempts)
     for identifier, handoffs in attempts.items():
@@ -328,9 +342,26 @@ def render_monitors(root, attempts, control_token=None, tickets=None):
         return (f"<a href='#attempt-{html_text(row['id'])}-{row['attempt']['attempt']}'>"
                 f"<span class='ticket-id'>{html_text(row['id'])}</span> {html_text(row['title'] or 'Open ticket')}</a>")
 
+    def telemetry(row):
+        return runs.get((row["id"], row["attempt"]["attempt"]))
+
     def all_runs(row):
         """The time of all attempts together, if there is more than one."""
         return f"{len(row['runs'])} runs: {worked(sum(seconds for _, seconds, _ in row['runs']))}" if len(row["runs"]) > 1 else ""
+
+    def used(row):
+        """What the last attempt used, and what all attempts used if there is more than one."""
+        own = telemetry(row)
+        tokens, cost, _ = usage_totals([own] if own else [])
+        every = [runs[key] for item, _ in attempts[row["id"]] if (key := (row["id"], item["attempt"])) in runs]
+        all_tokens, all_cost, known = usage_totals(every)
+        many = len(every) > 1
+        estimate = "estimate" if cost is not None and "reported_cost_usd" not in own["usage"] else ""
+        costs = [estimate, f"{known} runs: {short_cost(all_cost)}" if many and known > 1 else ""]
+        own_tokens = f"{short_count(tokens)}<span class='unit'> tokens</span>" if tokens is not None else "—"
+        return (f"<span class='worker-time'>{own_tokens}"
+                f"{f'<small>{len(every)} runs: {short_count(all_tokens)}</small>' if many and all_tokens is not None else ''}</span>"
+                f"<span class='worker-time'>{short_cost(cost) if cost is not None else '—'}{''.join(f'<small>{note}</small>' for note in costs if note)}</span>")
 
     def card(row, group):
         model, at, kind, step = steps.get((row["id"], row["attempt"]["attempt"])) or (None,) * 4
@@ -343,7 +374,7 @@ def render_monitors(root, attempts, control_token=None, tickets=None):
             who.append(f"running for {epoch_html(started, 'data-elapsed')}")
         elif own:
             who.append(f"ran for {html_text(worked(own[1]))}")
-        who.append(all_runs(row))
+        who += [usage_text(filter(None, [telemetry(row)]), 1), all_runs(row)]
         if type(row["asked"]) in (int, float):
             who.append(f"<strong>waiting for you for {epoch_html(row['asked'], 'data-elapsed')}</strong>")
         latest = (f"<p class='worker-now'>{html_text(kind)}{f' <code>{html_text(step)}</code>' if step else ''} · {epoch_html(at, 'data-relative')}</p>"
@@ -368,15 +399,15 @@ def render_monitors(root, attempts, control_token=None, tickets=None):
         return (f"<li>{link(row)}<span class='panel-note'>{html_text(row['attempt']['worker'])} · H-{row['attempt']['attempt']}</span>"
                 f"<span class='badge {tone}'>{html_text(row['label'])}</span>"
                 f"<span class='panel-note'>{epoch_html(started, 'data-short') if started else '—'}</span>"
-                f"<span class='worker-time'>{html_text(worked(seconds)) if started else '—'}{f'<small>{html_text(together)}</small>' if together else ''}</span>"
+                f"<span class='worker-time'>{html_text(worked(seconds)) if started else '—'}{f'<small>{html_text(together)}</small>' if together else ''}</span>{used(row)}"
                 f"<span class='panel-note'>{epoch_html(ended(row), 'data-relative') if ended(row) else ''}</span></li>")
 
     if not (waiting or running or finished):
         return "<p class='empty-message'>There are no workers. Open a ticket and select Run, or use <code>bb run</code>.</p>"
     finished.sort(key=ended, reverse=True)
     heads = "<li class='worker-list-head' aria-hidden='true'>" + "".join(
-        f"<span>{name}</span>" for name in ("Ticket", "Worker", "Result", "Started", "Time", "Finished")) + "</li>"
-    output = times_overview(times) + "".join(f"<h2>{title}</h2><div class='worker-cards'>{''.join(card(row, group) for row in rows)}</div>"
+        f"<span>{name}</span>" for name in ("Ticket", "Worker", "Result", "Started", "Time", "Tokens", "Cost", "Finished")) + "</li>"
+    output = times_overview(times, runs) + "".join(f"<h2>{title}</h2><div class='worker-cards'>{''.join(card(row, group) for row in rows)}</div>"
                      for title, group, rows in (("Needs attention", "attention", waiting), ("Running", "live", running)) if rows)
     if not (waiting or running):
         output += "<p class='empty-message'>No worker is running.</p>"
@@ -657,7 +688,7 @@ def short_list(identifiers, limit=3):
     return ", ".join(identifiers[:limit]) + (f" +{more}" if more > 0 else "")
 
 
-def render_ticket(root, ticket, body, attempts, tickets, runs, all_attempts, merged, *, needed_by=(), branches=(), live=False, activity=True, control_token=None):
+def render_ticket(root, ticket, body, attempts, tickets, runs, all_attempts, merged, *, needed_by=(), branches=None, live=False, activity=True, control_token=None):
     identifier = html_text(ticket["id"])
     created, updated, completed = ticket_times(ticket, attempts)
     state = ticket_state(ticket, attempts, tickets, all_attempts)
@@ -707,8 +738,10 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, all_attempts, mer
     pending = kept and merge and merge["cleanup"] == "pending"
     size = (merge or cancelled or {}).get("kept_bytes")
     left = (["Deleting the worktree…"] if pending else [f"Worktree kept{f' · {size_text(size)}' if size else ''}"] if kept else [])
-    if branches:
-        left.append("Branch kept on GitHub" if len(branches) == 1 else f"{len(branches)} branches kept on GitHub")
+    branches = branches or {"github": [], "local": {}}
+    for names, place in ((branches["github"], "on GitHub"), (branches["local"], "on this computer")):
+        if names:
+            left.append(f"Branch kept {place}" if len(names) == 1 else f"{len(names)} branches kept {place}")
     if left:
         note += f"<p class='card-note'>{' · '.join(left)}</p>"
     if merge and merge.get("cleanup_error") and not merge.get("only_ignored_files"):
@@ -719,7 +752,8 @@ def render_ticket(root, ticket, body, attempts, tickets, runs, all_attempts, mer
         merge_html += ("<p>bb_mini deletes the worktree now. If it is still here after some minutes, clean up again.</p>" if pending else
                        "<p>bb_mini kept the worktree, because it contains files that Git ignores.</p>" if kept and merge and merge.get("only_ignored_files") else
                        "<p>bb_mini kept the worktree.</p>" if kept else "")
-        merge_html += "".join(f"<p>On GitHub: <code>{html_text(name)}</code></p>" for name in branches)
+        merge_html += "".join(f"<p>On GitHub: <code>{html_text(name)}</code></p>" for name in branches["github"])
+        merge_html += "".join(f"<p>On this computer: <code>{html_text(name)}</code>. {html_text(reason)}</p>" for name, reason in branches["local"].items())
         merge_html += ticket_button("clean", ticket["id"], "Clean up") if live else ""
     tags = [ticket_label(ticket, key) if key == "difficulty" else ticket[key] for key in ("type", "domain", "difficulty") if ticket.get(key)]
     tags_html = html_text(" · ".join(tags))
@@ -827,7 +861,7 @@ def render_board(root, *, live=False, activity=True, control_token=None):
         ticket, body = records[identifier]
         try:
             state, updated, card = render_ticket(root, ticket, body, handoffs, tickets, runs, attempts, merged, needed_by=needed_by[identifier],
-                                                 branches=branches.get(identifier, ()),                                                 live=live, activity=activity, control_token=control_token)
+                                                 branches=branches.get(identifier), live=live, activity=activity, control_token=control_token)
         except (OSError, WorkflowError, KeyError, TypeError, ValueError):
             skipped.append(identifier)
             continue
@@ -888,7 +922,7 @@ def render_board(root, *, live=False, activity=True, control_token=None):
         "REFRESH_INTERVAL_MS": str(BOARD_REFRESH_SECONDS * 1000),
         "EMPTY": empty,
         "COMPARISON": comparison,
-        "MONITORS": render_monitors(root, attempts, control_token, tickets),
+        "MONITORS": render_monitors(root, attempts, control_token, tickets, runs),
         "COLUMNS": "".join(columns),
     }
     return re.sub(r"\{\{([A-Z_]+)\}\}", lambda match: values[match[1]], template).replace("<pre>", "<pre tabindex='0'>")
@@ -1157,12 +1191,13 @@ def serve_board(root, port=None):
                     self.send_content(json.dumps(sync_models(root)), mime="application/json")
                     return
                 # Each selected branch is its ticket, its name, and the commit that the user saw.
-                branches = {}
-                for value in fields.get("branch", []) if self.path.startswith("/tickets/") else []:
-                    owner, name, commit = value.split(" ")
-                    branches.setdefault(ticket_id(owner), {})[name] = commit
+                branches, local = {}, {}
+                for field, chosen in (("branch", branches), ("local", local)):
+                    for value in fields.get(field, []) if self.path.startswith("/tickets/") else []:
+                        owner, name, commit = value.split(" ")
+                        chosen.setdefault(ticket_id(owner), {})[name] = commit
                 if self.path == "/tickets/clean":
-                    notes = clean_up(root, [ticket_id(value) for value in fields.get("clean", [])], branches)
+                    notes = clean_up(root, [ticket_id(value) for value in fields.get("clean", [])], branches, local)
                     if notes:
                         raise WorkflowError(" ".join(notes))
                     self.send_content("Cleaned.", 202, "text/plain")
