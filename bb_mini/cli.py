@@ -22,7 +22,7 @@ from bb_mini.workers.trace import follow_recovery, recover_trace, snapshot
 from bb_mini.evidence import cleanup_evidence, evidence_dir, normalize_evidence
 from bb_mini.board.server import render_board, serve_board, stop_board
 from bb_mini.checks import (
-    SKIPS, acceptance_criteria, check_line, head_tree, missing_proof, parse_proofs, parse_skips, passing_problems, read_checks, run_check,
+    SKIPS, acceptance_criteria, check_line, check_logs, check_warnings, head_tree, missing_proof, parse_proofs, parse_skips, passing_problems, read_checks, run_check,
 )
 from bb_mini.github import verify_github_pr
 from bb_mini.install import init_project, update_project
@@ -321,8 +321,8 @@ def finish_attempt(root, args, *, reported_by_worker=False):
         attempt["worker_head"] = args.worker_head
         body += "\n\nSubmitted by the monitored worker."
         checks = read_checks(attempt_path(root, args.ticket, args.attempt))
-        attempt["verified_checks"] = [{key: check.get(key) for key in ("name", "command", "before_fix", "exit_code", "seconds", "runs", "log")}
-                                      for check in checks]
+        attempt["verified_checks"] = [{key: check.get(key) for key in ("name", "command", "before_fix", "for", "exit_code", "seconds", "runs", "log", "tree", "anyway", "history")
+                                         if key in check} for check in checks]
         criteria = attempt.get("acceptance_at_launch") or []
         proofs = parse_proofs(args.criterion, criteria)
         attempt["criteria"] = [{"criterion": criterion, "proof": proofs.get(number)} for number, criterion in enumerate(criteria, 1)]
@@ -348,6 +348,7 @@ def finish_attempt(root, args, *, reported_by_worker=False):
         if args.result == "PASS" and reported_by_worker:
             skips, missing = parse_skips(args.skip), missing_proof(load_ticket(root, args.ticket)[0], checks, args.evidence)
             warnings += [f"{label}: {skips[kind]}" for kind, label in SKIPS.items() if kind in missing and kind in skips]
+            warnings += check_warnings(checks)
         if warnings:
             attempt["warnings"] = warnings
             body += list_section("Review Warnings", warnings)
@@ -385,7 +386,7 @@ def report_worker_result(args):
         if not runtime or runtime.get("phase") not in ("starting", "running"):
             raise WorkflowError(f"The monitor for {identifier} attempt {attempt} is no longer running.")
         checks = read_checks(handoff)
-        logs = [str(evidence_dir(root, identifier, attempt) / check["log"]) for check in checks]
+        logs = [str(evidence_dir(root, identifier, attempt) / log) for check in checks for log in check_logs(check)]
         args.evidence = list(dict.fromkeys(normalize_evidence(root, identifier, attempt, [*args.evidence, *logs])))
         if args.result == "PASS":
             verify_worker_pass(root, active, handoff, args)
@@ -849,6 +850,8 @@ def main():
     check = commands.add_parser("check", help="Run a command in the worker's checkout and record its output and result as evidence.")
     check.add_argument("name", type=nonempty, help="Short name, such as 'Unit tests'. Reuse it to run the check again.")
     check.add_argument("--before-fix", action="store_true", help="Record that a new test fails before the bug is fixed.")
+    check.add_argument("--for", dest="part_of", metavar="CHECK", type=nonempty, help="Run only what failed in this check, before you run all of it again.")
+    check.add_argument("--anyway", metavar="WHY", type=nonempty, help="Run a slow check again although no separate check of its failure passed. The reviewer sees the reason.")
     check.add_argument("argv", nargs=argparse.REMAINDER, metavar="-- COMMAND")
 
     review = commands.add_parser("request-changes", help="Record review feedback and reopen the ticket for work.")
@@ -937,10 +940,13 @@ def main():
         elif args.command == "ask":
             print(ask_worker(args.question, args.option), flush=True)
         elif args.command == "check":
-            command, before_fix = list(args.argv), args.before_fix
-            if command[:1] == ["--before-fix"]:  # argparse leaves an option after the name in the command.
-                command, before_fix = command[1:], True
-            return run_check(args.name, command[1:] if command[:1] == ["--"] else command, before_fix=before_fix)
+            command, options = list(args.argv), {"before_fix": args.before_fix, "part_of": args.part_of, "anyway": args.anyway}
+            while command and command[0] in ("--before-fix", "--for", "--anyway"):  # argparse leaves an option after the name in the command.
+                option = command.pop(0)
+                if option != "--before-fix" and (not command or not command[0].strip() or command[0] == "--"):
+                    raise WorkflowError(f"Add a value after {option}.")
+                options[{"--before-fix": "before_fix", "--for": "part_of", "--anyway": "anyway"}[option]] = True if option == "--before-fix" else command.pop(0)
+            return run_check(args.name, command[1:] if command[:1] == ["--"] else command, **options)
         elif args.command == "report":
             report_worker_result(args)
         elif args.command in ("monitor", "run"):

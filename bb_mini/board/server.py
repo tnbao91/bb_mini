@@ -38,7 +38,7 @@ from bb_mini import __version__
 from bb_mini.board import ASSETS
 from bb_mini.blockers import merge_refusals, record_merges, unrecorded_merges, waiting_tickets
 from bb_mini.start import made_no_commits, outdated_start, start_options, undeclared_tickets
-from bb_mini.checks import check_line, check_passed, read_checks
+from bb_mini.checks import check_line, check_logs, check_passed, read_checks
 from bb_mini.board.registry import board_id, other_boards, register, unregister
 from bb_mini.performance import load_policy
 from bb_mini.workers.telemetry import database_path, load_telemetry, read_connection
@@ -104,6 +104,31 @@ def render_checks(root, identifier, attempt, checks, *, live=False):
     """What bb_mini saw when it ran the worker's checks, then the worker's own notes."""
     evidence = attempt.get("evidence") or []
     rows = []
+
+    def output(run):
+        entry = PREFIX + str(run.get("log"))
+        if not live or entry not in evidence or attempt.get("evidence_cleaned_at"):
+            return ""
+        url = "/worker-evidence?" + urlencode({"ticket": identifier, "attempt": attempt["attempt"], "index": evidence.index(entry)})
+        return f"<a href='{html_text(url)}' target='_blank' rel='noreferrer'>Output</a>"
+
+    def earlier_runs(check):
+        """Each run of a check that ran more than once, and if the code was different."""
+        history = check.get("history") or []
+        if not history:
+            return ""
+        items, runs = [], [*history, check]
+        for index, run in enumerate(runs):
+            code = run.get("exit_code")
+            facts = ["Did not finish" if code is None else "Passed" if code == 0 else f"Failed · exit {code}",
+                     f"{run['seconds']:g} s" if isinstance(run.get("seconds"), (int, float)) else "",
+                     ("same code" if run.get("tree") == runs[index - 1].get("tree") else "code changed") if index and run.get("tree") else "",
+                     f"without a separate check: {html_text(run['anyway'])}" if run.get("anyway") else "", output(run) if run is not check else ""]
+            items.append(f"<li>{' · '.join(filter(None, facts))}</li>")
+        key = f"{identifier}-{attempt['attempt']}-runs-{check.get('log')}"
+        return (f"<details data-detail='{html_text(key)}'><summary>All runs</summary>"
+                f"<ol start='{max(1, (check.get('runs') or 0) - len(history))}'>{''.join(items)}</ol></details>")
+
     for check in checks:
         code, passed = check.get("exit_code"), check_passed(check)
         if code is None:
@@ -112,14 +137,11 @@ def render_checks(root, identifier, attempt, checks, *, live=False):
             tone, label = ("done", "Failed first, as expected") if passed else ("needs-work", "Passed before the fix" if code == 0 else "Did not run")
         else:
             tone, label = ("done", "Passed") if passed else ("needs-work", f"Failed · exit {code}")
-        facts = [f"{check['seconds']:g} s" if isinstance(check.get("seconds"), (int, float)) else "",
-                 f"run {check['runs']} times" if type(check.get("runs")) is int and check["runs"] > 1 else ""]
-        entry = PREFIX + str(check.get("log"))
-        if live and entry in evidence and not attempt.get("evidence_cleaned_at"):
-            url = "/worker-evidence?" + urlencode({"ticket": identifier, "attempt": attempt["attempt"], "index": evidence.index(entry)})
-            facts.append(f"<a href='{html_text(url)}' target='_blank' rel='noreferrer'>Output</a>")
+        facts = [f"part of {html_text(check['for'])}" if check.get("for") else "",
+                 f"{check['seconds']:g} s" if isinstance(check.get("seconds"), (int, float)) else "",
+                 f"run {check['runs']} times" if type(check.get("runs")) is int and check["runs"] > 1 else "", output(check)]
         rows.append(f"<li><span class='badge {tone}'>{html_text(label)}</span><div><strong>{html_text(check['name'])}</strong>"
-                    f"<code>{html_text(check.get('command') or '')}</code></div><span class='panel-note'>{' · '.join(filter(None, facts))}</span></li>")
+                    f"<code>{html_text(check.get('command') or '')}</code>{earlier_runs(check)}</div><span class='panel-note'>{' · '.join(filter(None, facts))}</span></li>")
     recorded = {check_line(check) for check in checks}
     notes = [note for note in attempt.get("checks") or [] if note not in recorded]
     if not rows and not notes:
@@ -138,7 +160,7 @@ def render_criteria(attempt):
 
 def render_evidence(root, identifier, attempt, *, live=False):
     entries = attempt.get("evidence") or []
-    logs = {PREFIX + str(check.get("log")) for check in attempt.get("verified_checks") or []}  # Linked from the checks.
+    logs = {PREFIX + log for check in attempt.get("verified_checks") or [] for log in check_logs(check)}  # Linked from the checks.
     if not set(map(str, entries)) - logs:
         return ""
     items = []

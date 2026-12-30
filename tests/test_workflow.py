@@ -21,6 +21,7 @@ from bb_mini import __version__
 from bb_mini.blockers import merge_refusals, record_merges
 from bb_mini.board.registry import ask_board, board_id, registry_dir
 from bb_mini.board.server import BoardServer, open_board_server, render_board, render_monitors, times_overview, worker_times
+from bb_mini.checks import check_logs, keep_run, unstable
 from bb_mini.cleanup import cleanup_options
 from bb_mini.github import merge_options
 from bb_mini.start import main_branch, main_sides, refresh, start_options
@@ -230,6 +231,88 @@ Path(os.environ['STEPS']).write_text(json.dumps(steps))
         self.run_cli("git", "-C", self.project, "merge", "-q", "--ff-only", self.attempt("T-1", 1)["branch"])
         self.run_cli(self.cli, "done", "T-1", "--merge-ref", "HEAD")
         self.assertFalse((self.workflow / ".evidence/T-1/H-1").exists())
+
+    def test_slow_check_runs_again_only_after_a_check_of_the_failure(self):
+        checks = self.workflow / "bb_mini/checks.py"
+        checks.write_text(checks.read_text().replace("SLOW_SECONDS = 60", "SLOW_SECONDS = 0.3"))
+        self.new_ticket("T-1")
+        script = r"""
+import json, os, subprocess
+from pathlib import Path
+steps = []
+def bb(*arguments):
+    result = subprocess.run([os.environ['BB_CLI_PATH'], *arguments], capture_output=True, text=True)
+    steps.append([result.returncode, result.stdout + result.stderr])
+def commit(text):
+    Path('feature').write_text(text)
+    subprocess.run(['git', 'add', '-A'], check=True)
+    subprocess.run(['git', '-c', 'user.name=F', '-c', 'user.email=f@example.invalid', 'commit', '-qm', text], check=True)
+flag = Path(os.environ['STEPS']).with_name('ready')
+full = ['--', 'sh', '-c', f'sleep 0.4; echo output; grep -q fixed feature && test -e {flag}']
+part = ['--', 'grep', '-q', 'fixed', 'feature']
+commit('broken')
+bb('check', '--for', 'All tests', 'One test', *part)           # 0: nothing failed yet
+bb('check', 'All tests', *full)                                # 1: fails slowly
+bb('check', 'All tests', *full)                                # 2: refused
+bb('check', 'Other name', *full)                               # 3: refused, the command is the same
+bb('check', '--for', 'All tests', 'Trick', *full)              # 4: that is all of it
+bb('check', '--for', 'All tests', 'One test', *part)           # 5: still broken
+bb('check', 'All tests', *full)                                # 6: refused
+commit('fixed')
+bb('check', 'All tests', *full)                                # 7: refused, nobody checked the correction
+bb('check', 'One test', '--for', 'All tests', *part)           # 8: passes
+bb('check', 'All tests', *full)                                # 9: runs, and fails for a different reason
+bb('check', 'All tests', *full)                                # 10: refused, the last part is older than this failure
+flag.write_text('')
+bb('check', 'All tests', '--anyway', 'The setup was missing', *full)  # 11: passes on the same code
+commit('fixed and tidy')
+bb('check', '--for', 'All tests', 'One test', *part)           # 12: it did not fail
+bb('check', 'All tests', *full)                                # 13: a check that passed can run again
+bb('report', 'PASS', '--summary', 'Done', '--reference', 'commit', '--criterion', '1', 'All tests cover it')  # 14
+Path(os.environ['STEPS']).write_text(json.dumps(steps))
+"""
+        steps_path = self.project / ".git/steps.json"
+        with patch.dict(os.environ, {"STEPS": str(steps_path)}):
+            run = self.run_cli(self.cli, "run", "T-1", "worker", "--", sys.executable, "-c", script)
+        refused = (1, "Do not run all of it again yet")
+        expected = [(1, "--for names a check whose last run failed"), (1, "Then run only what failed: bb check --for 'All tests'"), refused, refused,
+                    (1, "This command is all of All tests"), (1, "One test: failed"), refused, refused, (0, "Then run All tests again"),
+                    (1, "All tests: failed"), refused, (0, "All tests: passed"), (1, "--for names a check whose last run failed"),
+                    (0, "All tests: passed"), (0, "Submitted PASS")]
+        steps = json.loads(steps_path.read_text())
+        for index, ((code, message), step) in enumerate(zip(expected, steps, strict=True)):
+            with self.subTest(step=index):
+                self.assertEqual(step[0], code, step)
+                self.assertIn(message, step[1])
+        record = self.attempt("T-1", 1)
+        whole, part = record["verified_checks"]
+        self.assertEqual((whole["runs"], [run["exit_code"] for run in whole["history"]]), (4, [1, 1, 0]))
+        self.assertEqual((part["for"], part["runs"]), ("All tests", 2))
+        self.assertEqual(record["warnings"], ["All tests: failed, then passed on the same code. The test can be unstable.",
+                                              "All tests: run again without a separate check of the failure. The setup was missing"])
+        self.assertIn("Review warning: All tests: failed", run.stderr)
+        self.assertIn("output", (self.workflow / ".evidence/T-1/H-1/check-1-run-1.log").read_text())
+        read, _ = self.serve_board()
+        board = read()
+        self.assertRegex(board, r"<ol start='1'><li>Failed · exit 1 · [\d.]+ s · <a [^>]+>Output</a></li><li>Failed · exit 1 · [\d.]+ s · code changed")
+        self.assertIn("same code · without a separate check: The setup was missing", board)
+        self.assertIn("part of All tests", board)
+        # The logs of earlier failures must not get in the way of the cleanup after a merge.
+        self.run_cli("git", "-C", self.project, "merge", "-q", "--ff-only", record["branch"])
+        self.run_cli(self.cli, "done", "T-1", "--merge-ref", "HEAD")
+        self.assertFalse((self.workflow / ".evidence/T-1/H-1").exists())
+
+    def test_only_the_last_failures_keep_their_output(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        check = {"name": "Tests", "command": "test", "log": "check-1.log", "exit_code": 1, "seconds": 1, "tree": "a", "runs": 0}
+        for number in range(1, 26):
+            (directory / "check-1.log").write_text(str(number))
+            check = {**check, "runs": number, "history": keep_run(directory, dict(check, runs=number))}
+        self.assertEqual(len(check["history"]), 20)
+        self.assertEqual({path.name for path in directory.iterdir()}, {f"check-1-run-{number}.log" for number in (23, 24, 25)})
+        self.assertEqual(check_logs(check)[1:], [f"check-1-run-{number}.log" for number in (23, 24, 25)])
+        self.assertTrue(unstable({**check, "exit_code": 0}))
+        self.assertFalse(unstable({**check, "exit_code": 0, "tree": "b"}))
 
     def test_untestable_work_passes_with_a_reason_and_a_warning(self):
         self.new_ticket("T-1")

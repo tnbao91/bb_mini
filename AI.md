@@ -27,17 +27,35 @@ Your session coordinates tickets and starts workers. Each worker does and verifi
 
 ### Test the change
 
-Run each check through bb_mini, which records the command, output, and result:
+Do this in two steps:
 
-```sh
-"$BB_CLI_PATH" check "Unit tests" -- COMMAND
-```
+1. **During the work,** run only the tests of your change. Run them directly, not through bb_mini. Install the dependencies of the project first.
+2. **When the work is complete,** run each check one time through bb_mini, which records the command, output, and result:
+
+   ```sh
+   "$BB_CLI_PATH" check "Unit tests" -- COMMAND
+   ```
+
+A check is valid only for the code that it ran on. If you change the code later, you must run all checks again. Do not record a test separately if a different check of the ticket includes it.
+
+**If a long check fails,** do not run all of it again immediately. bb_mini refuses this if the check took a minute or more:
+
+1. Read the output and correct the cause of each failure.
+2. Run only what failed. If the test tool can run the last failures again, use that, for example `pytest --last-failed` or `jest --onlyFailures`:
+
+   ```sh
+   "$BB_CLI_PATH" check --for "Unit tests" "Login test" -- COMMAND
+   ```
+
+3. After that passes, run the long check again with its first name and command.
+
+If you cannot run the failure separately, add `--anyway "Why"` to the long check. The user sees the reason. If a check fails and then passes on the same code, the user sees a warning. Tell the user the cause in your summary.
 
 - Run the **Verification Plan** of the ticket, and the tests and linters of the project. Add new tests for your change. Include incorrect input and failures.
-- For a `bug` ticket, write the test first and record that it fails: `check --before-fix "Regression test" -- COMMAND`. Then correct the bug and run the test again without `--before-fix`.
+- For a `bug` ticket, write the test before the correction and record that it fails: `check --before-fix "Regression test" -- COMMAND`. Then correct the bug and run the test again without `--before-fix`.
 - For a `frontend` or `full-stack` ticket, use the real interface, look at the result, and submit a screenshot. A test that only searches the source text does not show that the interface works.
 - Take screenshots directly, not through `check`. A browser can be installed but not on `PATH`, for example in `/Applications` on macOS. Headless Chrome makes pages 500 pixels wide or more. For a phone, show the page in an iframe with the width of the phone.
-- After a failure or an edit, run the check again with the same name.
+- When you run a check again, use the same name.
 - If a necessary check is impossible, report with `--skip checks "Why"`, `--skip before-fix "Why"`, or `--skip screenshot "Why"`. Give other evidence. The user sees a warning. For a change to words only, skip the checks. Do not add a check that cannot fail.
 
 ## Start a worker

@@ -246,6 +246,10 @@ body.drawer-open { overflow: hidden; }
 .check-runs .badge { justify-self: start; }
 .check-runs strong, .check-runs code { display: block; overflow-wrap: anywhere; }
 .check-runs code { color: var(--muted); font-size: 12px; }
+.attempt-body .check-runs details { margin: 2px 0 0; padding: 0; border: 0; }
+.attempt-body .check-runs ol { display: block; margin: 0; padding-left: 20px; list-style: decimal; color: var(--muted); font-size: 13px; }
+.check-runs ol li { display: list-item; }
+.check-runs summary { color: var(--accent); font-size: 13px; }
 .attempt-evidence { display: flex; flex-wrap: wrap; gap: 6px 18px; }
 .attempt-body .attempt-evidence { padding: 0; list-style: none; }
 .attempt-evidence :is(img, video) { display: block; max-width: 100%; max-height: 190px; margin-top: 6px; border: 1px solid var(--line); border-radius: 8px; }

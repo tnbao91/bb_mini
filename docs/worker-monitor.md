@@ -113,7 +113,21 @@ A worker runs its tests through `bb check`. The result thus comes from bb_mini a
 "$BB_CLI_PATH" check "Unit tests" -- npm test
 ```
 
-bb_mini saves the command, output, exit code, time, and the exact code. A later run with the same name replaces the earlier one. The Board shows the number of runs. For a bug, `--before-fix` records that a new test fails before the correction. A command that cannot run does not count.
+bb_mini saves the command, output, exit code, time, and the exact code. A later run with the same name replaces the earlier one. The Board shows all runs, if the code changed between them, and the output of the last three failures. For a bug, `--before-fix` records that a new test fails before the correction. A command that cannot run does not count.
+
+If a check fails after a minute or more, bb_mini does not run all of it again immediately. The worker must first run only what failed, and this must pass on the code as it is now:
+
+```sh
+"$BB_CLI_PATH" check --for "Unit tests" "Login test" -- npm test -- login
+```
+
+- The long check must still pass before the worker can report `PASS`. The small check does not have to run again after that.
+- A different name for the same command does not avoid this rule.
+- bb_mini cannot know if the small check is the correct one. The Board shows its command.
+- If the worker cannot run the failure separately, it uses `--anyway "Why"`. The Board shows the reason as a warning.
+- If a check fails and then passes on the same code, the Board shows a warning. The test is possibly unstable, or the setup of the worktree changed. This does not prevent a merge.
+
+![A check that failed two times and then passed on the same code, with all its runs and a review warning](https://raw.githubusercontent.com/tnbao91/bb_mini/main/docs/images/repeated-check.png)
 
 bb_mini refuses `bb report PASS`, with a list of the missing items, if:
 
